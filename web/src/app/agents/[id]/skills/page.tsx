@@ -173,8 +173,8 @@ export default function AgentSkillsPage() {
           <h2 className="text-2xl font-semibold tracking-tight">Skills</h2>
           <p className="text-sm text-muted-foreground mt-1">
             Every skill <strong>{agentName}</strong> can use — badges
-            mark whether it's agent-private, user-wide, or global.
-            Install lands in this agent's private dir.
+            mark whether it&apos;s agent-private, user-wide, or global.
+            Install lands in this agent&apos;s private dir.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -205,7 +205,7 @@ export default function AgentSkillsPage() {
               No agent-scoped skills yet
             </p>
             <p className="text-xs text-muted-foreground/60 mb-4 max-w-sm text-center">
-              Install a skill below — it lands in this agent's own skills
+              Install a skill below — it lands in this agent&apos;s own skills
               directory and only this agent sees it.
             </p>
             <Button variant="outline" size="sm" onClick={() => setInstallOpen(true)}>

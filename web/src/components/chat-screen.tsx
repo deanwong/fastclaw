@@ -2272,7 +2272,7 @@ export function ChatScreen() {
                 <span className="font-medium text-foreground">
                   {channelLabel(currentChannel)}
                 </span>
-                . Reply from there — messages typed here won't reach the user on
+                . Reply from there — messages typed here won&apos;t reach the user on
                 the other side.
               </div>
             )}
@@ -2554,10 +2554,6 @@ function ChatHeaderTitle({ title, fallback, onSave }: ChatHeaderTitleProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(title);
   const inputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (!editing) setDraft(title);
-  }, [title, editing]);
 
   useEffect(() => {
     if (editing) inputRef.current?.select();
@@ -2942,6 +2938,7 @@ function FilesPanel({ agentId, files }: { agentId: string; files: ProducedFile[]
                 </button>
                 <a
                   href={downloadUrl}
+                  download={basename}
                   className="p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
                   title="Download"
                 >
@@ -3201,6 +3198,7 @@ function WorkspacePanel({
                     </span>
                     <a
                       href={downloadUrl}
+                      download={basename}
                       className="text-[11px] text-muted-foreground/70 whitespace-nowrap hover:text-foreground"
                       title="Download"
                     >
@@ -3289,6 +3287,7 @@ function FilePreview({ agentId, file, onClose }: { agentId: string; file: Produc
             )}
             <a
               href={downloadUrl}
+              download={basename}
               className="rounded-md p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted/50"
               title="Download"
             >
@@ -3345,7 +3344,7 @@ function FilePreview({ agentId, file, onClose }: { agentId: string; file: Produc
             <div className="flex flex-col items-center justify-center h-full gap-3 text-center">
               <File className="h-12 w-12 text-muted-foreground/50" />
               <p className="text-sm text-muted-foreground">Preview not available for this file type.</p>
-              <a href={downloadUrl} className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90">
+              <a href={downloadUrl} download={basename} className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90">
                 <Download className="h-3.5 w-3.5" /> Download
               </a>
             </div>

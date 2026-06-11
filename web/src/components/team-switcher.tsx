@@ -118,7 +118,7 @@ export function AgentSwitcher({
     [onSelect, router],
   );
 
-  const headerLabel = active ? active.name || active.id : "FastClaw";
+  const headerLabel = active ? active.name || active.id : "Gru";
 
   if (locked) {
     return (

@@ -36,9 +36,10 @@ const streamdownPlugins = { code, mermaid, math, cjk: cjkWithBreaks };
 // reaches the DOM <a> (React warns on the unknown attribute), then defer to
 // ExternalAnchor for the cross-origin target="_blank" behavior.
 const components: Components = {
-  a: ({ node: _node, ...props }: ComponentProps<"a"> & { node?: unknown }) => (
-    <ExternalAnchor {...props} />
-  ),
+  a: ({ node, ...props }: ComponentProps<"a"> & { node?: unknown }) => {
+    void node;
+    return <ExternalAnchor {...props} />;
+  },
 };
 
 // Prose typography tuned for chat density (heading sizes, tight spacing),
@@ -82,13 +83,17 @@ export function ChatMarkdown({
     return (url, key, node) => {
       // Inline base64 images pass through (the default transform strips data:).
       if (key === "src" && url.startsWith("data:image/")) return url;
-      // Remap sandbox `/workspace/<name>` (image src + link href) to the
-      // authenticated file API. The docker bind-mount is session-scoped, so
-      // prepend sessions/<sid>/ or the file API resolves against the agent root
-      // and 404s.
-      if (agentId && (key === "src" || key === "href") && url.startsWith("/workspace/")) {
-        const rel = url.slice("/workspace/".length);
-        return fileUrl(agentId, sessionId ? `sessions/${sessionId}/${rel}` : rel);
+      // Remap sandbox workspace refs for both markdown images and links.
+      // Some model output (or markdown normalization) drops the leading slash
+      // and emits `workspace/foo.zip`, so accept both forms.
+      if (agentId && (key === "src" || key === "href")) {
+        let rel: string | null = null;
+        if (url.startsWith("/workspace/")) rel = url.slice("/workspace/".length);
+        else if (url.startsWith("workspace/")) rel = url.slice("workspace/".length);
+        if (rel !== null) {
+          const scoped = sessionId ? `sessions/${sessionId}/${rel}` : rel;
+          return fileUrl(agentId, scoped, key === "href");
+        }
       }
       return defaultUrlTransform(url, key, node);
     };
