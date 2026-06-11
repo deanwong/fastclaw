@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -123,11 +124,15 @@ func gatewayCmd() *cobra.Command {
 }
 
 func runGateway(port int) error {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
-		Level: slog.LevelInfo,
-	})))
-
 	env := config.LoadEnv()
+	level, ok := parseLogLevel(env.Log.Level)
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
+		Level: level,
+	})))
+	if env.Log.Level != "" && !ok {
+		slog.Warn("invalid FASTCLAW_LOG_LEVEL; falling back to info",
+			"value", env.Log.Level)
+	}
 	if env.Gateway.Port > 0 {
 		port = env.Gateway.Port
 	}
@@ -207,6 +212,21 @@ func runGateway(port int) error {
 	}
 
 	return gw.Run()
+}
+
+func parseLogLevel(raw string) (slog.Level, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "info":
+		return slog.LevelInfo, true
+	case "debug":
+		return slog.LevelDebug, true
+	case "warn", "warning":
+		return slog.LevelWarn, true
+	case "error":
+		return slog.LevelError, true
+	default:
+		return slog.LevelInfo, false
+	}
 }
 
 func countUsersSafe(gw *gateway.Gateway) (int, error) {

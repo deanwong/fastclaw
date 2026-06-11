@@ -18,7 +18,7 @@ func TestOpenAIParseSSEUsage(t *testing.T) {
 	}, "\n")
 
 	p := &OpenAIProvider{}
-	resp, err := p.parseSSE(strings.NewReader(sse))
+	resp, err := p.parseSSE(strings.NewReader(sse), "gpt-test")
 	if err != nil {
 		t.Fatalf("parseSSE: %v", err)
 	}
@@ -51,7 +51,7 @@ func TestOpenAIParseSSENoUsage(t *testing.T) {
 		``,
 	}, "\n")
 	p := &OpenAIProvider{}
-	resp, err := p.parseSSE(strings.NewReader(sse))
+	resp, err := p.parseSSE(strings.NewReader(sse), "gpt-test")
 	if err != nil {
 		t.Fatalf("parseSSE: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestAnthropicParseSSEUsage(t *testing.T) {
 	}, "\n")
 
 	p := &AnthropicProvider{}
-	resp, err := p.parseSSE(strings.NewReader(sse))
+	resp, err := p.parseSSE(strings.NewReader(sse), "claude-test")
 	if err != nil {
 		t.Fatalf("parseSSE: %v", err)
 	}
