@@ -276,6 +276,7 @@ func (p *OpenAIProvider) buildRequest(ctx context.Context, messages []Message, t
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
+	dumpHTTPRequest("openai-chat", model, httpReq, body)
 	return httpReq, nil
 }
 
@@ -296,7 +297,12 @@ func (p *OpenAIProvider) Chat(ctx context.Context, messages []Message, tools []T
 		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, string(respBody))
 	}
 
-	return p.parseSSE(resp.Body)
+	var reader io.Reader = resp.Body
+	if dump := openLLMBodyDump("openai-chat", p.apiBase, model); dump != nil {
+		defer dump.Close()
+		reader = io.TeeReader(resp.Body, dump)
+	}
+	return p.parseSSE(reader, model)
 }
 
 // ChatStream returns a StreamReader that yields chunks as they arrive from the LLM.
@@ -323,8 +329,17 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, messages []Message, too
 	go func() {
 		defer resp.Body.Close()
 		defer close(ch)
+		dump := openLLMBodyDump("openai-chat", p.apiBase, model)
+		if dump != nil {
+			defer dump.Close()
+		}
 
-		scanner := bufio.NewScanner(resp.Body)
+		streamReader := io.Reader(resp.Body)
+		if dump != nil {
+			streamReader = io.TeeReader(resp.Body, dump)
+		}
+
+		scanner := bufio.NewScanner(streamReader)
 		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
 		toolCalls := make(map[int]*ToolCall)
@@ -333,10 +348,10 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, messages []Message, too
 
 		for scanner.Scan() {
 			line := scanner.Text()
-			if !strings.HasPrefix(line, "data: ") {
+			data, ok := parseSSEDataLine(line)
+			if !ok {
 				continue
 			}
-			data := strings.TrimPrefix(line, "data: ")
 			if data == "[DONE]" {
 				// Send final chunk with accumulated tool calls and a
 				// fully-formed RawAssistant. DeepSeek thinking mode
@@ -449,7 +464,7 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, messages []Message, too
 	return reader, nil
 }
 
-func (p *OpenAIProvider) parseSSE(reader io.Reader) (*Response, error) {
+func (p *OpenAIProvider) parseSSE(reader io.Reader, model string) (*Response, error) {
 	scanner := bufio.NewScanner(reader)
 	// Increase buffer size for large SSE chunks
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -461,10 +476,10 @@ func (p *OpenAIProvider) parseSSE(reader io.Reader) (*Response, error) {
 
 	for scanner.Scan() {
 		line := scanner.Text()
-		if !strings.HasPrefix(line, "data: ") {
+		data, ok := parseSSEDataLine(line)
+		if !ok {
 			continue
 		}
-		data := strings.TrimPrefix(line, "data: ")
 		if data == "[DONE]" {
 			break
 		}

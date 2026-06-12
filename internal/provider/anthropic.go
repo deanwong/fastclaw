@@ -347,6 +347,7 @@ func (p *AnthropicProvider) buildRequest(ctx context.Context, messages []Message
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("x-api-key", p.apiKey)
 	httpReq.Header.Set("anthropic-version", "2023-06-01")
+	dumpHTTPRequest("anthropic", model, httpReq, body)
 	return httpReq, nil
 }
 
@@ -421,7 +422,12 @@ func (p *AnthropicProvider) Chat(ctx context.Context, messages []Message, tools 
 		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, string(respBody))
 	}
 
-	return p.parseSSE(resp.Body)
+	var reader io.Reader = resp.Body
+	if dump := openLLMBodyDump("anthropic", p.apiBase, model); dump != nil {
+		defer dump.Close()
+		reader = io.TeeReader(resp.Body, dump)
+	}
+	return p.parseSSE(reader, model)
 }
 
 func (p *AnthropicProvider) ChatStream(ctx context.Context, messages []Message, tools []Tool, model string, maxTokens int, temperature float64) (*StreamReader, error) {
@@ -447,8 +453,17 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, messages []Message, 
 	go func() {
 		defer resp.Body.Close()
 		defer close(ch)
+		dump := openLLMBodyDump("anthropic", p.apiBase, model)
+		if dump != nil {
+			defer dump.Close()
+		}
 
-		scanner := bufio.NewScanner(resp.Body)
+		streamReader := io.Reader(resp.Body)
+		if dump != nil {
+			streamReader = io.TeeReader(resp.Body, dump)
+		}
+
+		scanner := bufio.NewScanner(streamReader)
 		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
 		type blockState struct {
@@ -464,10 +479,10 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, messages []Message, 
 
 		for scanner.Scan() {
 			line := scanner.Text()
-			if !strings.HasPrefix(line, "data: ") {
+			data, ok := parseSSEDataLine(line)
+			if !ok {
 				continue
 			}
-			data := strings.TrimPrefix(line, "data: ")
 
 			var event anthropicSSEEvent
 			if err := json.Unmarshal([]byte(data), &event); err != nil {
@@ -580,7 +595,7 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, messages []Message, 
 	return reader, nil
 }
 
-func (p *AnthropicProvider) parseSSE(body io.Reader) (*Response, error) {
+func (p *AnthropicProvider) parseSSE(body io.Reader, model string) (*Response, error) {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
@@ -599,10 +614,10 @@ func (p *AnthropicProvider) parseSSE(body io.Reader) (*Response, error) {
 
 	for scanner.Scan() {
 		line := scanner.Text()
-		if !strings.HasPrefix(line, "data: ") {
+		data, ok := parseSSEDataLine(line)
+		if !ok {
 			continue
 		}
-		data := strings.TrimPrefix(line, "data: ")
 
 		var event anthropicSSEEvent
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
