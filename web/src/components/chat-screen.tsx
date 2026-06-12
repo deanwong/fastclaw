@@ -183,6 +183,62 @@ function isSystemFile(path: string): boolean {
   return !path.includes("/") && SYSTEM_FILES.has(path);
 }
 
+function stripWorkspaceScopePrefix(path: string): string {
+  if (path.startsWith("sessions/")) {
+    const rest = path.slice("sessions/".length);
+    const slash = rest.indexOf("/");
+    return slash >= 0 ? rest.slice(slash + 1) : "";
+  }
+  if (path.startsWith("projects/")) {
+    const rest = path.slice("projects/".length);
+    const firstSlash = rest.indexOf("/");
+    if (firstSlash < 0) return "";
+    let trimmed = rest.slice(firstSlash + 1);
+    const secondSlash = trimmed.indexOf("/");
+    if (secondSlash >= 0) {
+      const maybeSession = trimmed.slice(0, secondSlash);
+      if (maybeSession.startsWith("s-")) {
+        trimmed = trimmed.slice(secondSlash + 1);
+      }
+    }
+    return trimmed;
+  }
+  return path;
+}
+
+function hasWorkspaceScopePrefix(path: string): boolean {
+  return path.startsWith("sessions/") || path.startsWith("projects/");
+}
+
+function dedupeProducedFiles(files: ProducedFile[]): ProducedFile[] {
+  const byKey = new Map<string, ProducedFile>();
+  for (const file of files) {
+    const key = stripWorkspaceScopePrefix(file.path);
+    if (!key) continue;
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, file);
+      continue;
+    }
+    const preferCurrent =
+      hasWorkspaceScopePrefix(file.path) && !hasWorkspaceScopePrefix(prev.path);
+    if (preferCurrent) {
+      byKey.set(key, {
+        ...file,
+        size: file.size ?? prev.size,
+      });
+      continue;
+    }
+    if (prev.size === undefined && file.size !== undefined) {
+      byKey.set(key, {
+        ...prev,
+        size: file.size,
+      });
+    }
+  }
+  return Array.from(byKey.values());
+}
+
 function parseWrittenSize(result: string): number | undefined {
   const m = result.match(/^Written (\d+) bytes/);
   return m ? parseInt(m[1], 10) : undefined;
@@ -1290,7 +1346,7 @@ export function ChatScreen() {
     // attach newly-created / modified files (PDFs, images, …) to the
     // final reply. Fire-and-forget; if the snapshot fails we just won't
     // surface files this turn. `path → size|modTime` key.
-    const preTurnFilesPromise = listAgentFiles(selectedAgent)
+    const preTurnFilesPromise = listAgentFiles(selectedAgent, sessionId, projectIdHint)
       .then((items) => {
         const m = new Map<string, string>();
         for (const f of items) m.set(f.path, `${f.size}|${f.modTime}`);
@@ -1560,7 +1616,7 @@ export function ChatScreen() {
       // surfaced too — `turnFiles` only catches write_file tool calls
       // with relative, non-identity paths, which misses most real-
       // world flows. Union both sources by path.
-      const postTurnFiles = await listAgentFiles(selectedAgent).catch(() => []);
+      const postTurnFiles = await listAgentFiles(selectedAgent, sessionId, projectIdHint).catch(() => []);
       const preSnap = await preTurnFilesPromise;
       const diffFiles: ProducedFile[] = [];
       for (const f of postTurnFiles) {
@@ -1570,7 +1626,7 @@ export function ChatScreen() {
         if (seenPaths.has(f.path)) continue;
         diffFiles.push({ path: f.path, size: f.size });
       }
-      const allFiles = [...turnFiles, ...diffFiles];
+      const allFiles = dedupeProducedFiles([...turnFiles, ...diffFiles]);
       // Diagnostic: when sandbox-exec produces a file but the Files
       // panel doesn't show, we need to know whether the API returned
       // the file at all and where the diff dropped it. Cheap to keep.
@@ -2909,6 +2965,7 @@ function zipUrl(agentId: string, sessionId: string, projectId?: string): string 
 
 function FilesPanel({ agentId, files }: { agentId: string; files: ProducedFile[] }) {
   const [previewing, setPreviewing] = useState<ProducedFile | null>(null);
+  const uniqueFiles = useMemo(() => dedupeProducedFiles(files), [files]);
   return (
     <>
       <div className="mt-2 space-y-1.5 max-w-[85%]">
@@ -2916,7 +2973,7 @@ function FilesPanel({ agentId, files }: { agentId: string; files: ProducedFile[]
           Your files
         </p>
         <div className="flex flex-col gap-1.5">
-          {files.map((f) => {
+          {uniqueFiles.map((f) => {
             const { icon: Icon } = fileKind(f.path);
             const basename = f.path.split("/").pop() || f.path;
             const downloadUrl = fileUrl(agentId, f.path, true);
