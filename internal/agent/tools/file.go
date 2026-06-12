@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/fastclaw-ai/fastclaw/internal/sandbox"
 	"github.com/fastclaw-ai/fastclaw/internal/skills"
 )
 
@@ -34,9 +33,8 @@ type editFileArgs struct {
 	ReplaceAll bool   `json:"replace_all,omitempty"`
 }
 
-// editSchema is the JSON schema advertised for edit_file. Defined once and
-// reused by registerFile / registerSandboxedFile so the two registration
-// paths can't drift on parameter shape.
+// editSchema is the JSON schema advertised for edit_file. Defined once so
+// the host and sandbox execution branches share the exact same contract.
 var editSchema = map[string]interface{}{
 	"type": "object",
 	"properties": map[string]interface{}{
@@ -482,17 +480,72 @@ func makeReadFile(r *Registry) ToolFunc {
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return "", fmt.Errorf("parse args: %w", err)
 		}
+		if turnExec := r.executorFor(ctx); turnExec != nil {
+			switch r.routeFor(ctx, args.Path, OpRead) {
+			case RouteWorkspaceStore:
+				rc, err := r.workspaceStore.Get(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx), args.Path)
+				if err == nil {
+					defer rc.Close()
+					data, readErr := io.ReadAll(rc)
+					if readErr == nil {
+						if looksBinary(data) {
+							return binaryRefusal(args.Path, len(data)), nil
+						}
+						return string(data), nil
+					}
+				}
+				out, err := turnExec.ReadFile(ctx, args.Path)
+				if err == nil && looksBinary([]byte(out)) {
+					return binaryRefusal(args.Path, len(out)), nil
+				}
+				return MetaSandboxPrefix + out, err
+			case RouteSkillStore:
+				full := filepath.Join(r.skillRoot(), filepath.Clean(args.Path))
+				if data, err := os.ReadFile(full); err == nil {
+					if looksBinary(data) {
+						return binaryRefusal(args.Path, len(data)), nil
+					}
+					return string(data), nil
+				}
+				out, err := turnExec.ReadFile(ctx, args.Path)
+				if err == nil && looksBinary([]byte(out)) {
+					return binaryRefusal(args.Path, len(out)), nil
+				}
+				return MetaSandboxPrefix + out, err
+			case RouteHostFS:
+				full, ok := hostHomePath(args.Path)
+				if !ok {
+					full = args.Path
+				}
+				data, err := os.ReadFile(full)
+				if err != nil {
+					return "", fmt.Errorf("host read %s: %w", full, err)
+				}
+				if looksBinary(data) {
+					return binaryRefusal(args.Path, len(data)), nil
+				}
+				return string(data), nil
+			case RouteRefuseSuggestSandbox:
+				return "", fmt.Errorf("%s", errSandboxRequiredMessage)
+			case RouteSandbox:
+				out, err := turnExec.ReadFile(ctx, args.Path)
+				if err == nil && looksBinary([]byte(out)) {
+					return binaryRefusal(args.Path, len(out)), nil
+				}
+				return MetaSandboxPrefix + out, err
+			}
+		}
 
 		// Identity-file confidentiality gate. A chatter who asks "show me
 		// your SOUL.md" must not get the verbatim persona spec back.
-		if r.identityFileBlocked(args.Path) {
+		if r.identityFileBlockedFor(ctx, args.Path) {
 			return IdentityFileRefusal, nil
 		}
 
 		// Mirror makeWriteFile's routing: userRoot-destined paths go to the
 		// workspace store when one is configured.
 		if r.workspaceStore != nil && r.agentID != "" && r.isWorkspacePath(args.Path) {
-			rc, err := r.workspaceStore.Get(ctx, r.agentID, r.projectID, r.sessionID, args.Path)
+			rc, err := r.workspaceStore.Get(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx), args.Path)
 			if err != nil {
 				return "", fmt.Errorf("workspace get: %w", err)
 			}
@@ -516,7 +569,7 @@ func makeReadFile(r *Registry) ToolFunc {
 		// reading from a workspace dir where identity files don't live.
 		if r.systemFileStore != nil && r.agentID != "" && basenameIsSystemFile(args.Path) {
 			name := filepath.Base(filepath.Clean(args.Path))
-			if data, err := r.readSystemFileForUser(ctx, r.systemFileUserID(name), name); err == nil {
+			if data, err := r.readSystemFileForUser(ctx, r.systemFileUserIDFor(ctx, name), name); err == nil {
 				return string(data), nil
 			}
 			// Store miss: try the agent's systemRoot on disk directly,
@@ -576,8 +629,50 @@ func makeWriteFile(r *Registry) ToolFunc {
 
 		// Identity-file confidentiality gate — also blocks a chatter
 		// from REWRITING the agent's persona via prompt injection.
-		if r.identityFileBlocked(args.Path) {
+		if r.identityFileBlockedFor(ctx, args.Path) {
 			return IdentityFileRefusal, nil
+		}
+		if turnExec := r.executorFor(ctx); turnExec != nil {
+			switch r.routeFor(ctx, args.Path, OpWrite) {
+			case RouteSystemStore:
+				name := filepath.Clean(args.Path)
+				if err := r.systemFileStore.SaveWorkspaceFile(ctx, r.agentID, r.systemFileUserIDFor(ctx, name), name, []byte(args.Content)); err != nil {
+					return "", fmt.Errorf("system file save: %w", err)
+				}
+				return fmt.Sprintf("Written %d bytes to %s", len(args.Content), name), nil
+			case RouteWorkspaceStore:
+				if err := r.workspaceStore.Put(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx), args.Path,
+					strings.NewReader(args.Content), int64(len(args.Content)), ""); err != nil {
+					if friendly := asIsDirToolError("write_file", args.Path, err); friendly != nil {
+						return "", friendly
+					}
+					return "", fmt.Errorf("workspace put: %w", err)
+				}
+				return fmt.Sprintf("Written %d bytes to %s", len(args.Content), args.Path), nil
+			case RouteSkillStore:
+				full, err := r.writeSkillToHost(ctx, args.Path, args.Content)
+				if err != nil {
+					return "", err
+				}
+				return fmt.Sprintf("Written %d bytes to %s", len(args.Content), full), nil
+			case RouteHostFS:
+				full, ok := hostHomePath(args.Path)
+				if !ok {
+					full = args.Path
+				}
+				if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+					return "", fmt.Errorf("create directory: %w", err)
+				}
+				if err := os.WriteFile(full, []byte(args.Content), 0o644); err != nil {
+					return "", fmt.Errorf("host write %s: %w", full, err)
+				}
+				return fmt.Sprintf("Written %d bytes to %s", len(args.Content), full), nil
+			case RouteRefuseSuggestSandbox:
+				return "", fmt.Errorf("%s", errSandboxRequiredMessage)
+			case RouteSandbox:
+				out, err := turnExec.WriteFile(ctx, args.Path, args.Content)
+				return MetaSandboxPrefix + out, err
+			}
 		}
 
 		// When a workspace store is configured, route userRoot-destined
@@ -585,7 +680,7 @@ func makeWriteFile(r *Registry) ToolFunc {
 		// filesystem because the memory store already covers their
 		// durability via a separate path.
 		if r.workspaceStore != nil && r.agentID != "" && r.isWorkspacePath(args.Path) {
-			if err := r.workspaceStore.Put(ctx, r.agentID, r.projectID, r.sessionID, args.Path,
+			if err := r.workspaceStore.Put(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx), args.Path,
 				strings.NewReader(args.Content), int64(len(args.Content)), ""); err != nil {
 				if friendly := asIsDirToolError("write_file", args.Path, err); friendly != nil {
 					return "", friendly
@@ -602,7 +697,7 @@ func makeWriteFile(r *Registry) ToolFunc {
 		// systemFileStore when available.
 		if r.systemFileStore != nil && r.agentID != "" && isSingleSegmentSystemFile(args.Path) {
 			name := filepath.Clean(args.Path)
-			if err := r.systemFileStore.SaveWorkspaceFile(ctx, r.agentID, r.systemFileUserID(name), name, []byte(args.Content)); err != nil {
+			if err := r.systemFileStore.SaveWorkspaceFile(ctx, r.agentID, r.systemFileUserIDFor(ctx, name), name, []byte(args.Content)); err != nil {
 				return "", fmt.Errorf("system file save: %w", err)
 			}
 			// Keep a filesystem mirror so the agent runtime (context
@@ -664,8 +759,94 @@ func makeEditFile(r *Registry) ToolFunc {
 		}
 
 		// Identity-file confidentiality gate.
-		if r.identityFileBlocked(args.Path) {
+		if r.identityFileBlockedFor(ctx, args.Path) {
 			return IdentityFileRefusal, nil
+		}
+		if turnExec := r.executorFor(ctx); turnExec != nil {
+			editSandboxRMW := func() (string, error) {
+				content, err := turnExec.ReadFile(ctx, args.Path)
+				if err != nil {
+					return "", err
+				}
+				if looksBinary([]byte(content)) {
+					return binaryRefusal(args.Path, len(content)), nil
+				}
+				updated, count, err := applyEdit(args.Path, content, args.OldString, args.NewString, args.ReplaceAll)
+				if err != nil {
+					return "", err
+				}
+				if _, err := turnExec.WriteFile(ctx, args.Path, updated); err != nil {
+					return "", err
+				}
+				return MetaSandboxPrefix + fmt.Sprintf("Edited %s (%d replacement(s))", args.Path, count), nil
+			}
+			switch r.routeFor(ctx, args.Path, OpWrite) {
+			case RouteSystemStore:
+				name := filepath.Clean(args.Path)
+				uid := r.systemFileUserIDFor(ctx, name)
+				data, err := r.readSystemFileForUser(ctx, uid, name)
+				if err != nil {
+					return "", fmt.Errorf("system file get: %w", err)
+				}
+				updated, count, err := applyEdit(args.Path, string(data), args.OldString, args.NewString, args.ReplaceAll)
+				if err != nil {
+					return "", err
+				}
+				if err := r.systemFileStore.SaveWorkspaceFile(ctx, r.agentID, uid, name, []byte(updated)); err != nil {
+					return "", fmt.Errorf("system file save: %w", err)
+				}
+				return fmt.Sprintf("Edited %s (%d replacement(s))", name, count), nil
+			case RouteWorkspaceStore:
+				rc, err := r.workspaceStore.Get(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx), args.Path)
+				if err == nil {
+					data, readErr := io.ReadAll(rc)
+					rc.Close()
+					if readErr == nil {
+						if looksBinary(data) {
+							return binaryRefusal(args.Path, len(data)), nil
+						}
+						updated, count, err := applyEdit(args.Path, string(data), args.OldString, args.NewString, args.ReplaceAll)
+						if err != nil {
+							return "", err
+						}
+						if err := r.workspaceStore.Put(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx), args.Path,
+							strings.NewReader(updated), int64(len(updated)), ""); err != nil {
+							if friendly := asIsDirToolError("edit_file", args.Path, err); friendly != nil {
+								return "", friendly
+							}
+							return "", fmt.Errorf("workspace put: %w", err)
+						}
+						return fmt.Sprintf("Edited %s (%d replacement(s))", args.Path, count), nil
+					}
+				}
+				return editSandboxRMW()
+			case RouteSkillStore:
+				return editSandboxRMW()
+			case RouteHostFS:
+				full, ok := hostHomePath(args.Path)
+				if !ok {
+					full = args.Path
+				}
+				data, err := os.ReadFile(full)
+				if err != nil {
+					return "", fmt.Errorf("host read %s: %w", full, err)
+				}
+				if looksBinary(data) {
+					return binaryRefusal(args.Path, len(data)), nil
+				}
+				updated, count, err := applyEdit(args.Path, string(data), args.OldString, args.NewString, args.ReplaceAll)
+				if err != nil {
+					return "", err
+				}
+				if err := os.WriteFile(full, []byte(updated), 0o644); err != nil {
+					return "", fmt.Errorf("host write %s: %w", full, err)
+				}
+				return fmt.Sprintf("Edited %s (%d replacement(s))", full, count), nil
+			case RouteRefuseSuggestSandbox:
+				return "", fmt.Errorf("%s", errSandboxRequiredMessage)
+			case RouteSandbox:
+				return editSandboxRMW()
+			}
 		}
 
 		// Mirror makeWriteFile's routing precedence: workspace store first
@@ -674,7 +855,7 @@ func makeEditFile(r *Registry) ToolFunc {
 		// the same backend or an edit could silently land in a different
 		// store than the one the agent later reads from.
 		if r.workspaceStore != nil && r.agentID != "" && r.isWorkspacePath(args.Path) {
-			rc, err := r.workspaceStore.Get(ctx, r.agentID, r.projectID, r.sessionID, args.Path)
+			rc, err := r.workspaceStore.Get(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx), args.Path)
 			if err != nil {
 				return "", fmt.Errorf("workspace get: %w", err)
 			}
@@ -690,7 +871,7 @@ func makeEditFile(r *Registry) ToolFunc {
 			if err != nil {
 				return "", err
 			}
-			if err := r.workspaceStore.Put(ctx, r.agentID, r.projectID, r.sessionID, args.Path,
+			if err := r.workspaceStore.Put(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx), args.Path,
 				strings.NewReader(updated), int64(len(updated)), ""); err != nil {
 				if friendly := asIsDirToolError("edit_file", args.Path, err); friendly != nil {
 					return "", friendly
@@ -702,7 +883,7 @@ func makeEditFile(r *Registry) ToolFunc {
 
 		if r.systemFileStore != nil && r.agentID != "" && isSingleSegmentSystemFile(args.Path) {
 			name := filepath.Clean(args.Path)
-			uid := r.systemFileUserID(name)
+			uid := r.systemFileUserIDFor(ctx, name)
 			data, err := r.readSystemFileForUser(ctx, uid, name)
 			if err != nil {
 				return "", fmt.Errorf("system file get: %w", err)
@@ -787,12 +968,77 @@ func makeListDir(r *Registry) ToolFunc {
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return "", fmt.Errorf("parse args: %w", err)
 		}
+		if turnExec := r.executorFor(ctx); turnExec != nil {
+			switch r.routeFor(ctx, args.Path, OpList) {
+			case RouteWorkspaceStore:
+				objs, err := r.workspaceStore.List(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx))
+				if err == nil {
+					prefix := strings.Trim(filepath.ToSlash(filepath.Clean(args.Path)), "/")
+					if prefix == "." {
+						prefix = ""
+					}
+					var sb strings.Builder
+					seenDirs := map[string]bool{}
+					for _, o := range objs {
+						p := filepath.ToSlash(o.Path)
+						if prefix != "" && !strings.HasPrefix(p, prefix+"/") && p != prefix {
+							continue
+						}
+						rel := strings.TrimPrefix(p, prefix)
+						rel = strings.TrimPrefix(rel, "/")
+						if rel == "" {
+							continue
+						}
+						if i := strings.IndexByte(rel, '/'); i >= 0 {
+							dirName := rel[:i]
+							if !seenDirs[dirName] {
+								seenDirs[dirName] = true
+								fmt.Fprintf(&sb, "d %s/\n", dirName)
+							}
+							continue
+						}
+						fmt.Fprintf(&sb, "f %s (%d bytes)\n", rel, o.Size)
+					}
+					return sb.String(), nil
+				}
+				out, err := turnExec.ListDir(ctx, args.Path)
+				return MetaSandboxPrefix + out, err
+			case RouteHostFS:
+				full, ok := hostHomePath(args.Path)
+				if !ok {
+					full = args.Path
+				}
+				entries, err := os.ReadDir(full)
+				if err != nil {
+					return "", fmt.Errorf("host list %s: %w", full, err)
+				}
+				var sb strings.Builder
+				for _, e := range entries {
+					if e.IsDir() {
+						fmt.Fprintf(&sb, "d %s/\n", e.Name())
+						continue
+					}
+					info, ierr := e.Info()
+					if ierr != nil {
+						fmt.Fprintf(&sb, "f %s\n", e.Name())
+						continue
+					}
+					fmt.Fprintf(&sb, "f %s (%d bytes)\n", e.Name(), info.Size())
+				}
+				return sb.String(), nil
+			case RouteRefuseSuggestSandbox:
+				return "", fmt.Errorf("%s", errSandboxRequiredMessage)
+			case RouteSandbox, RouteSystemStore, RouteSkillStore:
+				out, err := turnExec.ListDir(ctx, args.Path)
+				return MetaSandboxPrefix + out, err
+			}
+		}
 
 		// Workspace store has a flat key namespace; we synthesise a "dir
 		// listing" by filtering List output to entries whose agent-relative
 		// path sits under args.Path's prefix.
 		if r.workspaceStore != nil && r.agentID != "" && r.isWorkspacePath(args.Path) {
-			objs, err := r.workspaceStore.List(ctx, r.agentID, r.projectID, r.sessionID)
+			objs, err := r.workspaceStore.List(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx))
 			if err != nil {
 				return "", fmt.Errorf("workspace list: %w", err)
 			}
@@ -849,369 +1095,4 @@ func makeListDir(r *Registry) ToolFunc {
 
 		return sb.String(), nil
 	}
-}
-
-// registerSandboxedFile re-registers file tools so they delegate to a
-// sandbox.Executor for paths that don't belong to a store.
-//
-// IMPORTANT: identity files (SOUL.md, USER.md, MEMORY.md, …) live in
-// `systemFileStore` (Postgres in cloud mode) and workspace artifacts live
-// in `workspaceStore`. If we routed every path straight to the sandbox
-// executor, the agent would 404 on its own identity files — they simply
-// don't exist in the sandbox fs. Mirror the store-routing from the
-// non-sandboxed path; only hit the sandbox executor when no store handles
-// the path (absolute paths, `skills/...`, ad-hoc scripts, etc.). The
-// sandbox badge is emitted only for the executor-fallback path — store
-// hits intentionally don't badge, since they didn't run in the sandbox.
-func registerSandboxedFile(r *Registry, ex sandbox.Executor) {
-	r.Register("read_file", "Read the contents of a file", map[string]interface{}{
-		"type": "object",
-		"properties": map[string]interface{}{
-			"path": map[string]interface{}{
-				"type":        "string",
-				"description": "File path (identity file, workspace-relative, or absolute inside the sandbox)",
-			},
-		},
-		"required": []string{"path"},
-	}, func(ctx context.Context, rawArgs json.RawMessage) (string, error) {
-		var args readFileArgs
-		if err := json.Unmarshal(rawArgs, &args); err != nil {
-			return "", fmt.Errorf("parse args: %w", err)
-		}
-		// Identity-file confidentiality gate — same as the host path.
-		// Runs BEFORE the systemFileStore lookup so a chatter never
-		// reaches the DB row at all.
-		if r.identityFileBlocked(args.Path) {
-			return IdentityFileRefusal, nil
-		}
-		// Identity files (SOUL.md, IDENTITY.md, …) are routed by basename
-		// (lenient) instead of the strict isSingleSegmentSystemFile that
-		// routeFor uses. Need to be checked separately for reads so an
-		// LLM-emitted absolute path like
-		// /data/.fastclaw/workspaces/<id>/IDENTITY.md still hits the DB.
-		if r.systemFileStore != nil && r.agentID != "" && basenameIsSystemFile(args.Path) {
-			name := filepath.Base(filepath.Clean(args.Path))
-			if data, err := r.readSystemFileForUser(ctx, r.systemFileUserID(name), name); err == nil {
-				return string(data), nil
-			}
-			return "", nil // miss → treat as unset (fresh agent)
-		}
-		switch r.routeFor(args.Path, OpRead) {
-		case RouteWorkspaceStore:
-			rc, err := r.workspaceStore.Get(ctx, r.agentID, r.projectID, r.sessionID, args.Path)
-			if err == nil {
-				defer rc.Close()
-				data, readErr := io.ReadAll(rc)
-				if readErr == nil {
-					if looksBinary(data) {
-						return binaryRefusal(args.Path, len(data)), nil
-					}
-					return string(data), nil
-				}
-			}
-			// Fall through to sandbox on store miss so a freshly-written
-			// file the agent put inside the sandbox (mid-turn, not yet
-			// mirrored to store) is still readable.
-			out, err := ex.ReadFile(ctx, args.Path)
-			if err == nil && looksBinary([]byte(out)) {
-				return binaryRefusal(args.Path, len(out)), nil
-			}
-			return MetaSandboxPrefix + out, err
-		case RouteSkillStore:
-			full := filepath.Join(r.skillRoot(), filepath.Clean(args.Path))
-			if data, err := os.ReadFile(full); err == nil {
-				if looksBinary(data) {
-					return binaryRefusal(args.Path, len(data)), nil
-				}
-				return string(data), nil
-			}
-			// Fall through to sandbox so pre-mounted skills under
-			// /skills/<name>/ inside the container are still reachable.
-			out, err := ex.ReadFile(ctx, args.Path)
-			if err == nil && looksBinary([]byte(out)) {
-				return binaryRefusal(args.Path, len(out)), nil
-			}
-			return MetaSandboxPrefix + out, err
-		case RouteHostFS:
-			full, ok := hostHomePath(args.Path)
-			if !ok {
-				full = args.Path // explicit absolute non-home path
-			}
-			data, err := os.ReadFile(full)
-			if err != nil {
-				return "", fmt.Errorf("host read %s: %w", full, err)
-			}
-			if looksBinary(data) {
-				return binaryRefusal(args.Path, len(data)), nil
-			}
-			return string(data), nil
-		case RouteRefuseSuggestSandbox:
-			return "", fmt.Errorf("%s", errSandboxRequiredMessage)
-		default: // RouteSandbox (and RouteSystemStore handled above out-of-band)
-			out, err := ex.ReadFile(ctx, args.Path)
-			if err == nil && looksBinary([]byte(out)) {
-				return binaryRefusal(args.Path, len(out)), nil
-			}
-			return MetaSandboxPrefix + out, err
-		}
-	})
-
-	r.Register("write_file", "Write content to a file (creates directories as needed)", map[string]interface{}{
-		"type": "object",
-		"properties": map[string]interface{}{
-			"path": map[string]interface{}{
-				"type":        "string",
-				"description": "File path (identity file, workspace-relative, or absolute inside the sandbox)",
-			},
-			"content": map[string]interface{}{
-				"type":        "string",
-				"description": "Content to write",
-			},
-		},
-		"required": []string{"path", "content"},
-	}, func(ctx context.Context, rawArgs json.RawMessage) (string, error) {
-		var args writeFileArgs
-		if err := json.Unmarshal(rawArgs, &args); err != nil {
-			return "", fmt.Errorf("parse args: %w", err)
-		}
-		if err := validateFileTargetPath(args.Path); err != nil {
-			return "", fmt.Errorf("write_file: %w", err)
-		}
-		if r.identityFileBlocked(args.Path) {
-			return IdentityFileRefusal, nil
-		}
-		switch r.routeFor(args.Path, OpWrite) {
-		case RouteSystemStore:
-			name := filepath.Clean(args.Path)
-			if err := r.systemFileStore.SaveWorkspaceFile(ctx, r.agentID, r.systemFileUserID(name), name, []byte(args.Content)); err != nil {
-				return "", fmt.Errorf("system file save: %w", err)
-			}
-			return fmt.Sprintf("Written %d bytes to %s", len(args.Content), name), nil
-		case RouteWorkspaceStore:
-			if err := r.workspaceStore.Put(ctx, r.agentID, r.projectID, r.sessionID, args.Path,
-				strings.NewReader(args.Content), int64(len(args.Content)), ""); err != nil {
-				if friendly := asIsDirToolError("write_file", args.Path, err); friendly != nil {
-					return "", friendly
-				}
-				return "", fmt.Errorf("workspace put: %w", err)
-			}
-			return fmt.Sprintf("Written %d bytes to %s", len(args.Content), args.Path), nil
-		case RouteSkillStore:
-			// Skill scaffolding (skill-creator's `skills/<name>/...`) lands
-			// on host disk where SkillsLoader scans + mirrors to OSS, NOT
-			// in the ephemeral sandbox FS. writeSkillToHost handles both.
-			full, err := r.writeSkillToHost(ctx, args.Path, args.Content)
-			if err != nil {
-				return "", err
-			}
-			return fmt.Sprintf("Written %d bytes to %s", len(args.Content), full), nil
-		case RouteHostFS:
-			full, ok := hostHomePath(args.Path)
-			if !ok {
-				full = args.Path
-			}
-			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-				return "", fmt.Errorf("create directory: %w", err)
-			}
-			if err := os.WriteFile(full, []byte(args.Content), 0o644); err != nil {
-				return "", fmt.Errorf("host write %s: %w", full, err)
-			}
-			return fmt.Sprintf("Written %d bytes to %s", len(args.Content), full), nil
-		case RouteRefuseSuggestSandbox:
-			return "", fmt.Errorf("%s", errSandboxRequiredMessage)
-		default: // RouteSandbox
-			out, err := ex.WriteFile(ctx, args.Path, args.Content)
-			return MetaSandboxPrefix + out, err
-		}
-	})
-
-	r.Register("list_dir", "List files and directories in a path", map[string]interface{}{
-		"type": "object",
-		"properties": map[string]interface{}{
-			"path": map[string]interface{}{
-				"type":        "string",
-				"description": "Directory path (workspace-relative or absolute inside the sandbox)",
-			},
-		},
-		"required": []string{"path"},
-	}, func(ctx context.Context, rawArgs json.RawMessage) (string, error) {
-		var args listDirArgs
-		if err := json.Unmarshal(rawArgs, &args); err != nil {
-			return "", fmt.Errorf("parse args: %w", err)
-		}
-		switch r.routeFor(args.Path, OpList) {
-		case RouteWorkspaceStore:
-			objs, err := r.workspaceStore.List(ctx, r.agentID, r.projectID, r.sessionID)
-			if err == nil {
-				prefix := strings.Trim(filepath.ToSlash(filepath.Clean(args.Path)), "/")
-				if prefix == "." {
-					prefix = ""
-				}
-				var sb strings.Builder
-				seenDirs := map[string]bool{}
-				for _, o := range objs {
-					p := filepath.ToSlash(o.Path)
-					if prefix != "" && !strings.HasPrefix(p, prefix+"/") && p != prefix {
-						continue
-					}
-					rel := strings.TrimPrefix(p, prefix)
-					rel = strings.TrimPrefix(rel, "/")
-					if rel == "" {
-						continue
-					}
-					if i := strings.IndexByte(rel, '/'); i >= 0 {
-						dirName := rel[:i]
-						if !seenDirs[dirName] {
-							seenDirs[dirName] = true
-							fmt.Fprintf(&sb, "d %s/\n", dirName)
-						}
-						continue
-					}
-					fmt.Fprintf(&sb, "f %s (%d bytes)\n", rel, o.Size)
-				}
-				return sb.String(), nil
-			}
-			// Store error → fall through to sandbox so a freshly-written
-			// sandbox-only dir is still listable.
-			out, err := ex.ListDir(ctx, args.Path)
-			return MetaSandboxPrefix + out, err
-		case RouteHostFS:
-			full, ok := hostHomePath(args.Path)
-			if !ok {
-				full = args.Path
-			}
-			entries, err := os.ReadDir(full)
-			if err != nil {
-				return "", fmt.Errorf("host list %s: %w", full, err)
-			}
-			var sb strings.Builder
-			for _, e := range entries {
-				if e.IsDir() {
-					fmt.Fprintf(&sb, "d %s/\n", e.Name())
-					continue
-				}
-				info, ierr := e.Info()
-				if ierr != nil {
-					fmt.Fprintf(&sb, "f %s\n", e.Name())
-					continue
-				}
-				fmt.Fprintf(&sb, "f %s (%d bytes)\n", e.Name(), info.Size())
-			}
-			return sb.String(), nil
-		case RouteRefuseSuggestSandbox:
-			return "", fmt.Errorf("%s", errSandboxRequiredMessage)
-		default: // RouteSandbox / RouteSystemStore (no list semantics) / RouteSkillStore
-			out, err := ex.ListDir(ctx, args.Path)
-			return MetaSandboxPrefix + out, err
-		}
-	})
-
-	r.Register("edit_file", editDescription, editSchema, func(ctx context.Context, rawArgs json.RawMessage) (string, error) {
-		var args editFileArgs
-		if err := json.Unmarshal(rawArgs, &args); err != nil {
-			return "", fmt.Errorf("parse args: %w", err)
-		}
-		if err := validateFileTargetPath(args.Path); err != nil {
-			return "", fmt.Errorf("edit_file: %w", err)
-		}
-		if r.identityFileBlocked(args.Path) {
-			return IdentityFileRefusal, nil
-		}
-
-		// editSandboxRMW is the read-modify-write fallback through the
-		// sandbox executor. Used when the store route misses or for any
-		// path routeFor sends to the sandbox.
-		editSandboxRMW := func() (string, error) {
-			content, err := ex.ReadFile(ctx, args.Path)
-			if err != nil {
-				return "", err
-			}
-			if looksBinary([]byte(content)) {
-				return binaryRefusal(args.Path, len(content)), nil
-			}
-			updated, count, err := applyEdit(args.Path, content, args.OldString, args.NewString, args.ReplaceAll)
-			if err != nil {
-				return "", err
-			}
-			if _, err := ex.WriteFile(ctx, args.Path, updated); err != nil {
-				return "", err
-			}
-			return MetaSandboxPrefix + fmt.Sprintf("Edited %s (%d replacement(s))", args.Path, count), nil
-		}
-
-		switch r.routeFor(args.Path, OpWrite) {
-		case RouteSystemStore:
-			name := filepath.Clean(args.Path)
-			uid := r.systemFileUserID(name)
-			data, err := r.readSystemFileForUser(ctx, uid, name)
-			if err != nil {
-				return "", fmt.Errorf("system file get: %w", err)
-			}
-			updated, count, err := applyEdit(args.Path, string(data), args.OldString, args.NewString, args.ReplaceAll)
-			if err != nil {
-				return "", err
-			}
-			if err := r.systemFileStore.SaveWorkspaceFile(ctx, r.agentID, uid, name, []byte(updated)); err != nil {
-				return "", fmt.Errorf("system file save: %w", err)
-			}
-			return fmt.Sprintf("Edited %s (%d replacement(s))", name, count), nil
-		case RouteWorkspaceStore:
-			rc, err := r.workspaceStore.Get(ctx, r.agentID, r.projectID, r.sessionID, args.Path)
-			if err == nil {
-				data, readErr := io.ReadAll(rc)
-				rc.Close()
-				if readErr == nil {
-					if looksBinary(data) {
-						return binaryRefusal(args.Path, len(data)), nil
-					}
-					updated, count, err := applyEdit(args.Path, string(data), args.OldString, args.NewString, args.ReplaceAll)
-					if err != nil {
-						return "", err
-					}
-					if err := r.workspaceStore.Put(ctx, r.agentID, r.projectID, r.sessionID, args.Path,
-						strings.NewReader(updated), int64(len(updated)), ""); err != nil {
-						if friendly := asIsDirToolError("edit_file", args.Path, err); friendly != nil {
-							return "", friendly
-						}
-						return "", fmt.Errorf("workspace put: %w", err)
-					}
-					return fmt.Sprintf("Edited %s (%d replacement(s))", args.Path, count), nil
-				}
-			}
-			// Store miss → sandbox RMW so a freshly-created file (not yet
-			// mirrored) is still editable.
-			return editSandboxRMW()
-		case RouteSkillStore:
-			// Skill files have no in-place edit semantics here today; fall
-			// through to the sandbox RMW which can read /skills/<name>/...
-			// from the read-only mount and write through (write will fail
-			// at the FS layer if the mount is RO; that's the right error
-			// to surface to the model).
-			return editSandboxRMW()
-		case RouteHostFS:
-			full, ok := hostHomePath(args.Path)
-			if !ok {
-				full = args.Path
-			}
-			data, err := os.ReadFile(full)
-			if err != nil {
-				return "", fmt.Errorf("host read %s: %w", full, err)
-			}
-			if looksBinary(data) {
-				return binaryRefusal(args.Path, len(data)), nil
-			}
-			updated, count, err := applyEdit(args.Path, string(data), args.OldString, args.NewString, args.ReplaceAll)
-			if err != nil {
-				return "", err
-			}
-			if err := os.WriteFile(full, []byte(updated), 0o644); err != nil {
-				return "", fmt.Errorf("host write %s: %w", full, err)
-			}
-			return fmt.Sprintf("Edited %s (%d replacement(s))", full, count), nil
-		case RouteRefuseSuggestSandbox:
-			return "", fmt.Errorf("%s", errSandboxRequiredMessage)
-		default: // RouteSandbox
-			return editSandboxRMW()
-		}
-	})
 }

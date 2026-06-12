@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
+	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
 )
 
 // subagentDefaultTimeout caps the wall time one subagent can spend on
@@ -80,8 +81,15 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 	subCtx, cancel := context.WithTimeout(ctx, subagentDefaultTimeout)
 	defer cancel()
 	ctx = subCtx
+	subTurn := a.registry.NewTurnState()
+	if parentTurn := tools.TurnStateFromContext(ctx); parentTurn != nil {
+		subTurn.SkillDirs = parentTurn.SkillDirs
+		subTurn.SkillsSummary = parentTurn.SkillsSummary
+		subTurn.Executor = parentTurn.Executor
+	}
+	ctx = tools.WithTurnState(ctx, subTurn)
 
-	systemPrompt := a.ctxBuilder.BuildSystemPrompt() + subagentSystemSuffix()
+	systemPrompt := a.ctxBuilder.WithSkillsSummary(subTurn.SkillsSummary).BuildSystemPrompt() + subagentSystemSuffix()
 	messages := []provider.Message{
 		{Role: "system", Content: systemPrompt},
 		{Role: "user", Content: task},

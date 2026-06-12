@@ -192,6 +192,14 @@ func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	ident, ok := auth.FromContext(r.Context())
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"error": map[string]string{"message": "unauthorized", "type": "authentication_error"},
+		})
+		return
+	}
+
 	// Resolve the caller's user space (set by authMiddleware) and pick an
 	// agent out of it.
 	space, err := s.userSpaceFor(r)
@@ -208,7 +216,7 @@ func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if req.AgentID != "" {
 		agentID = req.AgentID
 	}
-	ag := resolveAgent(space, agentID)
+	ag := s.resolveAgentForRequest(r, space, ident, agentID)
 	if ag == nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{
 			"error": map[string]string{"message": "agent not found", "type": "not_found_error"},
@@ -225,7 +233,7 @@ func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	// uniformly. Use 404 (not 403) so the response is identical to
 	// the genuine "no such agent" case and the ACL doesn't leak the
 	// existence of out-of-scope agents.
-	if ident, ok := auth.FromContext(r.Context()); ok && !ident.CanAccessAgent(ag.Name()) {
+	if !ident.CanAccessAgent(ag.Name()) {
 		writeJSON(w, http.StatusNotFound, map[string]any{
 			"error": map[string]string{"message": "agent not found", "type": "not_found_error"},
 		})
@@ -288,7 +296,7 @@ func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	msg := bus.InboundMessage{
 		Channel:   channel,
 		ChatID:    sessionKey,
-		UserID:    "api-user",
+		UserID:    ident.EffectiveUserID(),
 		Text:      userText,
 		PeerKind:  "dm",
 		Params:    req.Params,
@@ -421,3 +429,38 @@ func resolveAgent(space *UserSpaceView, agentID string) *agent.Agent {
 	return nil
 }
 
+func (s *Server) resolveAgentForRequest(r *http.Request, space *UserSpaceView, ident auth.Identity, agentID string) *agent.Agent {
+	ag := resolveAgent(space, agentID)
+	if ag != nil {
+		return ag
+	}
+	injector, hasInjector := s.resolver.(AgentInjector)
+	if !hasInjector {
+		return nil
+	}
+	uid := ident.EffectiveUserID()
+	if uid == "" {
+		return nil
+	}
+	candidates := []string{}
+	if agentID != "" {
+		if !ident.CanAccessAgent(agentID) {
+			return nil
+		}
+		candidates = append(candidates, agentID)
+	} else if ident.AuthMethod == "apikey" {
+		candidates = append(candidates, ident.APIKeyAgents...)
+	}
+	for _, candidate := range candidates {
+		if candidate == "" {
+			continue
+		}
+		if err := injector.EnsureAgent(r.Context(), uid, candidate); err != nil {
+			continue
+		}
+		if ag = resolveAgent(space, candidate); ag != nil {
+			return ag
+		}
+	}
+	return nil
+}
