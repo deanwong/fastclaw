@@ -49,6 +49,7 @@ import {
 } from "@/lib/api";
 import { useAgentIdFromURL } from "@/hooks/use-agent-id";
 import { useAgentName } from "@/hooks/use-agent-name";
+import { useLocale } from "@/i18n";
 
 // Channels page: per-agent IM bot bindings. One card per channel type
 // in the catalog — connected types show bot info + Disconnect, others
@@ -99,6 +100,7 @@ const CATALOG: { type: string; label: string; description: string; available: bo
 export default function AgentChannelsPage() {
   const agentId = useAgentIdFromURL();
   const agentName = useAgentName(agentId);
+  const { t } = useLocale();
 
   const [channels, setChannels] = useState<AgentChannel[]>([]);
   const [loading, setLoading] = useState(true);
@@ -151,11 +153,11 @@ export default function AgentChannelsPage() {
         <div>
           <div className="flex items-center gap-2">
             <Radio className="size-5 text-muted-foreground" />
-            <h2 className="text-2xl font-semibold tracking-tight">Channels</h2>
+            <h2 className="text-2xl font-semibold tracking-tight">{t("agent.channels.title")}</h2>
           </div>
           <p className="text-sm text-muted-foreground mt-1">
-            Connect IM platforms to <strong>{agentName || "this agent"}</strong>{" "}
-            so people can chat with it on Telegram, Discord, and more.
+            {t("agent.channels.pageSubtitle")} <strong>{agentName || "this agent"}</strong>{" "}
+            {t("agent.channels.pageSubtitleSuffix")}
           </p>
         </div>
       </div>
@@ -249,23 +251,22 @@ export default function AgentChannelsPage() {
       <AlertDialog open={!!deleteTarget} onOpenChange={(v) => !v && setDeleteTarget(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Disconnect channel</AlertDialogTitle>
+            <AlertDialogTitle>{t("agent.channels.disconnectTitle")}</AlertDialogTitle>
             <AlertDialogDescription>
               Disconnect{" "}
               <strong>
                 {deleteTarget?.botUsername || deleteTarget?.accountId || deleteTarget?.type}
               </strong>
-              ? Existing chat history is preserved, but the bot will stop
-              forwarding new messages to this agent.
+              ? {t("agent.channels.disconnectDialogDesc")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
             <AlertDialogAction
               onClick={handleDelete}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              Disconnect
+              {t("agent.channels.disconnect")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -287,6 +288,7 @@ function CatalogCard({
   available: boolean;
   onConnect: () => void;
 }) {
+  const { t } = useLocale();
   return (
     <div className="rounded-lg border border-border bg-card p-4 flex flex-col gap-3">
       <div className="flex items-center gap-2">
@@ -302,7 +304,7 @@ function CatalogCard({
         className="w-full"
       >
         <Plus className="h-3.5 w-3.5 mr-1.5" />
-        {available ? "Connect" : "Coming soon"}
+        {available ? t("agent.channels.connect") : t("agent.channels.comingSoon")}
       </Button>
     </div>
   );
@@ -317,6 +319,7 @@ function ConnectedCard({
   channel: AgentChannel;
   onDelete: () => void;
 }) {
+  const { t } = useLocale();
   // Telegram is the only provider with a public profile URL pattern
   // (t.me/<username>); Discord/Slack don't expose one from a bot
   // username alone, so we render plain text for those.
@@ -335,7 +338,7 @@ function ConnectedCard({
         {channel.enabled && (
           <span className="inline-flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
             <CheckCircle2 className="h-3 w-3" />
-            Connected
+            {t("agent.channels.connectedLabel")}
           </span>
         )}
       </div>
@@ -370,7 +373,7 @@ function ConnectedCard({
         className="w-full text-destructive hover:text-destructive hover:bg-destructive/5"
       >
         <Trash2 className="h-3.5 w-3.5 mr-1.5" />
-        Disconnect
+        {t("agent.channels.disconnect")}
       </Button>
     </div>
   );
@@ -420,6 +423,7 @@ function ConnectTelegramDialog({
 }) {
   const [token, setToken] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const { t } = useLocale();
   const [error, setError] = useState("");
   const [connected, setConnected] = useState<{ botUsername: string } | null>(null);
 
@@ -511,7 +515,7 @@ function ConnectTelegramDialog({
 
         <DialogFooter>
           {connected ? (
-            <Button onClick={() => onOpenChange(false)}>Done</Button>
+            <Button onClick={() => onOpenChange(false)}>{t("agent.channels.done")}</Button>
           ) : (
             <>
               <Button
@@ -522,7 +526,7 @@ function ConnectTelegramDialog({
                 Cancel
               </Button>
               <Button onClick={submit} disabled={submitting || !token.trim()}>
-                {submitting ? "Connecting…" : "Connect"}
+                {submitting ? t("agent.channels.connecting") : t("agent.channels.connect")}
               </Button>
             </>
           )}
@@ -545,6 +549,7 @@ function ConnectDiscordDialog({
 }) {
   const [token, setToken] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const { t } = useLocale();
   const [error, setError] = useState("");
   const [connected, setConnected] = useState<{ botUsername: string } | null>(null);
 
@@ -628,7 +633,7 @@ function ConnectDiscordDialog({
 
         <DialogFooter>
           {connected ? (
-            <Button onClick={() => onOpenChange(false)}>Done</Button>
+            <Button onClick={() => onOpenChange(false)}>{t("agent.channels.done")}</Button>
           ) : (
             <>
               <Button
@@ -639,7 +644,7 @@ function ConnectDiscordDialog({
                 Cancel
               </Button>
               <Button onClick={submit} disabled={submitting || !token.trim()}>
-                {submitting ? "Connecting…" : "Connect"}
+                {submitting ? t("agent.channels.connecting") : t("agent.channels.connect")}
               </Button>
             </>
           )}
@@ -663,6 +668,7 @@ function ConnectSlackDialog({
   const [botToken, setBotToken] = useState("");
   const [appToken, setAppToken] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const { t } = useLocale();
   const [error, setError] = useState("");
   const [connected, setConnected] = useState<{ teamName: string } | null>(null);
 
@@ -762,7 +768,7 @@ function ConnectSlackDialog({
 
         <DialogFooter>
           {connected ? (
-            <Button onClick={() => onOpenChange(false)}>Done</Button>
+            <Button onClick={() => onOpenChange(false)}>{t("agent.channels.done")}</Button>
           ) : (
             <>
               <Button
@@ -776,7 +782,7 @@ function ConnectSlackDialog({
                 onClick={submit}
                 disabled={submitting || !botToken.trim() || !appToken.trim()}
               >
-                {submitting ? "Connecting…" : "Connect"}
+                {submitting ? t("agent.channels.connecting") : t("agent.channels.connect")}
               </Button>
             </>
           )}
@@ -806,6 +812,7 @@ function ConnectLINEDialog({
   const [channelToken, setChannelToken] = useState("");
   const [channelSecret, setChannelSecret] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const { t } = useLocale();
   const [error, setError] = useState("");
   const [connected, setConnected] = useState<{ botName: string; basicId: string; webhookUrl: string } | null>(null);
 
@@ -935,7 +942,7 @@ function ConnectLINEDialog({
 
         <DialogFooter>
           {connected ? (
-            <Button onClick={() => onOpenChange(false)}>Done</Button>
+            <Button onClick={() => onOpenChange(false)}>{t("agent.channels.done")}</Button>
           ) : (
             <>
               <Button
@@ -949,7 +956,7 @@ function ConnectLINEDialog({
                 onClick={submit}
                 disabled={submitting || !channelToken.trim()}
               >
-                {submitting ? "Validating…" : "Connect"}
+                {submitting ? t("agent.channels.connecting") : t("agent.channels.connect")}
               </Button>
             </>
           )}
@@ -977,6 +984,7 @@ function ConnectWeChatDialog({
 }) {
   type WechatStatus = "wait" | "scaned" | "confirmed" | "expired" | "";
   const [qrPayload, setQrPayload] = useState("");
+  const { t } = useLocale();
   const [sessionId, setSessionId] = useState("");
   const [status, setStatus] = useState<WechatStatus>("");
   const [accountId, setAccountId] = useState("");
@@ -1123,7 +1131,7 @@ function ConnectWeChatDialog({
 
         <DialogFooter>
           {connected ? (
-            <Button onClick={() => onOpenChange(false)}>Done</Button>
+            <Button onClick={() => onOpenChange(false)}>{t("agent.channels.done")}</Button>
           ) : (
             <>
               {status === "expired" && (
@@ -1166,6 +1174,7 @@ function ConnectFeishuDialog({
   const [encryptKey, setEncryptKey] = useState("");
   const [useLongConn, setUseLongConn] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const { t } = useLocale();
   const [error, setError] = useState("");
   const [connected, setConnected] = useState<{
     botName: string;
@@ -1366,7 +1375,7 @@ function ConnectFeishuDialog({
 
         <DialogFooter>
           {connected ? (
-            <Button onClick={() => onOpenChange(false)}>Done</Button>
+            <Button onClick={() => onOpenChange(false)}>{t("agent.channels.done")}</Button>
           ) : (
             <>
               <Button
@@ -1380,7 +1389,7 @@ function ConnectFeishuDialog({
                 onClick={submit}
                 disabled={submitting || !appId.trim() || !appSecret.trim()}
               >
-                {submitting ? "Validating…" : "Connect"}
+                {submitting ? t("agent.channels.connecting") : t("agent.channels.connect")}
               </Button>
             </>
           )}

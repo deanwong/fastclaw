@@ -8,17 +8,7 @@ import { apiFetch } from "@/lib/api";
 
 import { useAgentIdFromURL } from "@/hooks/use-agent-id";
 import { useAgentName } from "@/hooks/use-agent-name";
-
-const CUSTOMIZE_FILES = [
-  { name: "SOUL.md", label: "Soul" },
-  { name: "IDENTITY.md", label: "Identity" },
-  { name: "USER.md", label: "User" },
-  { name: "TOOLS.md", label: "Tools" },
-  { name: "BOOTSTRAP.md", label: "Bootstrap" },
-  { name: "HEARTBEAT.md", label: "Heartbeat" },
-  { name: "MEMORY.md", label: "Memory" },
-  { name: "AGENTS.md", label: "Agents" },
-];
+import { useLocale } from "@/i18n";
 
 // FileState mirrors the backend's GET response: `content` is what's
 // effectively loaded, `source` says where it came from, and `baseContent`
@@ -38,7 +28,19 @@ type FileState = { content: string; source: FileSource; baseContent?: string };
 export default function AgentCustomizePage() {
   const agentId = useAgentIdFromURL();
   const agentName = useAgentName(agentId);
+  const { t } = useLocale();
   const [activeTab, setActiveTab] = useState("SOUL.md");
+
+  const CUSTOMIZE_FILES = [
+    { name: "SOUL.md", label: t("agent.customize.fileSoul") },
+    { name: "IDENTITY.md", label: t("agent.customize.fileIdentity") },
+    { name: "USER.md", label: t("agent.customize.fileUser") },
+    { name: "TOOLS.md", label: t("agent.customize.fileTools") },
+    { name: "BOOTSTRAP.md", label: t("agent.customize.fileBootstrap") },
+    { name: "HEARTBEAT.md", label: t("agent.customize.fileHeartbeat") },
+    { name: "MEMORY.md", label: t("agent.customize.fileMemory") },
+    { name: "AGENTS.md", label: t("agent.customize.fileAgents") },
+  ];
   const [files, setFiles] = useState<Record<string, FileState>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -119,14 +121,14 @@ export default function AgentCustomizePage() {
     if (source === "db") {
       return (
         <span className="text-xs px-2 py-0.5 rounded-md border border-amber-500/30 text-amber-600">
-          Edited
+          {t("agent.customize.editedBadge")}
         </span>
       );
     }
     if (source === "fs") {
       return (
         <span className="text-xs px-2 py-0.5 rounded-md border border-emerald-500/30 text-emerald-600">
-          From repo
+          {t("agent.customize.fromRepoBadge")}
         </span>
       );
     }
@@ -137,9 +139,9 @@ export default function AgentCustomizePage() {
     <div className="p-6 max-w-4xl mx-auto">
       <div className="flex items-center justify-between mb-4">
         <div>
-          <h2 className="text-2xl font-semibold tracking-tight">Customize</h2>
+          <h2 className="text-2xl font-semibold tracking-tight">{t("agent.customize.title")}</h2>
           <p className="text-sm text-muted-foreground mt-1">
-            Personality, memory, and behavior files for <strong>{agentName}</strong>
+            {t("agent.customize.subtitle")} <strong>{agentName}</strong>
           </p>
         </div>
         <div className="flex gap-2">
@@ -154,7 +156,7 @@ export default function AgentCustomizePage() {
                   : "Discard your edits (no repo base for this file — tab will become empty)"
               }
             >
-              <RotateCcw className="h-4 w-4 mr-2" /> Revert
+              <RotateCcw className="h-4 w-4 mr-2" /> {t("agent.customize.revert")}
             </Button>
           )}
           <Button
@@ -164,11 +166,11 @@ export default function AgentCustomizePage() {
             className={saved ? "border-emerald-500/30 text-emerald-600" : ""}
           >
             {saved ? (
-              <><Check className="h-4 w-4 mr-2" /> Saved</>
+              <><Check className="h-4 w-4 mr-2" /> {t("agent.customize.saved")}</>
             ) : saving ? (
-              <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> Saving...</>
+              <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> {t("agent.customize.saving")}</>
             ) : (
-              <><Save className="h-4 w-4 mr-2" /> Save</>
+              <><Save className="h-4 w-4 mr-2" /> {t("agent.customize.save")}</>
             )}
           </Button>
         </div>

@@ -65,6 +65,7 @@ import {
   type SessionItem,
 } from "@/components/nav-projects";
 import { ChatRowActions } from "@/components/chat-row-actions";
+import { useLocale } from "@/i18n";
 
 // NavProjectsList is the "Projects" section of the agent sidebar. Each
 // project expands inline to show its child chats; clicking "+ New chat"
@@ -97,6 +98,7 @@ export function NavProjectsList({
 }) {
   const router = useRouter();
   const pathname = usePathname();
+  const { t } = useLocale();
   const [createOpen, setCreateOpen] = React.useState(false);
   const [editTarget, setEditTarget] = React.useState<ProjectEntry | null>(null);
   const [deleteTarget, setDeleteTarget] = React.useState<ProjectEntry | null>(
@@ -237,9 +239,9 @@ export function NavProjectsList({
   return (
     <>
       <SidebarGroup className="group-data-[collapsible=icon]:hidden">
-        <SidebarGroupLabel>Projects</SidebarGroupLabel>
+        <SidebarGroupLabel>{t("nav.projects")}</SidebarGroupLabel>
         <SidebarGroupAction
-          aria-label="New project"
+          aria-label={t("nav.newProject")}
           onClick={() => setCreateOpen(true)}
           render={
             <button>
@@ -251,7 +253,7 @@ export function NavProjectsList({
           {projects.length === 0 && (
             <SidebarMenuItem>
               <div className="px-2 py-1.5 text-xs text-muted-foreground">
-                No projects yet
+                {t("nav.projects")} — {t("agents.noAgents").toLowerCase()}
               </div>
             </SidebarMenuItem>
           )}
@@ -358,6 +360,7 @@ function ProjectRow({
   onMoved: () => void;
 }) {
   const { isMobile } = useSidebar();
+  const { t } = useLocale();
   const [dropActive, setDropActive] = React.useState(false);
   const onDragOver = (e: React.DragEvent) => {
     if (!hasChatPayload(e)) return;
@@ -435,19 +438,19 @@ function ProjectRow({
         >
           <DropdownMenuItem onClick={onNewChat}>
             <PlusIcon className="text-muted-foreground" />
-            <span>New chat in project</span>
+            <span>{t("nav.newChatInProject")}</span>
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem onClick={onEdit}>
             <PencilIcon className="text-muted-foreground" />
-            <span>Edit</span>
+            <span>{t("common.edit")}</span>
           </DropdownMenuItem>
           <DropdownMenuItem
             onClick={onDelete}
             className="text-destructive focus:text-destructive"
           >
             <Trash2Icon className="text-destructive" />
-            <span>Delete</span>
+            <span>{t("common.delete")}</span>
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -503,6 +506,7 @@ function CreateProjectDialog({
   onOpenChange: (v: boolean) => void;
   onCreated: () => void;
 }) {
+  const { t } = useLocale();
   const [name, setName] = React.useState("");
   const [description, setDescription] = React.useState("");
   const [saving, setSaving] = React.useState(false);
@@ -535,7 +539,7 @@ function CreateProjectDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>New project</DialogTitle>
+          <DialogTitle>{t("nav.newProjectTitle")}</DialogTitle>
           <DialogDescription>
             Group chats that share research, files, or context. Every chat
             in a project sees the same workspace folder.
@@ -543,12 +547,12 @@ function CreateProjectDialog({
         </DialogHeader>
         <div className="space-y-3">
           <div>
-            <label className="mb-1 block text-xs font-medium">Name</label>
+            <label className="mb-1 block text-xs font-medium">{t("nav.projectNameLabel")}</label>
             <Input
               autoFocus
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. NLP survey"
+              placeholder={t("nav.projectNamePlaceholder")}
             />
           </div>
           <div>
@@ -558,7 +562,7 @@ function CreateProjectDialog({
             <Textarea
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="What this project is for…"
+              placeholder={t("nav.projectDescriptionPlaceholder")}
               rows={3}
             />
           </div>
@@ -569,10 +573,10 @@ function CreateProjectDialog({
             onClick={() => onOpenChange(false)}
             disabled={saving}
           >
-            Cancel
+            {t("common.cancel")}
           </Button>
           <Button onClick={save} disabled={saving || !name.trim()}>
-            {saving ? "Creating…" : "Create"}
+            {saving ? t("common.creating") : t("common.create")}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -591,6 +595,7 @@ function EditProjectDialog({
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const { t } = useLocale();
   const [name, setName] = React.useState("");
   const [description, setDescription] = React.useState("");
   const [saving, setSaving] = React.useState(false);
@@ -623,7 +628,7 @@ function EditProjectDialog({
     <Dialog open={!!target} onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Edit project</DialogTitle>
+          <DialogTitle>{t("nav.editProjectTitle")}</DialogTitle>
           <DialogDescription>
             Rename or update the description. The workspace folder stays
             the same — files aren&apos;t moved.
@@ -631,30 +636,22 @@ function EditProjectDialog({
         </DialogHeader>
         <div className="space-y-3">
           <div>
-            <label className="mb-1 block text-xs font-medium">Name</label>
-            <Input
-              autoFocus
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
+            <label className="mb-1 block text-xs font-medium">{t("nav.projectNameLabel")}</label>
+            <Input autoFocus value={name} onChange={(e) => setName(e.target.value)} />
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium">
-              Description
+              {t("common.description")}
             </label>
-            <Textarea
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              rows={3}
-            />
+            <Textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={3} />
           </div>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={saving}>
-            Cancel
+            {t("common.cancel")}
           </Button>
           <Button onClick={save} disabled={saving || !name.trim()}>
-            {saving ? "Saving…" : "Save"}
+            {saving ? t("common.saving") : t("common.save")}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -673,6 +670,7 @@ function DeleteProjectDialog({
   onClose: () => void;
   onDeleted: () => void;
 }) {
+  const { t } = useLocale();
   const [error, setError] = React.useState<string>("");
   const [busy, setBusy] = React.useState(false);
 
@@ -708,7 +706,7 @@ function DeleteProjectDialog({
     <AlertDialog open={!!target} onOpenChange={(v) => !v && onClose()}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Delete project</AlertDialogTitle>
+          <AlertDialogTitle>{t("nav.deleteProject")}</AlertDialogTitle>
           <AlertDialogDescription>
             Delete <strong>{target?.name}</strong>? Chats inside the project
             must be removed first — this won&apos;t cascade. The workspace
@@ -721,13 +719,13 @@ function DeleteProjectDialog({
           </div>
         )}
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+          <AlertDialogCancel disabled={busy}>{t("common.cancel")}</AlertDialogCancel>
           <AlertDialogAction
             onClick={onConfirm}
             disabled={busy}
             className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
           >
-            {busy ? "Deleting…" : "Delete"}
+            {busy ? t("common.creating") : t("common.delete")}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

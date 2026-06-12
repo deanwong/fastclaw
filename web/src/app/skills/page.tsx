@@ -34,8 +34,10 @@ import {
   type SkillSearchResult,
 } from "@/lib/api";
 import { ConfigureSkillDialog, type SkillEntryView } from "@/components/configure-skill-dialog";
+import { useLocale } from "@/i18n";
 
 export default function SkillsPage() {
+  const { t } = useLocale();
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
@@ -135,19 +137,19 @@ export default function SkillsPage() {
     <div className="p-6 space-y-6 max-w-5xl mx-auto">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-2xl font-semibold tracking-tight">Skills</h2>
+          <h2 className="text-2xl font-semibold tracking-tight">{t("skills.title")}</h2>
           <p className="text-sm text-muted-foreground mt-1">
-            Installed skills that agents can use
+            {t("skills.subtitle")}
           </p>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" onClick={() => setUploadOpen(true)}>
             <Upload className="h-4 w-4 mr-2" />
-            Upload Skills
+            {t("skills.uploadSkills")}
           </Button>
           <Button onClick={() => setInstallOpen(true)}>
             <Download className="h-4 w-4 mr-2" />
-            Install Skill
+            {t("skills.installSkill")}
           </Button>
         </div>
       </div>
@@ -164,9 +166,9 @@ export default function SkillsPage() {
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 mb-4">
               <Sparkles className="h-7 w-7 text-primary" />
             </div>
-            <p className="text-sm text-muted-foreground mb-1">No skills installed</p>
+            <p className="text-sm text-muted-foreground mb-1">{t("skills.noSkills")}</p>
             <p className="text-xs text-muted-foreground/60">
-              Skills extend agent capabilities with specialized behaviors
+              {t("skills.noSkillsSubtitle")}
             </p>
           </div>
         </div>
@@ -213,13 +215,13 @@ export default function SkillsPage() {
                 </div>
               </div>
               <p className="text-sm text-muted-foreground line-clamp-2">
-                {skill.description || "No description"}
+                {skill.description || t("skills.noDescription")}
               </p>
               {(skillEntries[skill.name]?.apiKey ||
                 Object.keys(skillEntries[skill.name]?.env || {}).length > 0) && (
                 <div className="mt-2 inline-flex items-center gap-1 text-[10px] text-emerald-500">
                   <Check className="h-3 w-3" />
-                  configured
+                  {t("skills.configured")}
                 </div>
               )}
             </div>

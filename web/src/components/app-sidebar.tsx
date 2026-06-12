@@ -18,6 +18,7 @@ import { NavSessions, SessionItem } from "@/components/nav-projects";
 import { NavProjectsList } from "@/components/nav-projects-list";
 import { NavUser } from "@/components/nav-user";
 import { AgentSettingsDialog } from "@/components/agent-settings-dialog";
+import { useLocale } from "@/i18n";
 import {
   BotIcon,
   BrainIcon,
@@ -69,69 +70,55 @@ function extractAgentId(pathname: string): string | null {
 // and a slim User group with API Keys. Settings is a click-only item —
 // its onClick is attached at render time so it can call into component
 // state.
-const OVERVIEW_ITEM: NavItem = {
-  title: "Overview",
-  url: "/overview/",
-  icon: LayoutDashboardIcon,
-};
-
-const USER_AGENT_GROUP: NavItem[] = [
-  { title: "Agents", url: "/agents/", icon: BotIcon },
-  { title: "Models", url: "/models/", icon: BrainIcon },
-];
-
-const ADMIN_AGENT_GROUP: NavItem[] = [
-  { title: "Agents", url: "/agents/", icon: BotIcon },
-  { title: "Models", url: "/models/", icon: BrainIcon },
-  { title: "Skills", url: "/skills/", icon: SparklesIcon },
-  { title: "Tools", url: "/tools/", icon: WrenchIcon },
-];
-
-const USER_USER_GROUP: NavItem[] = [
-  { title: "API Keys", url: "/apikeys/", icon: KeyRoundIcon },
-];
-
-const ADMIN_USER_GROUP: NavItem[] = [
-  { title: "Users", url: "/admin/users/", icon: UsersIcon },
-  { title: "Chats", url: "/admin/chats/", icon: MessagesSquareIcon },
-  { title: "Token Usage", url: "/admin/usage/", icon: CoinsIcon },
-  { title: "API Keys", url: "/apikeys/", icon: KeyRoundIcon },
-];
-
-// "New chat" is active iff we're parked on the bare /chat/ page with
-// no session open. A session can be encoded two ways:
-//   - `?session=<id>` query param on `/chat/`
-//   - path segment: `/chat/<sessionId>/`
-// Either form means a specific session is open, so the New chat entry
-// must NOT light up. We check the exact pathname (rather than
-// startsWith) so the path-segment form falls through.
-//
-// Configuration tabs (Customize / Models / Skills / Channels /
-// Scheduler) live in the footer Settings dialog — for owners only —
-// so the sidebar nav itself just exposes "New chat" regardless of role.
-const AGENT_NAV = (
-  agentId: string,
-  pathname: string,
-  hasSession: boolean,
-): NavItem[] => {
-  const base = `/agents/${agentId}/chat`;
-  const onNewChatRoute = pathname === base || pathname === `${base}/`;
-  return [
-    {
-      title: "New chat",
-      url: `${base}/`,
-      icon: PlusIcon,
-      active: onNewChatRoute && !hasSession,
-    },
-  ];
-};
 
 export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const activeAgentId = extractAgentId(pathname);
   const hasOpenSession = !!searchParams?.get("session");
+  const { t } = useLocale();
 
+  const OVERVIEW_ITEM: NavItem = {
+    title: t("nav.overview"),
+    url: "/overview/",
+    icon: LayoutDashboardIcon,
+  };
+
+  const USER_AGENT_GROUP: NavItem[] = [
+    { title: t("nav.agents"), url: "/agents/", icon: BotIcon },
+    { title: t("nav.models"), url: "/models/", icon: BrainIcon },
+  ];
+
+  const ADMIN_AGENT_GROUP: NavItem[] = [
+    { title: t("nav.agents"), url: "/agents/", icon: BotIcon },
+    { title: t("nav.models"), url: "/models/", icon: BrainIcon },
+    { title: t("nav.skills"), url: "/skills/", icon: SparklesIcon },
+    { title: t("nav.tools"), url: "/tools/", icon: WrenchIcon },
+  ];
+
+  const USER_USER_GROUP: NavItem[] = [
+    { title: t("nav.apiKeys"), url: "/apikeys/", icon: KeyRoundIcon },
+  ];
+
+  const ADMIN_USER_GROUP: NavItem[] = [
+    { title: t("nav.users"), url: "/admin/users/", icon: UsersIcon },
+    { title: t("nav.chats"), url: "/admin/chats/", icon: MessagesSquareIcon },
+    { title: t("nav.tokenUsage"), url: "/admin/usage/", icon: CoinsIcon },
+    { title: t("nav.apiKeys"), url: "/apikeys/", icon: KeyRoundIcon },
+  ];
+
+  const AGENT_NAV_ITEMS: NavItem[] = [
+    {
+      title: t("nav.newChat"),
+      url: `/agents/${activeAgentId}/chat/`,
+      icon: PlusIcon,
+      active: (() => {
+        const base = `/agents/${activeAgentId}/chat`;
+        const onNewChatRoute = pathname === base || pathname === `${base}/`;
+        return onNewChatRoute && !hasOpenSession;
+      })(),
+    },
+  ];
   const [status, setStatus] = React.useState<StatusResponse | null>(null);
   const [me, setMe] = React.useState<MeResponse | null>(null);
   const [agents, setAgents] = React.useState<AgentSwitcherItem[]>([]);
@@ -283,18 +270,18 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
       <SidebarContent>
         {activeAgentId ? (
           <NavMain
-            label="Agent"
-            items={AGENT_NAV(activeAgentId, pathname, hasOpenSession)}
+            label={t("nav.agentGroup")}
+            items={AGENT_NAV_ITEMS}
           />
         ) : (
           <>
             <NavMain items={[OVERVIEW_ITEM]} />
             <NavMain
-              label="Agent"
+              label={t("nav.agentGroup")}
               items={isAdmin ? ADMIN_AGENT_GROUP : USER_AGENT_GROUP}
             />
             <NavMain
-              label="User"
+              label={t("nav.userGroup")}
               items={isAdmin ? ADMIN_USER_GROUP : USER_USER_GROUP}
             />
           </>
@@ -325,14 +312,14 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton
-              tooltip="Settings"
+              tooltip={t("nav.settings")}
               onClick={() => {
                 setSettingsUserOnly(!activeAgentId);
                 setSettingsOpen(true);
               }}
             >
               <SettingsIcon />
-              <span>Settings</span>
+              <span>{t("nav.settings")}</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
@@ -342,7 +329,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
             me?.user?.username ||
             (isAdmin ? "Admin" : "User")
           }
-          subtitle={me?.user?.role || (isAdmin ? "super_admin" : "user")}
+          subtitle={t("models.gatewayRunning")}
         />
       </SidebarFooter>
       <SidebarRail />

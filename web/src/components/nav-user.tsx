@@ -21,9 +21,11 @@ import {
   LogOutIcon,
   MoonIcon,
   SunIcon,
+  LanguagesIcon,
 } from "lucide-react";
 import { useTheme } from "@/components/theme-provider";
 import { logout as doLogout } from "@/lib/auth";
+import { useLocale, type Locale } from "@/i18n";
 
 export function NavUser({
   name = "Admin",
@@ -34,6 +36,7 @@ export function NavUser({
 }) {
   const { isMobile } = useSidebar();
   const { resolvedTheme, toggleTheme } = useTheme();
+  const { t, locale, setLocale } = useLocale();
 
   const initials = name.slice(0, 2).toUpperCase();
 
@@ -89,7 +92,16 @@ export function NavUser({
               }}
             >
               {resolvedTheme === "dark" ? <SunIcon /> : <MoonIcon />}
-              <span>{resolvedTheme === "dark" ? "Light mode" : "Dark mode"}</span>
+              <span>{resolvedTheme === "dark" ? t("common.lightMode") : t("common.darkMode")}</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={(e) => {
+                e.preventDefault();
+                setLocale(locale === "en" ? "zh-CN" : "en");
+              }}
+            >
+              <LanguagesIcon />
+              <span>{locale === "en" ? "简体中文" : "English"}</span>
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
@@ -99,7 +111,7 @@ export function NavUser({
               }}
             >
               <LogOutIcon />
-              <span>Log out</span>
+              <span>{t("common.logOut")}</span>
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

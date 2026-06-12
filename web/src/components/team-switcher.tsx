@@ -18,6 +18,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { Bot, ChevronsUpDownIcon, PlusIcon } from "lucide-react";
+import { useLocale } from "@/i18n";
 
 // AgentAvatar shows the agent's uploaded /api/agents/{id}/files/avatar.png
 // when available, falls back to the FastClaw logo for the platform header
@@ -105,6 +106,7 @@ export function AgentSwitcher({
 }) {
   const { isMobile } = useSidebar();
   const router = useRouter();
+  const { t } = useLocale();
 
   const active = activeAgentId
     ? agents.find((a) => a.id === activeAgentId) ?? null
@@ -163,7 +165,7 @@ export function AgentSwitcher({
               <>
                 <DropdownMenuGroup>
                   <DropdownMenuLabel className="text-xs text-muted-foreground">
-                    Agents
+                    {t("nav.agentsDropdownLabel")}
                   </DropdownMenuLabel>
                   {agents.map((a) => (
                     <DropdownMenuItem
@@ -188,7 +190,7 @@ export function AgentSwitcher({
                   <PlusIcon className="size-4" />
                 </div>
                 <div className="font-medium text-muted-foreground">
-                  Manage agents
+                  {t("nav.manageAgents")}
                 </div>
               </DropdownMenuItem>
             </DropdownMenuGroup>

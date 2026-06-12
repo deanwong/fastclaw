@@ -31,6 +31,7 @@ import {
 } from "@/lib/api";
 import { useAgentIdFromURL } from "@/hooks/use-agent-id";
 import { useAgentName } from "@/hooks/use-agent-name";
+import { useLocale } from "@/i18n";
 
 // Scheduler page: lists every cron job the agent has on file. The
 // `create_cron_job` tool the agent itself uses writes here, so anything
@@ -79,6 +80,7 @@ function typeIcon(type: string) {
 export default function AgentSchedulerPage() {
   const agentId = useAgentIdFromURL();
   const agentName = useAgentName(agentId);
+  const { t } = useLocale();
 
   const [jobs, setJobs] = useState<AgentCronJob[]>([]);
   const [loading, setLoading] = useState(true);
@@ -140,10 +142,10 @@ export default function AgentSchedulerPage() {
         <div>
           <div className="flex items-center gap-2">
             <Clock className="size-5 text-muted-foreground" />
-            <h2 className="text-2xl font-semibold tracking-tight">Scheduler</h2>
+            <h2 className="text-2xl font-semibold tracking-tight">{t("agent.scheduler.title")}</h2>
           </div>
           <p className="text-sm text-muted-foreground mt-1">
-            Scheduled tasks for <strong>{agentName || "this agent"}</strong>.
+            {t("agent.scheduler.pageSubtitle")} <strong>{agentName || "this agent"}</strong>.
           </p>
         </div>
       </div>
@@ -164,7 +166,7 @@ export default function AgentSchedulerPage() {
         <div className="rounded-lg border border-dashed border-border bg-card/50 p-10 text-center">
           <Clock className="mx-auto size-8 text-muted-foreground/50 mb-3" />
           <p className="text-sm text-muted-foreground">
-            No scheduled tasks yet.
+            {t("agent.scheduler.noJobs")}
           </p>
         </div>
       ) : (
@@ -187,7 +189,7 @@ export default function AgentSchedulerPage() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete scheduled task</AlertDialogTitle>
+            <AlertDialogTitle>{t("agent.scheduler.deleteTitle")}</AlertDialogTitle>
             <AlertDialogDescription>
               Remove <strong>{deleteTarget?.name || deleteTarget?.id}</strong>?
               This stops future runs and can&apos;t be undone. Existing chat
@@ -195,12 +197,12 @@ export default function AgentSchedulerPage() {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
             <AlertDialogAction
               onClick={handleDelete}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              Delete
+              {t("common.delete")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -220,6 +222,7 @@ function JobRow({
   onToggle: (enabled: boolean) => void;
   onDelete: () => void;
 }) {
+  const { t } = useLocale();
   return (
     <div className="rounded-lg border border-border bg-card p-4">
       <div className="flex items-start justify-between gap-3">
@@ -238,7 +241,7 @@ function JobRow({
             </code>
             {job.channel && (
               <span className="text-[11px] text-muted-foreground">
-                via {job.channel}
+                {t("agent.scheduler.via")} {job.channel}
               </span>
             )}
           </div>
@@ -248,11 +251,11 @@ function JobRow({
           </div>
           <div className="flex gap-4 text-[11px] text-muted-foreground/80">
             <span>
-              Last run:{" "}
+              {t("agent.scheduler.lastRun")}{" "}
               <span className="font-mono">{fmtRelative(job.lastRun)}</span>
             </span>
             <span>
-              Next run:{" "}
+              {t("agent.scheduler.nextRun")}{" "}
               <span className="font-mono">{fmtRelative(job.nextRun)}</span>
             </span>
           </div>
@@ -262,14 +265,13 @@ function JobRow({
             checked={job.enabled}
             disabled={busy}
             onCheckedChange={(v) => onToggle(v)}
-            aria-label={job.enabled ? "Disable" : "Enable"}
+            aria-label={job.enabled ? t("common.disabled") : t("common.enabled")}
           />
           <Button
             size="icon"
             variant="ghost"
             className="text-destructive hover:text-destructive"
             onClick={onDelete}
-            title="Delete"
           >
             <Trash2 className="size-4" />
           </Button>

@@ -15,6 +15,7 @@ import { Brain, Check, MessageSquare, MessagesSquare, Puzzle } from "lucide-reac
 import { getAgent, updateAgent } from "@/lib/api";
 import { useAgentIdFromURL } from "@/hooks/use-agent-id";
 import { useAgentName } from "@/hooks/use-agent-name";
+import { useLocale } from "@/i18n";
 
 // Per-agent Context page — one knob (mode), one extension point (plugins).
 //
@@ -38,6 +39,7 @@ const MODE_LABEL: Record<string, string> = {
 export default function AgentContextPage() {
   const agentId = useAgentIdFromURL();
   const agentName = useAgentName(agentId);
+  const { t } = useLocale();
 
   // "" = no override saved; runtime falls back to "agent".
   const [promptMode, setPromptMode] = useState<PromptModeValue>("");
@@ -144,13 +146,10 @@ export default function AgentContextPage() {
     <div className="p-6 space-y-6 max-w-5xl mx-auto">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-2xl font-semibold tracking-tight">Context</h2>
+          <h2 className="text-2xl font-semibold tracking-tight">{t("agent.context.title")}</h2>
           <p className="text-sm text-muted-foreground mt-1">
-            What the LLM sees for{" "}
-            <strong>{agentName || "this agent"}</strong>. The prompt mode
-            picks both the framework prompt profile and the built-in tool
-            set. Custom tools come from plugins — always exposed
-            regardless of mode.
+            {t("agent.context.subtitle")}{" "}
+            <strong>{agentName || "this agent"}</strong>. {t("agent.context.subtitleSuffix")}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -167,7 +166,7 @@ export default function AgentContextPage() {
         <div className="flex items-center justify-between gap-2 mb-3">
           <div className="flex items-center gap-2">
             <MessageSquare className="h-4 w-4 text-primary" />
-            <h3 className="font-medium">Prompt mode</h3>
+            <h3 className="font-medium">{t("agent.context.promptMode")}</h3>
             {promptMode === "" || promptMode === "agent" ? (
               <Badge variant="outline" className="text-[10px]">
                 Default
