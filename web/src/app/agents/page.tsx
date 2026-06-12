@@ -38,6 +38,7 @@ import {
   deleteAgent,
   type AgentDetail,
 } from "@/lib/api";
+import { useLocale } from "@/i18n";
 
 interface OtherAgent {
   id: string;
@@ -86,6 +87,7 @@ function AgentAvatar({
 
 export default function AgentsPage() {
   const [agents, setAgents] = useState<AgentDetail[]>([]);
+  const { t } = useLocale();
   const [otherAgents, setOtherAgents] = useState<OtherAgent[]>([]);
   const [isAdmin, setIsAdmin] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -269,15 +271,15 @@ export default function AgentsPage() {
     <div className="p-6 space-y-6 max-w-5xl mx-auto">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-2xl font-semibold tracking-tight">Agents</h2>
+          <h2 className="text-2xl font-semibold tracking-tight">{t("agents.title")}</h2>
           <p className="text-sm text-muted-foreground mt-1">
-            Manage your AI agents and their configurations
+            {t("agents.subtitleAdmin")}
           </p>
         </div>
         {!quotaLocked && (
           <Button onClick={() => setCreateOpen(true)}>
             <Plus className="h-4 w-4 mr-2" />
-            New Agent
+            {t("agents.newAgent")}
           </Button>
         )}
       </div>
@@ -296,8 +298,8 @@ export default function AgentsPage() {
             </div>
             <p className="text-sm text-muted-foreground">
               {quotaLocked
-                ? "No agent has been provisioned for your account yet — contact your admin."
-                : "No agents configured yet"}
+                ? t("agents.noAgentsQuotaLocked")
+                : t("agents.noAgents")}
             </p>
             {!quotaLocked && (
               <Button
@@ -305,7 +307,7 @@ export default function AgentsPage() {
                 variant="outline"
                 className="mt-4"
               >
-                Create your first agent
+                {t("agents.createFirst")}
               </Button>
             )}
           </div>
@@ -322,7 +324,7 @@ export default function AgentsPage() {
                   : "border-transparent text-muted-foreground hover:text-foreground"
               }`}
             >
-              Your agents
+              {t("agents.yourAgents")}
               <span className="ml-1.5 text-xs text-muted-foreground/70">
                 {ownedAgents.length}
               </span>
@@ -335,7 +337,7 @@ export default function AgentsPage() {
                   : "border-transparent text-muted-foreground hover:text-foreground"
               }`}
             >
-              Others&apos; agents
+              {t("agents.othersAgents")}
               <span className="ml-1.5 text-xs text-muted-foreground/70">
                 {otherAgents.length}
               </span>
@@ -358,14 +360,14 @@ export default function AgentsPage() {
                     className="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
                   >
                     <span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                    Public
+                    {t("agents.public")}
                   </Badge>
                 ) : (
                   <Badge
                     variant="outline"
                     className="bg-muted/60 text-muted-foreground"
                   >
-                    Private
+                    {t("agents.private")}
                   </Badge>
                 )}
               </div>
@@ -400,7 +402,7 @@ export default function AgentsPage() {
                     }}
                   >
                     <Pencil className="h-3 w-3 mr-1.5" />
-                    Edit
+                    {t("common.edit")}
                   </Button>
                   <Button
                     variant="ghost"
@@ -412,7 +414,7 @@ export default function AgentsPage() {
                     }}
                   >
                     <Trash2 className="h-3 w-3 mr-1.5" />
-                    Remove
+                    {t("agents.remove")}
                   </Button>
                 </div>
               )}
@@ -440,7 +442,7 @@ export default function AgentsPage() {
                       className="max-w-[60%] bg-muted/40 text-muted-foreground"
                     >
                       <span className="truncate">
-                        Owner: {agent.ownerDisplayName || agent.ownerUsername || agent.userId}
+                        {t("agents.ownerLabel")}: {agent.ownerDisplayName || agent.ownerUsername || agent.userId}
                       </span>
                     </Badge>
                   </div>
@@ -461,7 +463,7 @@ export default function AgentsPage() {
                   )}
                   <div className="mt-auto pt-3 border-t border-border">
                     <p className="text-xs text-muted-foreground">
-                      Click to chat — only the owner can edit or remove this agent.
+                      {t("agents.readOnlyHint")}
                     </p>
                   </div>
                 </div>
@@ -481,7 +483,7 @@ export default function AgentsPage() {
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Create New Agent</DialogTitle>
+            <DialogTitle>{t("agents.createTitle")}</DialogTitle>
             <DialogDescription>
               The system generates a globally unique id (e.g.{" "}
               <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">agt_a1b2c3…</code>);
@@ -516,7 +518,7 @@ export default function AgentsPage() {
                 />
               </button>
               <div className="flex-1 space-y-2">
-                <Label htmlFor="agent-name">Name</Label>
+                <Label htmlFor="agent-name">{t("agents.nameLabel")}</Label>
                 <Input
                   id="agent-name"
                   value={newName}
@@ -524,18 +526,18 @@ export default function AgentsPage() {
                     setNewName(e.target.value);
                     setCreateError(null);
                   }}
-                  placeholder="My Helper"
+                  placeholder={t("agents.namePlaceholder")}
                   autoFocus
                 />
               </div>
             </div>
             <div className="space-y-2">
-              <Label htmlFor="agent-desc">Description (optional)</Label>
+              <Label htmlFor="agent-desc">{t("agents.descriptionOptional")}</Label>
               <Textarea
                 id="agent-desc"
                 value={newDescription}
                 onChange={(e) => setNewDescription(e.target.value)}
-                placeholder="What's this agent for? Shown in the agent list and on its profile."
+                placeholder={t("agents.descriptionPlaceholder")}
                 rows={3}
               />
             </div>
@@ -545,10 +547,10 @@ export default function AgentsPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)}>
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button onClick={handleCreate} disabled={!newName.trim() || saving}>
-              {saving ? "Creating..." : "Create Agent"}
+              {saving ? t("common.creating") : t("agents.createTitle")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -566,7 +568,7 @@ export default function AgentsPage() {
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Edit Agent</DialogTitle>
+            <DialogTitle>{t("agents.editTitle")}</DialogTitle>
             <DialogDescription>
               ID is locked —{" "}
               <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">
@@ -602,7 +604,7 @@ export default function AgentsPage() {
                 />
               </button>
               <div className="flex-1 space-y-2">
-                <Label htmlFor="agent-edit-name">Name</Label>
+                <Label htmlFor="agent-edit-name">{t("agents.nameLabel")}</Label>
                 <Input
                   id="agent-edit-name"
                   value={editName}
@@ -610,17 +612,17 @@ export default function AgentsPage() {
                     setEditName(e.target.value);
                     setEditError(null);
                   }}
-                  placeholder="My Helper"
+                  placeholder={t("agents.namePlaceholder")}
                 />
               </div>
             </div>
             <div className="space-y-2">
-              <Label htmlFor="agent-edit-desc">Description</Label>
+              <Label htmlFor="agent-edit-desc">{t("agents.descriptionLabel")}</Label>
               <Textarea
                 id="agent-edit-desc"
                 value={editDescription}
                 onChange={(e) => setEditDescription(e.target.value)}
-                placeholder="What's this agent for?"
+                  placeholder={t("agents.descriptionPlaceholder")}
                 rows={3}
               />
             </div>
@@ -632,12 +634,12 @@ export default function AgentsPage() {
               <div className="flex items-start justify-between gap-4">
                 <div className="space-y-1">
                   <Label htmlFor="agent-edit-public" className="text-sm font-medium">
-                    Public access
+                    {t("agents.publicAccess")}
                   </Label>
                   <p className="text-xs text-muted-foreground">
                     {editIsPublic
-                      ? "Anyone with the link can chat. Their history stays private to them."
-                      : "Only you can use this agent."}
+                      ? t("agents.publicAccessOn")
+                      : t("agents.publicAccessOff")}
                   </p>
                 </div>
                 <Switch
@@ -679,12 +681,12 @@ export default function AgentsPage() {
                     {editLinkCopied ? (
                       <>
                         <Check className="h-4 w-4 mr-1.5" />
-                        Copied
+                        {t("agents.copied")}
                       </>
                     ) : (
                       <>
                         <Copy className="h-4 w-4 mr-1.5" />
-                        Copy
+                        {t("agents.copyLink")}
                       </>
                     )}
                   </Button>
@@ -696,10 +698,10 @@ export default function AgentsPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditTarget(null)}>
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button onClick={handleEdit} disabled={!editName.trim() || saving}>
-              {saving ? "Saving..." : "Save"}
+              {saving ? t("common.saving") : t("common.save")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -709,19 +711,18 @@ export default function AgentsPage() {
       <AlertDialog open={!!deleteId} onOpenChange={() => setDeleteId(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete Agent</AlertDialogTitle>
+            <AlertDialogTitle>{t("agents.deleteTitle")}</AlertDialogTitle>
             <AlertDialogDescription>
-              Are you sure you want to delete <strong>{deleteId}</strong>?
-              This action cannot be undone.
+              {t("agents.deleteDescription")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
             <AlertDialogAction
               onClick={handleDelete}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              Delete
+              {t("common.delete")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -46,6 +46,7 @@ import {
   deleteChatSession,
 } from "@/lib/api";
 import { ChannelIcon, channelLabel } from "@/components/channel-icon";
+import { useLocale } from "@/i18n";
 
 type Session = {
   id: string;
@@ -65,6 +66,7 @@ export default function AgentChatsPage() {
   const router = useRouter();
   const agentId = useAgentIdFromURL();
   const agentName = useAgentName(agentId);
+  const { t, formatDateTime } = useLocale();
 
   const [sessions, setSessions] = useState<Session[]>([]);
   const [error, setError] = useState("");
@@ -118,12 +120,9 @@ export default function AgentChatsPage() {
     <div className="p-6 space-y-6 max-w-5xl mx-auto">
       <div className="flex items-center justify-between">
         <div>
-          <div className="flex items-center gap-2">
-            <MessagesSquare className="size-5 text-muted-foreground" />
-            <h2 className="text-2xl font-semibold tracking-tight">Chats</h2>
-          </div>
+          <h2 className="text-2xl font-semibold tracking-tight">{t("agent.chats.title")}</h2>
           <p className="text-sm text-muted-foreground mt-1">
-            All conversations with {agentName || "this agent"}.
+            {t("agent.chats.subtitle")} {agentName || "this agent"}.
           </p>
         </div>
       </div>
@@ -143,17 +142,17 @@ export default function AgentChatsPage() {
               <MessagesSquare className="h-7 w-7 text-primary" />
             </div>
             <p className="text-sm text-muted-foreground mb-1">
-              No chats yet
+              {t("agent.chats.noChats")}
             </p>
             <p className="text-xs text-muted-foreground/60 mb-4">
-              Start a conversation to see it listed here.
+              {t("agent.chats.noChatsSubtitle")}
             </p>
             <Button
               variant="outline"
               size="sm"
               onClick={() => router.push(`/agents/${agentId}/chat/`)}
             >
-              Start a chat
+              {t("agent.chats.startChat")}
             </Button>
           </div>
         </div>
@@ -163,10 +162,10 @@ export default function AgentChatsPage() {
             <Table className="table-fixed w-full">
               <TableHeader>
                 <TableRow>
-                  <TableHead>Title</TableHead>
-                  <TableHead className="hidden md:table-cell w-[120px]">Channel</TableHead>
-                  <TableHead className="hidden sm:table-cell w-[160px]">Created</TableHead>
-                  <TableHead className="w-[100px] text-right">Actions</TableHead>
+                  <TableHead>{t("agent.chats.titleCol")}</TableHead>
+                  <TableHead className="hidden md:table-cell w-[120px]">{t("agent.chats.channelCol")}</TableHead>
+                  <TableHead className="hidden sm:table-cell w-[160px]">{t("agent.chats.createdCol")}</TableHead>
+                  <TableHead className="w-[100px] text-right">{t("agent.chats.actionsCol")}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -209,7 +208,7 @@ export default function AgentChatsPage() {
                       </div>
                     </TableCell>
                     <TableCell className="hidden sm:table-cell text-xs text-muted-foreground whitespace-nowrap">
-                      {formatTime(s.createdAt)}
+                      {s.createdAt ? formatDateTime(s.createdAt) : "—"}
                     </TableCell>
                     <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
                       <div className="flex justify-end gap-1">
@@ -286,7 +285,7 @@ export default function AgentChatsPage() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete chat</AlertDialogTitle>
+            <AlertDialogTitle>{t("agent.chats.deleteTitle")}</AlertDialogTitle>
             <AlertDialogDescription>
               Delete{" "}
               <strong>
@@ -297,7 +296,7 @@ export default function AgentChatsPage() {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
             <AlertDialogAction
               onClick={async () => {
                 if (!deleteTarget || !agentId) return;
@@ -308,7 +307,7 @@ export default function AgentChatsPage() {
               }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              Delete
+              {t("common.delete")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

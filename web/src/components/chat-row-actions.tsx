@@ -32,6 +32,7 @@ import { Input } from "@/components/ui/input";
 import { useSidebar } from "@/components/ui/sidebar";
 import { MoreHorizontalIcon, PencilIcon, Trash2Icon } from "lucide-react";
 import { deleteChatSession, renameChatSession } from "@/lib/api";
+import { useLocale } from "@/i18n";
 
 // ChatRowActions is the shared "..." dropdown attached to every chat
 // row in the sidebar — both the flat "Chats" list and the chats nested
@@ -63,6 +64,7 @@ export function ChatRowActions({
 }) {
   const router = useRouter();
   const { isMobile } = useSidebar();
+  const { t } = useLocale();
   const [editOpen, setEditOpen] = React.useState(false);
   const [deleteOpen, setDeleteOpen] = React.useState(false);
 
@@ -107,7 +109,7 @@ export function ChatRowActions({
           render={
             <button type="button" className={triggerClass}>
               <MoreHorizontalIcon />
-              <span className="sr-only">Chat actions</span>
+              <span className="sr-only">{t("nav.chatActions")}</span>
             </button>
           }
         />
@@ -118,7 +120,7 @@ export function ChatRowActions({
         >
           <DropdownMenuItem onClick={() => setEditOpen(true)}>
             <PencilIcon className="text-muted-foreground" />
-            <span>Edit</span>
+            <span>{t("common.edit")}</span>
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem
@@ -126,7 +128,7 @@ export function ChatRowActions({
             className="text-destructive focus:text-destructive"
           >
             <Trash2Icon className="text-destructive" />
-            <span>Delete</span>
+            <span>{t("common.delete")}</span>
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -142,7 +144,7 @@ export function ChatRowActions({
       <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete chat</AlertDialogTitle>
+            <AlertDialogTitle>{t("nav.deleteChat")}</AlertDialogTitle>
             <AlertDialogDescription>
               Delete <strong>{session.title || session.id}</strong>? The full
               message history for this chat will be removed and cannot be
@@ -150,12 +152,12 @@ export function ChatRowActions({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
             <AlertDialogAction
               onClick={onConfirmDelete}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              Delete
+              {t("common.delete")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -177,6 +179,7 @@ function EditTitleDialog({
   session: ChatRowSession;
   onSaved: () => void;
 }) {
+  const { t } = useLocale();
   const [draft, setDraft] = React.useState("");
   const [saving, setSaving] = React.useState(false);
 
@@ -206,7 +209,7 @@ function EditTitleDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Edit chat title</DialogTitle>
+          <DialogTitle>{t("nav.editChatTitle")}</DialogTitle>
           <DialogDescription>
             Rename this chat so it&apos;s easier to find in the sidebar.
           </DialogDescription>
@@ -225,7 +228,7 @@ function EditTitleDialog({
               save();
             }
           }}
-          placeholder="Chat title"
+          placeholder={t("nav.chatTitlePlaceholder")}
         />
         <DialogFooter>
           <Button
@@ -233,10 +236,10 @@ function EditTitleDialog({
             onClick={() => onOpenChange(false)}
             disabled={saving}
           >
-            Cancel
+            {t("common.cancel")}
           </Button>
           <Button onClick={save} disabled={saving || !draft.trim()}>
-            {saving ? "Saving…" : "Save"}
+            {saving ? t("common.saving") : t("common.save")}
           </Button>
         </DialogFooter>
       </DialogContent>

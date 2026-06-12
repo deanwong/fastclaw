@@ -18,6 +18,7 @@ import {
 
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { useLocale } from "@/i18n";
 
 import AgentProfilePanel from "@/components/agent-profile-panel";
 import AgentCustomizePage from "@/app/agents/[id]/customize/page";
@@ -50,26 +51,26 @@ export type AgentSettingsTab =
 type TabIcon = React.ComponentType<{ className?: string }>;
 
 const AGENT_TABS: Array<{ id: AgentSettingsTab; label: string; icon: TabIcon }> = [
-  { id: "profile", label: "Profile", icon: IdCardIcon },
-  { id: "customize", label: "Customize", icon: Wand2Icon },
-  { id: "models", label: "Models", icon: BrainIcon },
-  { id: "context", label: "Context", icon: LayersIcon },
-  { id: "skills", label: "Skills", icon: SparklesIcon },
-  { id: "plugins", label: "Plugins", icon: Plug },
-  { id: "channels", label: "Channels", icon: RadioIcon },
-  { id: "scheduler", label: "Scheduler", icon: ClockIcon },
-  { id: "usage", label: "Token Usage", icon: CoinsIcon },
+  { id: "profile", label: "agentSettings.profile", icon: IdCardIcon },
+  { id: "customize", label: "agentSettings.customize", icon: Wand2Icon },
+  { id: "models", label: "agentSettings.models", icon: BrainIcon },
+  { id: "context", label: "agentSettings.context", icon: LayersIcon },
+  { id: "skills", label: "agentSettings.skills", icon: SparklesIcon },
+  { id: "plugins", label: "agentSettings.plugins", icon: Plug },
+  { id: "channels", label: "agentSettings.channels", icon: RadioIcon },
+  { id: "scheduler", label: "agentSettings.scheduler", icon: ClockIcon },
+  { id: "usage", label: "agentSettings.usage", icon: CoinsIcon },
 ];
 
 // Runtime intentionally lives only on the standalone /settings/runtime
 // page (super_admin-gated) — it's a deployment-wide knob, not the kind
 // of thing the average chatter wants in their per-agent dialog.
 const USER_TABS: Array<{ id: AgentSettingsTab; label: string; icon: TabIcon }> = [
-  { id: "account", label: "Account", icon: UserCog },
-  { id: "general", label: "General", icon: Palette },
+  { id: "account", label: "agentSettings.account", icon: UserCog },
+  { id: "general", label: "agentSettings.general", icon: Palette },
   // About surfaces the gateway version + upgrade hint — only useful
   // to operators (super_admin), filtered out below for regular users.
-  { id: "about", label: "About", icon: InfoIcon },
+  { id: "about", label: "agentSettings.about", icon: InfoIcon },
 ];
 
 // Tabbed configuration panel. Hosts both the per-agent pages
@@ -120,6 +121,7 @@ export function AgentSettingsDialog({
     defaultTab ??
     (userOnly ? "general" : role === "viewer" ? "models" : "profile");
   const [tab, setTab] = React.useState<AgentSettingsTab>(initialTab);
+  const { t } = useLocale();
 
   // Reset to the requested tab whenever the dialog re-opens, so a fresh
   // click on the sidebar Settings button always lands on the same place.
@@ -139,25 +141,25 @@ export function AgentSettingsDialog({
         <aside className="flex flex-col gap-1 border-r bg-muted/40 p-3 overflow-y-auto">
           {agentTabs.length > 0 && (
             <>
-              <SectionLabel>Agent</SectionLabel>
-              {agentTabs.map((t) => (
+              <SectionLabel>{t("agentSettings.agentSection")}</SectionLabel>
+              {agentTabs.map((tabDef) => (
                 <TabButton
-                  key={t.id}
-                  tab={t}
-                  active={tab === t.id}
+                  key={tabDef.id}
+                  tab={{ ...tabDef, label: t(tabDef.label) }}
+                  active={tab === tabDef.id}
                   onSelect={setTab}
                 />
               ))}
             </>
           )}
           <SectionLabel className={agentTabs.length > 0 ? "mt-3" : undefined}>
-            User
+            {t("agentSettings.userSection")}
           </SectionLabel>
-          {userTabs.map((t) => (
+          {userTabs.map((tabDef) => (
             <TabButton
-              key={t.id}
-              tab={t}
-              active={tab === t.id}
+              key={tabDef.id}
+              tab={{ ...tabDef, label: t(tabDef.label) }}
+              active={tab === tabDef.id}
               onSelect={setTab}
             />
           ))}

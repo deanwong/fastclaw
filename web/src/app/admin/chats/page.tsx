@@ -23,10 +23,12 @@ import {
 } from "@/components/ui/table";
 import { adminListChats, type AdminChatSessionEntry } from "@/lib/api";
 import { ChannelIcon, channelLabel } from "@/components/channel-icon";
+import { useLocale } from "@/i18n";
 
 const PAGE_SIZE = 30;
 
 export default function AdminChatsPage() {
+  const { t } = useLocale();
   const [sessions, setSessions] = useState<AdminChatSessionEntry[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -74,9 +76,9 @@ export default function AdminChatsPage() {
     <div className="p-6 space-y-6 max-w-5xl mx-auto">
       <div className="flex items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-semibold tracking-tight">Chats</h2>
+          <h2 className="text-2xl font-semibold tracking-tight">{t("admin.chats.title")}</h2>
           <p className="text-sm text-muted-foreground mt-1">
-            All conversations across every agent on the platform.
+            {t("admin.chats.subtitle")}
           </p>
         </div>
         <Button
@@ -84,7 +86,7 @@ export default function AdminChatsPage() {
           size="sm"
           onClick={() => void load(false)}
           disabled={loading || refreshing}
-          title="Refresh chats"
+          title={t("admin.chats.refreshTitle")}
         >
           <RefreshCw className={`h-4 w-4 mr-2 ${refreshing ? "animate-spin" : ""}`} />
           Refresh
@@ -103,7 +105,7 @@ export default function AdminChatsPage() {
         <div className="rounded-lg border border-border bg-card">
           <div className="flex flex-col items-center justify-center py-16">
             <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-            <p className="mt-3 text-xs text-muted-foreground/60">Loading chats…</p>
+            <p className="mt-3 text-xs text-muted-foreground/60">{t("admin.chats.loadingChats")}</p>
           </div>
         </div>
       ) : sorted.length === 0 ? (
@@ -112,10 +114,9 @@ export default function AdminChatsPage() {
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 mb-4">
               <MessagesSquare className="h-7 w-7 text-primary" />
             </div>
-            <p className="text-sm text-muted-foreground mb-1">No chats yet</p>
+            <p className="text-sm text-muted-foreground mb-1">{t("admin.chats.noChats")}</p>
             <p className="text-xs text-muted-foreground/60">
-              Conversations will appear here once users start chatting with
-              their agents.
+              {t("admin.chats.noChatsSubtitle")}
             </p>
           </div>
         </div>
@@ -125,20 +126,20 @@ export default function AdminChatsPage() {
             <Table className="table-fixed w-full">
               <TableHeader>
                 <TableRow>
-                  <TableHead>Title</TableHead>
+                  <TableHead>{t("admin.chats.titleCol")}</TableHead>
                   <TableHead className="hidden md:table-cell w-[200px]">
-                    Agent
+                    {t("admin.chats.agentCol")}
                   </TableHead>
                   <TableHead className="hidden lg:table-cell w-[180px]">
-                    Owner
+                    {t("admin.chats.ownerCol")}
                   </TableHead>
                   <TableHead className="hidden md:table-cell w-[120px]">
-                    Channel
+                    {t("admin.chats.channelCol")}
                   </TableHead>
                   <TableHead className="hidden sm:table-cell w-[160px]">
-                    Updated
+                    {t("admin.chats.updatedCol")}
                   </TableHead>
-                  <TableHead className="w-[60px] text-right">Open</TableHead>
+                  <TableHead className="w-[60px] text-right">{t("admin.chats.openCol")}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>

@@ -20,11 +20,12 @@ import {
   type TokenUsageRange,
   type TokenUsageReport,
 } from "@/lib/api";
+import { useLocale } from "@/i18n";
 
 const RANGES: { value: TokenUsageRange; label: string }[] = [
-  { value: "24h", label: "Last 24 hours" },
-  { value: "7d", label: "Last 7 days" },
-  { value: "30d", label: "Last 30 days" },
+  { value: "24h", label: "admin.usage.last24h" },
+  { value: "7d", label: "admin.usage.last7d" },
+  { value: "30d", label: "admin.usage.last30d" },
 ];
 
 // fmt collapses big counts into 12.3K / 4.5M / 1.2B so the cards stay
@@ -39,6 +40,7 @@ function fmt(n: number): string {
 }
 
 export default function AdminUsagePage() {
+  const { t } = useLocale();
   const [range, setRange] = useState<TokenUsageRange>("7d");
   const [report, setReport] = useState<TokenUsageReport | null>(null);
   const [agentNames, setAgentNames] = useState<Record<string, string>>({});
@@ -111,9 +113,9 @@ export default function AdminUsagePage() {
     <div className="p-6 space-y-6 max-w-5xl mx-auto">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-2xl font-semibold tracking-tight">Token Usage</h2>
+          <h2 className="text-2xl font-semibold tracking-tight">{t("admin.usage.title")}</h2>
           <p className="text-sm text-muted-foreground mt-1">
-            Aggregate LLM token consumption across the platform.
+            {t("admin.usage.subtitle")}
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={() => load(range)} disabled={loading}>
@@ -126,7 +128,7 @@ export default function AdminUsagePage() {
         <TabsList>
           {RANGES.map((r) => (
             <TabsTrigger key={r.value} value={r.value}>
-              {r.label}
+              {t(r.label)}
             </TabsTrigger>
           ))}
         </TabsList>
@@ -141,27 +143,29 @@ export default function AdminUsagePage() {
       )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <SummaryCard label="Total tokens" value={fmt(totalTokens)} hint={`${totals?.requestCount ?? 0} requests`} />
-        <SummaryCard label="Input" value={fmt(totals?.inputTokens ?? 0)} />
-        <SummaryCard label="Output" value={fmt(totals?.outputTokens ?? 0)} />
+        <SummaryCard label={t("admin.usage.totalTokens")} value={fmt(totalTokens)} hint={`${totals?.requestCount ?? 0} ${t("admin.usage.requests")}`} />
+        <SummaryCard label={t("admin.usage.input")} value={fmt(totals?.inputTokens ?? 0)} />
+        <SummaryCard label={t("admin.usage.output")} value={fmt(totals?.outputTokens ?? 0)} />
         <SummaryCard
-          label="Cache (read / write)"
+          label={t("admin.usage.cacheReadWrite")}
           value={`${fmt(totals?.cacheReadTokens ?? 0)} / ${fmt(totals?.cacheCreationTokens ?? 0)}`}
         />
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <RankCard
-          title="Top agents"
+          title={t("admin.usage.topAgents")}
           rows={report?.topAgents ?? []}
           resolve={(k) => renderKey(k, agentNames)}
           icon="agent"
+          noUsageLabel={t("admin.usage.noUsage")}
         />
         <RankCard
-          title="Top users"
+          title={t("admin.usage.topUsers")}
           rows={report?.topUsers ?? []}
           resolve={(k) => renderKey(k, userNames)}
           icon="user"
+          noUsageLabel={t("admin.usage.noUsage")}
         />
       </div>
     </div>
@@ -188,15 +192,16 @@ interface RankCardProps {
   rows: { key: string; tokens: number; inputTokens: number; outputTokens: number; requestCount: number }[];
   resolve: (key: string) => string;
   icon: "agent" | "user";
+  noUsageLabel?: string;
 }
 
-function RankCard({ title, rows, resolve }: RankCardProps) {
+function RankCard({ title, rows, resolve, noUsageLabel }: RankCardProps) {
   return (
     <Card>
       <CardContent>
         <h3 className="text-sm font-medium mb-3">{title}</h3>
         {rows.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No usage recorded yet.</p>
+          <p className="text-sm text-muted-foreground">{noUsageLabel ?? "No usage recorded yet."}</p>
         ) : (
           <Table>
             <TableHeader>

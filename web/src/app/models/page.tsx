@@ -45,6 +45,7 @@ import {
   type ProviderRow,
 } from "@/lib/api";
 import { useAgentIdFromURL } from "@/hooks/use-agent-id";
+import { useLocale } from "@/i18n";
 
 // Keep these maps in sync with onboard's ProviderStep so the two flows
 // look and behave identically — same preset set, same labels, same
@@ -131,6 +132,7 @@ export default function ModelsPage() {
   // the id here — the inheritance chain then includes the agent-scope
   // model + providers (when the owner enabled shareModelConfig).
   const urlAgentId = useAgentIdFromURL();
+  const { t } = useLocale();
   const inAgentContext = urlAgentId !== "default" && urlAgentId !== "";
   const [agentName, setAgentName] = useState("");
   const [agentScopeModel, setAgentScopeModel] = useState("");
@@ -584,7 +586,7 @@ export default function ModelsPage() {
     <div className="p-6 space-y-6 max-w-5xl mx-auto">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-2xl font-semibold tracking-tight">Models</h2>
+          <h2 className="text-2xl font-semibold tracking-tight">{t("models.title")}</h2>
           <p className="text-sm text-muted-foreground mt-1">
             {inAgentContext ? (
               <>
@@ -593,14 +595,14 @@ export default function ModelsPage() {
                 over the agent&apos;s default.
               </>
             ) : (
-              <>Manage LLM providers and default model</>
+              <>{t("models.subtitle")}</>
             )}
           </p>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" onClick={openAddDialog}>
             <Plus className="h-4 w-4 mr-2" />
-            Add Provider
+            {t("models.createProvider")}
           </Button>
           <Button
             onClick={handleSaveAll}
@@ -611,10 +613,10 @@ export default function ModelsPage() {
             {saved ? (
               <>
                 <Check className="h-4 w-4 mr-2" />
-                Saved
+                {t("common.saved")}
               </>
             ) : (
-              saving ? "Saving..." : "Save"
+              saving ? t("common.saving") : t("common.save")
             )}
           </Button>
         </div>
@@ -645,12 +647,12 @@ export default function ModelsPage() {
           <div className="flex items-center gap-2">
             <Cpu className="h-4 w-4 text-primary" />
             <h3 className="font-medium">
-              {inAgentContext ? "Active Model" : "Default Model"}
+              {inAgentContext ? t("models.activeModel") : t("models.defaultModel")}
             </h3>
             {!isSuperAdmin && (inheriting ? (
-              <Badge variant="outline" className="text-[10px]">Inheriting</Badge>
+              <Badge variant="outline" className="text-[10px]">{t("models.inheriting")}</Badge>
             ) : (
-              <Badge className="bg-primary/10 text-primary hover:bg-primary/10 text-[10px]">Override</Badge>
+              <Badge className="bg-primary/10 text-primary hover:bg-primary/10 text-[10px]">{t("models.override")}</Badge>
             ))}
           </div>
           {overridden && (
@@ -661,7 +663,7 @@ export default function ModelsPage() {
               onClick={handleClearOverride}
               disabled={saving}
             >
-              Clear override
+              {t("models.clearOverride")}
             </Button>
           )}
         </div>
@@ -733,13 +735,13 @@ export default function ModelsPage() {
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/10 mb-4">
               <Brain className="h-7 w-7 text-amber-500" />
             </div>
-            <p className="text-sm text-muted-foreground mb-1">No providers configured</p>
+            <p className="text-sm text-muted-foreground mb-1">{t("models.noModels")}</p>
             <p className="text-xs text-muted-foreground/60 mb-4">
-              Add an LLM provider to get started
+              {t("models.noModelsSubtitle")}
             </p>
             <Button variant="outline" size="sm" onClick={openAddDialog}>
               <Plus className="h-4 w-4 mr-2" />
-              Add Provider
+              {t("models.createProvider")}
             </Button>
           </div>
         </div>
@@ -748,12 +750,12 @@ export default function ModelsPage() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Name</TableHead>
-                <TableHead>API Base</TableHead>
-                <TableHead>API Key</TableHead>
-                <TableHead>Models</TableHead>
+                <TableHead>{t("models.providerName")}</TableHead>
+                <TableHead>{t("models.apiBase")}</TableHead>
+                <TableHead>{t("models.apiKey")}</TableHead>
+                <TableHead>{t("models.modelIds")}</TableHead>
                 <TableHead>Source</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
+                <TableHead className="text-right">{t("common.actions")}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -767,10 +769,10 @@ export default function ModelsPage() {
                   : provider.scope === "user";
                 const sourceLabel =
                   provider.scope === "agent"
-                    ? "Inherited from agent"
+                    ? t("models.sourceInheritedFromAgent")
                     : editable
-                      ? "Mine"
-                      : "Inherited";
+                      ? t("models.sourceOwn")
+                      : t("models.sourceInherited");
                 const sourceTitle =
                   provider.scope === "agent"
                     ? "Configured on this agent by its owner — shared with chatters."
@@ -813,7 +815,7 @@ export default function ModelsPage() {
                         size="icon"
                         variant="ghost"
                         onClick={() => openEditDialog(provider)}
-                        title={editable ? "Edit" : "Read-only — inherited row"}
+                        title={editable ? t("common.edit") : t("models.readOnly")}
                         disabled={!editable}
                       >
                         <Pencil className="size-4" />
@@ -823,7 +825,7 @@ export default function ModelsPage() {
                         variant="ghost"
                         className="text-destructive hover:text-destructive"
                         onClick={() => handleDeleteProvider(provider)}
-                        title={editable ? "Remove" : "Read-only — inherited row"}
+                        title={editable ? t("common.delete") : t("models.readOnly")}
                         disabled={!editable}
                       >
                         <Trash2 className="size-4" />
@@ -842,17 +844,17 @@ export default function ModelsPage() {
         <DialogContent className="sm:max-w-2xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
-              {editingName ? "Edit Provider" : "Add Provider"}
+              {editingName ? t("models.editProvider") : t("models.createProvider")}
             </DialogTitle>
             <DialogDescription>
-              Configure LLM provider connection and models
+              {t("models.providerDialogDesc")}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
             {/* Provider + Provider Name (mirrors onboard's 2-col grid). */}
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <Label>Provider</Label>
+                <Label>{t("models.providerLabel")}</Label>
                 <Select
                   value={formPreset}
                   onValueChange={(v: string | null) => v && handlePresetChange(v)}
@@ -873,7 +875,7 @@ export default function ModelsPage() {
                 </Select>
               </div>
               <div className="space-y-1.5">
-                <Label>Provider Name</Label>
+                <Label>{t("models.providerName")}</Label>
                 <Input
                   value={formName}
                   onChange={(e) => setFormName(e.target.value)}
@@ -886,7 +888,7 @@ export default function ModelsPage() {
 
             {/* API Base URL */}
             <div className="space-y-1.5">
-              <Label>API Base URL</Label>
+              <Label>{t("models.apiBaseUrlLabel")}</Label>
               <Input
                 value={formApiBase}
                 onChange={(e) => setFormApiBase(e.target.value)}
@@ -901,7 +903,7 @@ export default function ModelsPage() {
                 empty so they can type a replacement; Test connection
                 falls back to the stored key when the field is blank. */}
             <div className="space-y-1.5">
-              <Label>API Key</Label>
+              <Label>{t("models.apiKey")}</Label>
               <Input
                 type={editingName && !formApiKey ? "text" : "password"}
                 value={formApiKey}
@@ -918,7 +920,7 @@ export default function ModelsPage() {
               />
               {editingName && (
                 <p className="text-[11px] text-muted-foreground/60">
-                  Leave empty to keep existing key. Test connection uses the saved key.
+                  {t("models.apiKeyEditHint")}
                 </p>
               )}
             </div>
@@ -926,7 +928,7 @@ export default function ModelsPage() {
             {/* API Type & Auth Type */}
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <Label>API Type</Label>
+                <Label>{t("models.apiTypeLabel")}</Label>
                 <Select value={formApiType} onValueChange={(v: string | null) => v && setFormApi(v)}>
                   <SelectTrigger className="w-full">
                     <SelectValue>
@@ -934,13 +936,13 @@ export default function ModelsPage() {
                     </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="openai-chat">OpenAI Chat Completions</SelectItem>
-                    <SelectItem value="anthropic-messages">Anthropic Messages</SelectItem>
+                    <SelectItem value="openai-chat">{API_TYPE_LABELS["openai-chat"]}</SelectItem>
+                    <SelectItem value="anthropic-messages">{API_TYPE_LABELS["anthropic-messages"]}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
               <div className="space-y-1.5">
-                <Label>Auth Type</Label>
+                <Label>{t("models.authTypeLabel")}</Label>
                 <Select value={formAuthType} onValueChange={(v: string | null) => v && setFormAuthType(v)}>
                   <SelectTrigger className="w-full">
                     <SelectValue>
@@ -948,8 +950,8 @@ export default function ModelsPage() {
                     </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="bearer-token">Bearer Token</SelectItem>
-                    <SelectItem value="api-key">API Key Header</SelectItem>
+                    <SelectItem value="bearer-token">{AUTH_TYPE_LABELS["bearer-token"]}</SelectItem>
+                    <SelectItem value="api-key">{AUTH_TYPE_LABELS["api-key"]}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -958,41 +960,41 @@ export default function ModelsPage() {
             {/* Models Section */}
             <div className="space-y-3 pt-2 border-t border-border">
               <div className="flex items-center justify-between">
-                <Label className="text-base">Models</Label>
+                <Label className="text-base">{t("models.modelsSection")}</Label>
                 <Button variant="outline" size="sm" onClick={handleAddModel}>
                   <Plus className="h-3 w-3 mr-1.5" />
-                  Add Model
+                  {t("models.addModel")}
                 </Button>
               </div>
 
               {formModels.length === 0 && (
                 <p className="text-sm text-muted-foreground/60 text-center py-4">
-                  No models configured. Add models to use with this provider.
+                  {t("models.noModelsInDialog")}
                 </p>
               )}
 
               {formModels.map((m, idx) => {
-                const t = modelTests[idx];
+                const tr = modelTests[idx];
                 return (
                 <div key={idx} className="rounded-lg border border-border bg-muted/30 p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="text-sm font-medium text-muted-foreground">
-                        Model {idx + 1}
+                        {t("models.modelRow")} {idx + 1}
                       </span>
-                      {t?.status === "testing" && (
+                      {tr?.status === "testing" && (
                         <Badge variant="outline" className="text-[10px]">
-                          <Loader2 className="mr-1 size-3 animate-spin" /> testing
+                          <Loader2 className="mr-1 size-3 animate-spin" /> {t("models.testingBadge")}
                         </Badge>
                       )}
-                      {t?.status === "success" && (
+                      {tr?.status === "success" && (
                         <Badge className="bg-emerald-500/15 text-emerald-700 hover:bg-emerald-500/15 text-[10px]">
-                          <Check className="mr-1 size-3" /> connected
+                          <Check className="mr-1 size-3" /> {t("models.connectedBadge")}
                         </Badge>
                       )}
-                      {t?.status === "error" && (
-                        <Badge variant="outline" className="border-destructive/40 text-destructive text-[10px]" title={t.error}>
-                          failed
+                      {tr?.status === "error" && (
+                        <Badge variant="outline" className="border-destructive/40 text-destructive text-[10px]" title={tr.error}>
+                          {t("models.failedBadge")}
                         </Badge>
                       )}
                     </div>
@@ -1003,12 +1005,12 @@ export default function ModelsPage() {
                       onClick={() => handleRemoveModel(idx)}
                     >
                       <Trash2 className="h-3 w-3 mr-1" />
-                      Remove
+                      {t("models.removeModel")}
                     </Button>
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
-                      <Label className="text-xs">Model ID</Label>
+                      <Label className="text-xs">{t("models.modelIdLabel")}</Label>
                       <Input
                         value={m.id}
                         onChange={(e) => handleUpdateModel(idx, "id", e.target.value)}
@@ -1017,7 +1019,7 @@ export default function ModelsPage() {
                       />
                     </div>
                     <div className="space-y-1">
-                      <Label className="text-xs">Display Name</Label>
+                      <Label className="text-xs">{t("models.displayName")}</Label>
                       <Input
                         value={m.name}
                         onChange={(e) => handleUpdateModel(idx, "name", e.target.value)}
@@ -1049,26 +1051,26 @@ export default function ModelsPage() {
                   >
                     {batchTesting ? (
                       <>
-                        <Loader2 className="mr-1 size-4 animate-spin" /> Testing
+                        <Loader2 className="mr-1 size-4 animate-spin" /> {t("models.testing")}
                       </>
                     ) : (
-                      "Test connection"
+                      t("models.testConnection")
                     )}
                   </Button>
                   <span className="text-xs text-muted-foreground">
                     {cleanModelRows.length === 0
-                      ? "Add at least one model with an id, then test."
-                      : "Pings every model above; results show next to each row."}
+                      ? t("models.testHintNoModels")
+                      : t("models.testHintHasModels")}
                   </span>
                 </div>
-                {Object.values(modelTests).some((t) => t.status === "error") && (
+                {Object.values(modelTests).some((tr2) => tr2.status === "error") && (
                   <ul className="space-y-0.5">
                     {formModels.map((m, idx) => {
-                      const t = modelTests[idx];
-                      if (!t || t.status !== "error" || !m.id.trim()) return null;
+                      const tr = modelTests[idx];
+                      if (!tr || tr.status !== "error" || !m.id.trim()) return null;
                       return (
                         <li key={idx} className="text-xs text-destructive break-all">
-                          <code className="font-mono">{m.id}</code>: {t.error}
+                          <code className="font-mono">{m.id}</code>: {tr.error}
                         </li>
                       );
                     })}
@@ -1080,17 +1082,17 @@ export default function ModelsPage() {
           <DialogFooter className="flex flex-col gap-2 sm:flex-row sm:items-center">
             {!allModelsPassed && (
               <span className="text-xs text-muted-foreground sm:mr-auto">
-                Test every model first — Add/Update unlocks once they all pass.
+                {t("models.testGateHint")}
               </span>
             )}
             <Button variant="outline" onClick={() => setDialogOpen(false)}>
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               onClick={handleSaveProvider}
               disabled={!formName.trim() || saving || !allModelsPassed}
             >
-              {editingName ? "Update" : "Add"}
+              {editingName ? t("models.update") : t("models.addModel")}
             </Button>
           </DialogFooter>
         </DialogContent>

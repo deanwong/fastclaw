@@ -17,9 +17,11 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Save, Check, Container } from "lucide-react";
 import { getConfig, updateConfig, getMe, type ConfigResponse } from "@/lib/api";
+import { useLocale } from "@/i18n";
 
 export default function RuntimeSettingsPage() {
   const router = useRouter();
+  const { t } = useLocale();
   const [config, setConfig] = useState<ConfigResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -116,9 +118,9 @@ export default function RuntimeSettingsPage() {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h3 className="text-xl font-semibold tracking-tight">Runtime</h3>
+          <h3 className="text-xl font-semibold tracking-tight">{t("settings.runtime.title")}</h3>
           <p className="text-sm text-muted-foreground mt-1">
-            Gateway and sandbox configuration.
+            {t("settings.runtime.subtitle")}
           </p>
         </div>
         <Button
@@ -130,12 +132,12 @@ export default function RuntimeSettingsPage() {
           {saved ? (
             <>
               <Check className="h-4 w-4 mr-2" />
-              Saved
+              {t("settings.runtime.saved")}
             </>
           ) : (
             <>
               <Save className="h-4 w-4 mr-2" />
-              {saving ? "Saving..." : "Save"}
+              {saving ? t("settings.runtime.saving") : t("settings.runtime.save")}
             </>
           )}
         </Button>
@@ -147,10 +149,10 @@ export default function RuntimeSettingsPage() {
             <div>
               <div className="flex items-center gap-2 mb-1">
                 <Container className="h-4 w-4 text-purple-500" />
-                <h3 className="font-medium">Sandbox</h3>
+                <h3 className="font-medium">{t("settings.runtime.sandbox")}</h3>
               </div>
               <p className="text-sm text-muted-foreground">
-                Execute code in isolated sandbox environments
+                {t("settings.runtime.sandboxSubtitle")}
               </p>
             </div>
             <Switch checked={sandboxEnabled} onCheckedChange={setSandboxEnabled} />
@@ -161,7 +163,7 @@ export default function RuntimeSettingsPage() {
             <Separator />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label>Backend</Label>
+                <Label>{t("settings.runtime.backend")}</Label>
                 <Select value={sandboxBackend} onValueChange={(v) => v && setSandboxBackend(v)}>
                   <SelectTrigger>
                     <SelectValue>
@@ -173,9 +175,9 @@ export default function RuntimeSettingsPage() {
                     </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="docker">Docker</SelectItem>
-                    <SelectItem value="e2b">E2B (cloud)</SelectItem>
-                    <SelectItem value="boxlite">BoxLite (cloud)</SelectItem>
+                    <SelectItem value="docker">{t("settings.runtime.docker")}</SelectItem>
+                    <SelectItem value="e2b">{t("settings.runtime.e2bCloud")}</SelectItem>
+                    <SelectItem value="boxlite">{t("settings.runtime.boxliteCloud")}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>

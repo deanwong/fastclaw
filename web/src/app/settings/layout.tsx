@@ -4,16 +4,11 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { getMe } from "@/lib/api";
-
-const items = [
-  { href: "/settings/general", label: "General", adminOnly: false },
-  { href: "/settings/account", label: "Account", adminOnly: false },
-  { href: "/settings/about", label: "About", adminOnly: false },
-  { href: "/settings/runtime", label: "Runtime", adminOnly: true },
-];
+import { useLocale } from "@/i18n";
 
 export default function SettingsLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const { t } = useLocale();
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
 
   useEffect(() => {
@@ -22,12 +17,19 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
       .catch(() => {});
   }, []);
 
+  const items = [
+    { href: "/settings/general", label: t("settings.general.title"), adminOnly: false },
+    { href: "/settings/account", label: t("settings.account.title"), adminOnly: false },
+    { href: "/settings/about", label: t("settings.about.title"), adminOnly: false },
+    { href: "/settings/runtime", label: t("settings.runtime.title"), adminOnly: true },
+  ];
+
   const visible = items.filter((i) => !i.adminOnly || isSuperAdmin);
 
   return (
     <div className="flex flex-col md:flex-row md:gap-8 p-4 md:p-6 max-w-6xl mx-auto md:min-h-[calc(100vh-3.5rem)]">
       <aside className="md:w-48 md:shrink-0 mb-4 md:mb-0">
-        <h2 className="text-lg font-semibold tracking-tight mb-3 md:mb-4">Settings</h2>
+        <h2 className="text-lg font-semibold tracking-tight mb-3 md:mb-4">{t("settings.title")}</h2>
         {/* Horizontal scroll-tabs on mobile, vertical list on desktop. */}
         <nav className="flex flex-row md:flex-col gap-1 overflow-x-auto md:overflow-visible -mx-1 px-1 md:mx-0 md:px-0">
           {visible.map((it) => {

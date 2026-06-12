@@ -25,8 +25,10 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Puzzle, Download, Settings } from "lucide-react";
 import { getPlugins, updatePlugin, type PluginInfo } from "@/lib/api";
+import { useLocale } from "@/i18n";
 
 export default function PluginsPage() {
+  const { t } = useLocale();
   const [plugins, setPlugins] = useState<PluginInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [editPlugin, setEditPlugin] = useState<PluginInfo | null>(null);
