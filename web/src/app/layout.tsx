@@ -31,8 +31,8 @@ const geistMono = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "FastClaw",
-  description: "AI Agent Framework",
+  title: "Gru",
+  description: "AI Agent Factory",
 };
 
 export default function RootLayout({

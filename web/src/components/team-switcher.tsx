@@ -39,7 +39,7 @@ function AgentAvatar({
     return (
       <img
         src="/logo.png"
-        alt="FastClaw"
+        alt="Gru"
         width={size}
         height={size}
         className="rounded-lg"

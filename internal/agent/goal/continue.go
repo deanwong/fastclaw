@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
 )
@@ -23,7 +24,13 @@ import (
 // Errors land at warn level rather than blocking the caller —
 // continuation is best-effort, and the next PostTurn will retry.
 func TryFireContinuation(ctx context.Context, st Store, mb *bus.MessageBus, agentID, sessionKey string) {
-	g, err := st.GetGoalBySession(ctx, agentID, sessionKey)
+	// Continuation is background follow-up work triggered at turn end.
+	// Detach from request cancellation so a client disconnect doesn't
+	// suppress the next goal hop, but keep a short timeout so the
+	// read can't block indefinitely if the store is unhealthy.
+	lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	g, err := st.GetGoalBySession(lookupCtx, agentID, sessionKey)
 	if errors.Is(err, ErrNotFound) {
 		return
 	}
