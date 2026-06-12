@@ -18,6 +18,7 @@ type memStore struct {
 	rows    map[string]*Goal
 	getErr  error // when non-nil, GetGoalBySession returns this
 	saveErr error
+	honorCtx bool
 }
 
 func newMemStore() *memStore { return &memStore{rows: map[string]*Goal{}} }
@@ -36,9 +37,12 @@ func (m *memStore) CreateGoal(_ context.Context, g *Goal) error {
 	return nil
 }
 
-func (m *memStore) GetGoalBySession(_ context.Context, agentID, sessionKey string) (*Goal, error) {
+func (m *memStore) GetGoalBySession(ctx context.Context, agentID, sessionKey string) (*Goal, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.honorCtx && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if m.getErr != nil {
 		return nil, m.getErr
 	}
@@ -48,6 +52,26 @@ func (m *memStore) GetGoalBySession(_ context.Context, agentID, sessionKey strin
 	}
 	clone := *g
 	return &clone, nil
+}
+
+func TestTryFireContinuationCanceledContextStillPublishes(t *testing.T) {
+	st := newMemStore()
+	st.honorCtx = true
+	g := seedActive(t, st)
+	mb := bus.New()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	TryFireContinuation(ctx, st, mb, g.AgentID, g.SessionKey)
+
+	select {
+	case got := <-mb.Inbound:
+		if got.Source != bus.SourceGoalContext {
+			t.Errorf("Source = %q, want %q", got.Source, bus.SourceGoalContext)
+		}
+	default:
+		t.Fatal("canceled ctx should not block continuation publish")
+	}
 }
 
 func (m *memStore) UpdateGoal(_ context.Context, g *Goal) error {
