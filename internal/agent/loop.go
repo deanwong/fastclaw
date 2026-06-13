@@ -51,11 +51,11 @@ type Agent struct {
 	// even after the operator explicitly chose chatbot/customize.
 	// PromptMode also drives the per-turn tool filter via
 	// builtinAllowForMode below.
-	promptMode string
-	homePath        string // agent's home: SOUL.md, sessions, memory, skills
-	workspacePath   string // working dir where agent creates user files
-	homeDir         string // FastClaw root, ~/.fastclaw
-	ownerUserID     string // the user that owns this agent (for hook namespacing)
+	promptMode    string
+	homePath      string // agent's home: SOUL.md, sessions, memory, skills
+	workspacePath string // working dir where agent creates user files
+	homeDir       string // FastClaw root, ~/.fastclaw
+	ownerUserID   string // the user that owns this agent (for hook namespacing)
 	// admins is the per-channel allowlist of chatters who can run write-
 	// mode slash commands (/new /undo /retry /compact /model /personality).
 	// Keyed by channel name (e.g. "discord" → ["123...", "456..."]). Empty
@@ -160,12 +160,14 @@ func (a *Agent) SetSandboxPool(p sandbox.ExecutorPool) {
 // Mutating the shared registry across concurrent chats would race, but
 // the current invariant is one chat-in-flight per agent — the gateway
 // serializes per-agent turns. Documenting it here in case that changes.
-func (a *Agent) bindSession(ctx context.Context, channel, sessionID, projectID string) {
-	a.registry.SetSessionID(sessionID)
-	a.registry.SetProjectID(projectID)
-	a.registry.SetMessageContext(channel, sessionID)
+func (a *Agent) bindSession(ctx context.Context, channel, sessionID, projectID string) *tools.TurnState {
+	ts := a.registry.NewTurnState()
+	ts.SessionID = sessionID
+	ts.ProjectID = projectID
+	ts.MessageChannel = channel
+	ts.MessageChatID = sessionID
 	if a.sandboxPool == nil {
-		return
+		return ts
 	}
 	ex, err := a.sandboxPool.Get(ctx, a.name, projectID, sessionID)
 	if err != nil {
@@ -176,9 +178,10 @@ func (a *Agent) bindSession(ctx context.Context, channel, sessionID, projectID s
 		// captured next to the user-facing error.
 		slog.Error("sandbox executor unavailable; exec will refuse host fallback",
 			"agent", a.name, "session", sessionID, "error", err)
-		return
+		return ts
 	}
-	a.registry.SetExecutor(ex)
+	ts.Executor = ex
+	return ts
 }
 
 // NewAgent creates a new Agent from a resolved config.
@@ -308,15 +311,15 @@ func NewAgentWithSkillsCfg(rc config.ResolvedAgent, prov provider.Provider, mb *
 		maxParallelToolCalls: rc.MaxParallelToolCalls,
 		thinking:             rc.Thinking,
 		promptMode:           rc.PromptMode,
-		homePath:        rc.Home,
-		workspacePath:   workspace,
-		homeDir:         homeDir,
-		admins:          rc.Admins,
-		skillsCfg:       rc.Skills,
-		globalSkillsCfg: globalSkillsCfg,
-		messageBus:      mb,
-		engine:          eng,
-		costTracker:     eng.costTracker,
+		homePath:             rc.Home,
+		workspacePath:        workspace,
+		homeDir:              homeDir,
+		admins:               rc.Admins,
+		skillsCfg:            rc.Skills,
+		globalSkillsCfg:      globalSkillsCfg,
+		messageBus:           mb,
+		engine:               eng,
+		costTracker:          eng.costTracker,
 	}
 
 	// Multi-bubble split-replies: per-agent only — system-level toggle
@@ -426,11 +429,7 @@ func (a *Agent) HandleWebChat(ctx context.Context, sessionId, projectIDHint, use
 		sessionId = "web-ui"
 	}
 	if userID == "" {
-		// Backward compat for unauth'd / legacy callers: keep the
-		// sentinel so the per-user skills mount lands at a stable shared
-		// dir instead of trying to mkdir <base>/users//skills/ (which
-		// docker would happily mount over the user's whole home dir).
-		userID = "web-user"
+		return "unauthorized: web chat user_id is required"
 	}
 	channel, accountID, chatID, projectID := a.recoverWebTriple(sessionId)
 	if projectID == "" {
@@ -460,7 +459,7 @@ func (a *Agent) HandleWebChatStream(ctx context.Context, sessionId, projectIDHin
 		sessionId = "web-ui"
 	}
 	if userID == "" {
-		userID = "web-user"
+		return "unauthorized: web chat user_id is required"
 	}
 	ctx = ContextWithChatEvents(ctx, events)
 	channel, accountID, chatID, projectID := a.recoverWebTriple(sessionId)
@@ -1772,7 +1771,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) strin
 	// to chase the "IM doesn't see agent skills" report.
 	slog.Info("turn: refreshing skills",
 		"agent", a.name, "channel", msg.Channel, "chat_id", msg.ChatID, "user", chatterUID)
-	a.refreshSkillsFromStore(chatterUID)
+	skillsSummary, skillDirs := a.refreshSkillsFromStore(chatterUID)
 	sess := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
 	// Bind chatter onto sess. Session.ctx() builds its own
 	// context.Background-rooted ctx for store calls, so the
@@ -1784,21 +1783,13 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) strin
 	// + writes get session-scoped paths and (when a sandbox pool is
 	// wired) the executor used by exec/read_file/list_dir is tied to a
 	// session-private container.
-	a.bindSession(ctx, msg.Channel, msg.ChatID, msg.ProjectID)
-	// Flag whether this turn's chatter is the agent owner / channel
-	// admin. File tools use this to refuse identity-file reads from
-	// regular chatters (SOUL/IDENTITY/BOOTSTRAP/... leak as verbatim
-	// chat replies otherwise).
-	a.registry.SetCallerIsAdmin(a.isAdminChatter(msg))
-	// Plumb the persistent session_key for goal-scoped tools.
-	// SetSessionID above uses msg.ChatID (the channel-level chat
-	// identifier); goal tools need the durable session.Session.SessionKey
-	// to address rows in agent_goals.
-	a.registry.SetGoalSessionKey(sess.SessionKey())
-	// Per-user file writes (USER.md / MEMORY.md) need to land in the
-	// per-turn chatter's row, not the UserSpace owner — see
-	// Registry.systemFileUserID for the routing rule.
-	a.registry.SetChatterUserID(chatterUID)
+	turnState := a.bindSession(ctx, msg.Channel, msg.ChatID, msg.ProjectID)
+	turnState.CallerIsAdmin = a.isAdminChatter(msg)
+	turnState.GoalSessionKey = sess.SessionKey()
+	turnState.ChatterUserID = chatterUID
+	turnState.SkillDirs = skillDirs
+	turnState.SkillsSummary = skillsSummary
+	ctx = tools.WithTurnState(ctx, turnState)
 
 	// Steering: mark a turn in-flight so messages arriving mid-run are
 	// buffered onto the session (drained between tool iterations below)
@@ -1819,18 +1810,11 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) strin
 	// for orphaned tool_use ids.
 	defer padOrphanToolResults(sess)
 
-	// Reset per-turn tool failure tracking. The web_fetch (and any
-	// future tool that opts in) consults the registry's
-	// PriorFailure to refuse a guaranteed-fail retry within the
-	// same turn — without StartTurn here, failures from a previous
-	// turn would poison legit retries the user explicitly asked for.
-	a.registry.StartTurn()
-
 	// Hook: BeforeSystemPrompt
 	a.hooks.Run(ctx, &HookContext{AgentName: a.name, Point: BeforeSystemPrompt, UserID: a.ownerUserID})
 
 	chatterMem := a.memory.WithUserID(chatterUID)
-	systemPrompt := a.ctxBuilder.BuildSystemPromptAs(chatterUID, chatterMem)
+	systemPrompt := a.ctxBuilder.WithSkillsSummary(skillsSummary).BuildSystemPromptAs(chatterUID, chatterMem)
 	a.logSystemPromptFingerprint(msg.Channel, msg.ChatID, chatterUID, systemPrompt)
 
 	// Hook: AfterSystemPrompt
@@ -1957,7 +1941,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) strin
 		resp, err := a.streamChatToResponse(ctx, llmMessages, callTools)
 
 		// Hook: AfterModelCall
-		hcAfter := &HookContext{AgentName: a.name, Point: AfterModelCall, Messages: messages, Response: resp, Error: err, StartTime: hcBefore.StartTime, Channel: msg.Channel, AccountID: msg.AccountID, ChatID: msg.ChatID, UserID: a.ownerUserID, GoalSessionKey: a.registry.GoalSessionKey()}
+		hcAfter := &HookContext{AgentName: a.name, Point: AfterModelCall, Messages: messages, Response: resp, Error: err, StartTime: hcBefore.StartTime, Channel: msg.Channel, AccountID: msg.AccountID, ChatID: msg.ChatID, UserID: a.ownerUserID, GoalSessionKey: turnState.GoalSessionKey}
 		a.hooks.Run(ctx, hcAfter)
 
 		if err != nil {
@@ -2156,7 +2140,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) strin
 				AccountID:      msg.AccountID,
 				ChatID:         msg.ChatID,
 				UserID:         a.ownerUserID,
-				GoalSessionKey: a.registry.GoalSessionKey(),
+				GoalSessionKey: turnState.GoalSessionKey,
 				IsPlanMode:     isPlanMode(msg.Params),
 				Source:         msg.Source,
 			})
@@ -2179,7 +2163,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) strin
 				if summary == "" || summary == "<nil>" {
 					summary = firstNonEmptyLine(resultContent)
 				}
-				a.registry.RecordToolFailure(r.toolName, tc.Function.Arguments, summary)
+				a.registry.RecordToolFailureWithContext(ctx, r.toolName, tc.Function.Arguments, summary)
 			} else {
 				// One call in this round produced a real result —
 				// the round as a whole isn't "all failed".
@@ -2294,6 +2278,13 @@ func joinReplyParts(parts []string) string {
 		return out[0]
 	}
 	return strings.Join(out, channels.SplitMessageMarker)
+}
+
+func goalSessionKeyFromContext(ctx context.Context) string {
+	if ts := tools.TurnStateFromContext(ctx); ts != nil {
+		return ts.GoalSessionKey
+	}
+	return ""
 }
 
 // isFailedToolResult is the agent loop's heuristic for "this tool
@@ -2430,7 +2421,7 @@ func (a *Agent) runPostTurn(ctx context.Context, msg bus.InboundMessage, message
 		AccountID:      msg.AccountID,
 		ChatID:         msg.ChatID,
 		Source:         msg.Source,
-		GoalSessionKey: a.registry.GoalSessionKey(),
+		GoalSessionKey: goalSessionKeyFromContext(ctx),
 		IsPlanMode:     isPlanMode(msg.Params),
 	})
 
@@ -2514,19 +2505,19 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	ctx = store.WithChatterUserID(ctx, chatterUID)
 	slog.Info("turn: refreshing skills",
 		"agent", a.name, "channel", msg.Channel, "chat_id", msg.ChatID, "user", chatterUID)
-	a.refreshSkillsFromStore(chatterUID)
+	skillsSummary, skillDirs := a.refreshSkillsFromStore(chatterUID)
 	sess := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
 	// Bind chatter onto sess so its ctx() embeds WithChatterUserID
 	// for DBStore session writes — Session.ctx() rebuilds ctx from its
 	// own fields, so the chatter has to live on sess itself.
 	sess.SetChatter(chatterUID)
-	a.bindSession(ctx, msg.Channel, msg.ChatID, msg.ProjectID)
-	a.registry.SetCallerIsAdmin(a.isAdminChatter(msg))
-	a.registry.SetGoalSessionKey(sess.SessionKey())
-	// Per-user file writes (USER.md / MEMORY.md) need to land in the
-	// per-turn chatter's row, not the UserSpace owner — see
-	// Registry.systemFileUserID for the routing rule.
-	a.registry.SetChatterUserID(chatterUID)
+	turnState := a.bindSession(ctx, msg.Channel, msg.ChatID, msg.ProjectID)
+	turnState.CallerIsAdmin = a.isAdminChatter(msg)
+	turnState.GoalSessionKey = sess.SessionKey()
+	turnState.ChatterUserID = chatterUID
+	turnState.SkillDirs = skillDirs
+	turnState.SkillsSummary = skillsSummary
+	ctx = tools.WithTurnState(ctx, turnState)
 
 	// Same orphan-tool_use safety net as HandleMessage. The streaming path
 	// previously lacked this, so loop detection (which appends an assistant
@@ -2540,7 +2531,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 
 	a.hooks.Run(ctx, &HookContext{AgentName: a.name, Point: BeforeSystemPrompt, UserID: a.ownerUserID})
 	chatterMem := a.memory.WithUserID(chatterUID)
-	systemPrompt := a.ctxBuilder.BuildSystemPromptAs(chatterUID, chatterMem)
+	systemPrompt := a.ctxBuilder.WithSkillsSummary(skillsSummary).BuildSystemPromptAs(chatterUID, chatterMem)
 	a.logSystemPromptFingerprint(msg.Channel, msg.ChatID, chatterUID, systemPrompt)
 	a.hooks.Run(ctx, &HookContext{AgentName: a.name, Point: AfterSystemPrompt, UserID: a.ownerUserID})
 
@@ -2594,7 +2585,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 		dumpLLMRequest(a.name, a.model, messages, toolDefs)
 		resp, err := a.provider.Chat(ctx, messages, toolDefs, a.model, a.maxTokens, a.temperature)
 
-		hcAfter := &HookContext{AgentName: a.name, Point: AfterModelCall, Messages: messages, Response: resp, Error: err, StartTime: hcBefore.StartTime, Channel: msg.Channel, AccountID: msg.AccountID, ChatID: msg.ChatID, UserID: a.ownerUserID, GoalSessionKey: a.registry.GoalSessionKey()}
+		hcAfter := &HookContext{AgentName: a.name, Point: AfterModelCall, Messages: messages, Response: resp, Error: err, StartTime: hcBefore.StartTime, Channel: msg.Channel, AccountID: msg.AccountID, ChatID: msg.ChatID, UserID: a.ownerUserID, GoalSessionKey: turnState.GoalSessionKey}
 		a.hooks.Run(ctx, hcAfter)
 
 		if err != nil {
@@ -2741,7 +2732,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 		for idx, r := range results {
 			tc := resp.ToolCalls[idx]
 			resultContent, meta := extractToolMeta(r.result)
-			a.hooks.Run(ctx, &HookContext{AgentName: a.name, Point: AfterToolCall, ToolName: r.toolName, ToolResult: resultContent, Error: r.err, Channel: msg.Channel, AccountID: msg.AccountID, ChatID: msg.ChatID, UserID: a.ownerUserID, GoalSessionKey: a.registry.GoalSessionKey(), IsPlanMode: isPlanMode(msg.Params), Source: msg.Source})
+			a.hooks.Run(ctx, &HookContext{AgentName: a.name, Point: AfterToolCall, ToolName: r.toolName, ToolResult: resultContent, Error: r.err, Channel: msg.Channel, AccountID: msg.AccountID, ChatID: msg.ChatID, UserID: a.ownerUserID, GoalSessionKey: turnState.GoalSessionKey, IsPlanMode: isPlanMode(msg.Params), Source: msg.Source})
 
 			if r.err != nil {
 				slog.Warn("tool execution error", "agent", a.name, "name", r.toolName, "error", r.err)
@@ -2941,20 +2932,20 @@ func (a *Agent) RegisteredTools() []tools.ToolInfo {
 // support / role-play products:
 //
 //   - image_gen     : self-generated images (registered only if a
-//                     provider is configured; absence is fine)
+//     provider is configured; absence is fine)
 //   - tts           : voice messages (same conditional registration)
 //   - write_file    : persist USER.md / MEMORY.md when the LLM learns
-//                     something worth keeping. Routing in
-//                     systemFileUserID sends USER.md/MEMORY.md to the
-//                     per-chatter row, so each chatter accrues their
-//                     own profile / memory. Path resolution rejects
-//                     arbitrary paths via identityFileBlocked +
-//                     workspace scoping, so this isn't a general
-//                     "let the chatbot write anywhere" hole — just
-//                     the canonical per-chatter notes.
+//     something worth keeping. Routing in
+//     systemFileUserID sends USER.md/MEMORY.md to the
+//     per-chatter row, so each chatter accrues their
+//     own profile / memory. Path resolution rejects
+//     arbitrary paths via identityFileBlocked +
+//     workspace scoping, so this isn't a general
+//     "let the chatbot write anywhere" hole — just
+//     the canonical per-chatter notes.
 //   - edit_file     : same rationale; preferred over write_file when
-//                     surgically updating MEMORY.md so the model
-//                     doesn't accidentally clobber prior entries.
+//     surgically updating MEMORY.md so the model
+//     doesn't accidentally clobber prior entries.
 //
 // Notably absent: `read_file` / `list_dir` — chatbot mode shouldn't
 // browse the filesystem; USER.md / MEMORY.md content is already loaded
@@ -3086,7 +3077,7 @@ func (a *Agent) chatterUserID(msg bus.InboundMessage) string {
 // pass the chatter (not the agent owner) so a skill chatter A installs
 // is visible only to chatter A even when both chat the same agent. Empty
 // disables the per-user layer.
-func (a *Agent) refreshSkillsFromStore(userID string) {
+func (a *Agent) refreshSkillsFromStore(userID string) (string, []string) {
 	if a.workspaceStore == nil {
 		// IM-vs-web "missing agent skills" diagnostic: when this fires
 		// on an IM turn but not the matching web turn for the same
@@ -3095,15 +3086,14 @@ func (a *Agent) refreshSkillsFromStore(userID string) {
 		// debug) so it surfaces in default-level prod logs.
 		slog.Warn("refresh skills skipped: no workspace store",
 			"agent", a.name, "agentID", a.agentID, "user", userID)
-		return
+		return "", nil
 	}
 	loader := NewSkillsLoaderWithGlobal(a.homeDir, a.homePath, "", a.skillsCfg, a.globalSkillsCfg).
 		WithObjectStore(a.workspaceStore, a.agentID).
 		WithUserID(userID)
 	skills := loader.LoadSkills()
 	summary := loader.BuildSkillsSummary(skills)
-	a.ctxBuilder.SetSkillsSummary(summary)
-	tools.RegisterLoadSkill(a.registry, loader.AllSkillDirs())
+	skillDirs := loader.AllSkillDirs()
 	// Per-turn fingerprint of the skill set the system prompt will
 	// ship. Lets us diff IM vs web for the same (agent, chatter) and
 	// confirm — or rule out — that agent-scope skills are reaching
@@ -3116,6 +3106,7 @@ func (a *Agent) refreshSkillsFromStore(userID string) {
 	slog.Info("skills summary refreshed",
 		"agent", a.name, "agentID", a.agentID, "user", userID,
 		"count", len(skills), "summary_bytes", len(summary), "names", names)
+	return summary, skillDirs
 }
 
 // ReloadWorkspaceFiles re-reads workspace .md files (SOUL.md, AGENTS.md, etc.)

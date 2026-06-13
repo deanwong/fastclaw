@@ -227,6 +227,16 @@ func (cb *ContextBuilder) SetWorkspace(p string) { cb.workspace = p }
 // whole context builder.
 func (cb *ContextBuilder) SetSkillsSummary(s string) { cb.skillsSummary = s }
 
+// WithSkillsSummary returns a shallow copy with a turn-local skills summary.
+func (cb *ContextBuilder) WithSkillsSummary(s string) *ContextBuilder {
+	if cb == nil {
+		return nil
+	}
+	out := *cb
+	out.skillsSummary = s
+	return &out
+}
+
 // SetPromptMode selects the system-prompt assembly profile. Empty / unknown
 // values fall back to agent mode (current default). See config.PromptMode*.
 func (cb *ContextBuilder) SetPromptMode(m string) { cb.promptMode = m }

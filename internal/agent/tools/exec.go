@@ -4,13 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"os/exec"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/fastclaw-ai/fastclaw/internal/buildinfo"
 	"github.com/fastclaw-ai/fastclaw/internal/sandbox"
 )
 
@@ -57,11 +54,10 @@ func registerExecWithSandbox(r *Registry, sbCfg *SandboxConfig) {
 	registerExecFull(r, sbCfg, nil, nil)
 }
 
-// RegisterExecWithSkillEnv registers the exec tool with skill environment injection support.
-// Caches envProvider + skillDirs on the Registry so a later SetExecutor
-// (per-session sandbox bind) can re-apply env injection when it
-// re-registers the exec closure — otherwise skills like image-tool run
-// in the container without their FAL_KEY / REPLICATE_API_TOKEN.
+// RegisterExecWithSkillEnv registers the exec tool with skill environment
+// injection support. envProvider + skillDirs are cached on the registry so
+// each turn can resolve the active skill directory set from TurnState while
+// still injecting the matching provider secrets.
 func RegisterExecWithSkillEnv(r *Registry, sbCfg *SandboxConfig, envProvider SkillEnvProvider, skillDirs []string) {
 	r.envProvider = envProvider
 	r.skillDirs = skillDirs
@@ -109,6 +105,11 @@ func makeExecTool(sbCfg *SandboxConfig) ToolFunc {
 // host shell.
 func makeExecToolFull(r *Registry, sbCfg *SandboxConfig, envProvider SkillEnvProvider, skillDirs []string) ToolFunc {
 	return func(ctx context.Context, rawArgs json.RawMessage) (string, error) {
+		if r != nil {
+			if turnDirs := r.skillDirsFor(ctx); turnDirs != nil {
+				skillDirs = turnDirs
+			}
+		}
 		var args execArgs
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return "", fmt.Errorf("parse args: %w", err)
@@ -181,13 +182,18 @@ func makeExecToolFull(r *Registry, sbCfg *SandboxConfig, envProvider SkillEnvPro
 			out, err := sb.Exec(execCtx, command, "/workspace")
 			return MetaSandboxPrefix + out, err
 		}
+		if useSandbox && r != nil {
+			if exec := r.executorFor(ctx); exec != nil {
+				out, err := exec.Exec(execCtx, command, 0)
+				return MetaSandboxPrefix + out, err
+			}
+		}
 		// Sandbox was requested but no executor is wired — refuse rather
-		// than running on the host shell. SetExecutor swaps this closure
-		// for the sandboxed variant on successful session bind, so we
-		// only land here when the executor pool failed (docker daemon
-		// down, image pull failed, container start error). Returning a
-		// clear error gives the model a chance to surface it instead of
-		// the user seeing host-shell `command not found` mysteries.
+		// than running on the host shell. This means the executor pool
+		// failed (docker daemon down, image pull failed, container start
+		// error, ...). Returning a clear error gives the model a chance
+		// to surface it instead of the user seeing host-shell `command
+		// not found` mysteries.
 		if useSandbox {
 			return "", fmt.Errorf("sandbox required but no executor available — check that the sandbox backend (docker / e2b) is reachable and the configured image (%q) can start", sbCfgImage(sbCfg))
 		}
@@ -382,107 +388,6 @@ func registerHostExec(r *Registry, envProvider SkillEnvProvider, skillDirs []str
 			}
 			return result, nil
 		})
-}
-
-// registerSandboxedExec re-registers the exec tool so it delegates to a
-// sandbox.Executor instead of running on the host. Skill env vars
-// (FAL_KEY, REPLICATE_API_TOKEN, etc.) configured via the admin UI are
-// injected into the container by prepending POSIX `export` statements
-// to the command — sandbox.Executor.Exec only accepts a single command
-// string so we can't pass env via process attribute the way the host
-// path does.
-func registerSandboxedExec(r *Registry, ex sandbox.Executor) {
-	envProvider := r.envProvider
-	skillDirs := r.skillDirs
-	r.Register("exec", "Execute a shell command in the sandbox and return stdout/stderr. For binary or image output (PNG, JPEG, PDF, audio, video), write the file into the workspace (e.g. ./out.png) and reference it by relative path in your reply — do NOT base64-encode it into stdout, and do NOT inline data: URLs in your response. The workspace file will be surfaced to the user via the Files panel.", map[string]interface{}{
-		"type": "object",
-		"properties": map[string]interface{}{
-			"command": map[string]interface{}{
-				"type":        "string",
-				"description": "The shell command to execute",
-			},
-			"stdin": map[string]interface{}{
-				"type":        "string",
-				"description": "Optional input piped to the command's stdin.",
-			},
-			"timeout": map[string]interface{}{
-				"type":        "integer",
-				"description": "Timeout in seconds (default 120). Headless-browser workflows (camoufox-cli) need a longer ceiling for the first call — the daemon + browser cold-start can take 2-3 min when traffic is proxied; subsequent calls in the same session are sub-second.",
-			},
-			"run_in_background": map[string]interface{}{
-				"type":        "boolean",
-				"description": "Launch in background. NOT YET SUPPORTED in sandbox mode — use `tmux new-session -d -s NAME '<cmd>'` directly instead.",
-			},
-		},
-		"required": []string{"command"},
-	}, func(ctx context.Context, rawArgs json.RawMessage) (string, error) {
-		var args execArgs
-		if err := json.Unmarshal(rawArgs, &args); err != nil {
-			return "", fmt.Errorf("parse args: %w", err)
-		}
-		if args.Command == "" {
-			return "", fmt.Errorf("command is required")
-		}
-		if args.RunInBackground {
-			return "", fmt.Errorf("run_in_background is not yet supported in sandbox mode — use tmux inside the sandbox instead: exec({command: \"tmux new-session -d -s job '<your command>'\"}) to start, exec({command: \"tmux capture-pane -t job -p\"}) to read, exec({command: \"tmux kill-session -t job\"}) to stop")
-		}
-		timeout := 120
-		if args.Timeout > 0 {
-			timeout = args.Timeout
-		}
-		command := args.Command
-		// Stdin via heredoc (mirror the host path) so callers can pipe
-		// JSON args to a skill script.
-		if args.Stdin != "" {
-			command = fmt.Sprintf("(cat <<'__FCSTDIN__'\n%s\n__FCSTDIN__\n) | %s", args.Stdin, args.Command)
-		}
-		// Inject the configured env for whichever skill the command
-		// references (SK skill dirs may be host paths or the
-		// container-internal /skills/<name> mount — resolveSkillEnv
-		// matches both).
-		injected := []string{}
-		if envProvider != nil {
-			skillEnv := resolveSkillEnv(args.Command, envProvider, skillDirs)
-			if len(skillEnv) > 0 {
-				var sb strings.Builder
-				for k, v := range skillEnv {
-					sb.WriteString("export ")
-					sb.WriteString(k)
-					sb.WriteString("=")
-					sb.WriteString(shellQuote(v))
-					sb.WriteString("; ")
-					if v == "" {
-						injected = append(injected, k+"=<empty>")
-					} else {
-						injected = append(injected, k+"=<set "+strconv.Itoa(len(v))+"chars>")
-					}
-				}
-				sb.WriteString(command)
-				command = sb.String()
-			}
-		}
-		slog.Info("sandboxed exec",
-			"backend", ex.Backend(),
-			"envProviderSet", envProvider != nil,
-			"skillDirsCount", len(skillDirs),
-			"injected", injected,
-			"cmdHead", firstN(args.Command, 80))
-		out, err := ex.Exec(ctx, command, time.Duration(timeout)*time.Second)
-		// Hint, don't auto-fall-back: an auto-retry to host shell would
-		// silently breach the sandbox boundary on any prompt-injected
-		// "make it fail in sandbox" trick AND would re-run a possibly
-		// wrong command in a different filesystem. Surface a hint
-		// instead so the LLM (or its operator-trained ChatBot) makes
-		// an explicit decision. Only attach the hint when host_exec is
-		// actually available — on hosted deployments it's not, and
-		// suggesting a tool that doesn't exist just confuses the
-		// model. We probe by tool name so the check is decoupled from
-		// the deploy-mode flag — same answer, less coupling.
-		if err != nil && looksLikeSandboxAbsence(err, out) && buildinfo.IsHostExecAllowed() {
-			err = fmt.Errorf("%w\n[hint: this looks like a sandbox-environment miss (binary or path not present in the container). If the command needs the user's actual host machine — e.g. `fastclaw upgrade`, `~/Downloads`, host CLI tools — retry with the `host_exec` tool instead.]", err)
-		}
-		return MetaSandboxPrefix + out, err
-	})
 }
 
 // looksLikeSandboxAbsence sniffs an exec error / output for the common
