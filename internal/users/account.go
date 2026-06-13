@@ -34,6 +34,11 @@ const (
 	RoleAppUser    = "app_user"
 )
 
+const (
+	AuthSourceLocal       = "local"
+	AuthSourceCorpGateway = "corp_gateway"
+)
+
 // Statuses.
 const (
 	StatusActive   = "active"
@@ -43,6 +48,14 @@ const (
 // ErrInvalidCredentials masks "no such user" and "wrong password" so the
 // login handler can't be used as an email-existence oracle.
 var ErrInvalidCredentials = errors.New("invalid credentials")
+
+func IsGatewayManagedAccount(acct *Account) bool {
+	return acct != nil && acct.AuthSource == AuthSourceCorpGateway
+}
+
+func IsGatewayManagedRecord(rec *store.UserRecord) bool {
+	return rec != nil && rec.AuthSource == AuthSourceCorpGateway
+}
 
 // Account is the public representation of a user row. PasswordHash never
 // leaves the package — we read it during Authenticate and zero it out
@@ -54,6 +67,7 @@ type Account struct {
 	DisplayName string    `json:"displayName,omitempty"`
 	Role        string    `json:"role"`
 	Status      string    `json:"status"`
+	AuthSource  string    `json:"authSource,omitempty"`
 	APIKeyID    string    `json:"apikeyId,omitempty"`
 	ExternalID  string    `json:"externalId,omitempty"`
 	AvatarURL   string    `json:"avatarUrl,omitempty"`
@@ -107,6 +121,7 @@ type CreateInput struct {
 	Password    string
 	DisplayName string
 	Role        string
+	AuthSource  string
 	AgentQuota  *int64
 	AvatarURL   string
 	APIKeyID    string
@@ -135,9 +150,6 @@ func (a *Accounts) Create(ctx context.Context, in CreateInput) (*Account, error)
 	}
 	username := strings.TrimSpace(in.Username)
 	email := strings.ToLower(strings.TrimSpace(in.Email))
-	if username == "" || email == "" || in.Password == "" {
-		return nil, errors.New("users.Create: username, email, password are required")
-	}
 	role := in.Role
 	if role == "" {
 		role = RoleUser
@@ -145,9 +157,28 @@ func (a *Accounts) Create(ctx context.Context, in CreateInput) (*Account, error)
 	if role != RoleSuperAdmin && role != RoleUser {
 		return nil, errors.New("users.Create: invalid role")
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
-	if err != nil {
-		return nil, err
+	authSource := strings.TrimSpace(in.AuthSource)
+	if authSource == "" {
+		authSource = AuthSourceLocal
+	}
+	if authSource != AuthSourceLocal && authSource != AuthSourceCorpGateway {
+		return nil, errors.New("users.Create: invalid auth source")
+	}
+	if username == "" || email == "" {
+		return nil, errors.New("users.Create: username and email are required")
+	}
+	hash := []byte{}
+	if authSource == AuthSourceLocal {
+		if in.Password == "" {
+			return nil, errors.New("users.Create: password is required for local users")
+		}
+		var err error
+		hash, err = bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
+		if err != nil {
+			return nil, err
+		}
+	} else if in.Password != "" {
+		return nil, errors.New("users.Create: gateway-managed users cannot set a local password")
 	}
 	id, err := newID("u_")
 	if err != nil {
@@ -165,6 +196,7 @@ func (a *Accounts) Create(ctx context.Context, in CreateInput) (*Account, error)
 		DisplayName:  in.DisplayName,
 		Role:         role,
 		Status:       StatusActive,
+		AuthSource:   authSource,
 		APIKeyID:     apikeyID,
 		ExternalID:   externalID,
 		AvatarURL:    in.AvatarURL,
@@ -214,7 +246,7 @@ func (a *Accounts) Authenticate(ctx context.Context, login, password string) (*A
 	// would still fail-closed, but checking explicitly keeps the
 	// failure mode unambiguous and avoids burning bcrypt cycles on
 	// every probe.
-	if rec.PasswordHash == "" || rec.Role == RoleAppUser {
+	if rec.PasswordHash == "" || rec.Role == RoleAppUser || rec.AuthSource == AuthSourceCorpGateway {
 		return nil, ErrInvalidCredentials
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(rec.PasswordHash), []byte(password)); err != nil {
@@ -285,6 +317,9 @@ func (a *Accounts) UpdateProfile(ctx context.Context, id, displayName, avatarURL
 	if err != nil {
 		return nil, err
 	}
+	if IsGatewayManagedRecord(rec) {
+		return nil, errors.New("users.UpdateProfile: gateway-managed user cannot update local profile")
+	}
 	rec.DisplayName = displayName
 	rec.AvatarURL = avatarURL
 	if err := a.store.UpdateUser(ctx, rec); err != nil {
@@ -302,7 +337,7 @@ func (a *Accounts) VerifyPassword(ctx context.Context, id, password string) erro
 	if err != nil {
 		return ErrInvalidCredentials
 	}
-	if rec.PasswordHash == "" {
+	if rec.PasswordHash == "" || IsGatewayManagedRecord(rec) {
 		return ErrInvalidCredentials
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(rec.PasswordHash), []byte(password)); err != nil {
@@ -320,6 +355,9 @@ func (a *Accounts) SetPassword(ctx context.Context, id, newPassword string) erro
 	rec, err := a.store.GetUser(ctx, id)
 	if err != nil {
 		return err
+	}
+	if IsGatewayManagedRecord(rec) {
+		return errors.New("users.SetPassword: gateway-managed user cannot set local password")
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
 	if err != nil {
@@ -365,6 +403,7 @@ func (a *Accounts) EnsureAppUser(ctx context.Context, apikeyID, externalID, disp
 		DisplayName:  displayName,
 		Role:         RoleAppUser,
 		Status:       StatusActive,
+		AuthSource:   AuthSourceLocal,
 		APIKeyID:     apikeyID,
 		ExternalID:   externalID,
 		AgentQuota:   -1,
@@ -419,6 +458,7 @@ func toAccount(r *store.UserRecord) *Account {
 		DisplayName: r.DisplayName,
 		Role:        r.Role,
 		Status:      r.Status,
+		AuthSource:  r.AuthSource,
 		APIKeyID:    r.APIKeyID,
 		ExternalID:  r.ExternalID,
 		AvatarURL:   r.AvatarURL,

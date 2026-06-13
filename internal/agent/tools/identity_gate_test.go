@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -39,10 +40,14 @@ func TestIdentityFileBlockedRespectsCallerFlag(t *testing.T) {
 		{"", false, false},
 	}
 	for _, c := range cases {
-		r := &Registry{callerIsAdmin: c.admin}
-		got := r.identityFileBlocked(c.path)
+		r := NewRegistry("", "")
+		ctx := WithTurnState(context.Background(), &TurnState{
+			CallerIsAdmin: c.admin,
+			failures:      &turnFailureState{},
+		})
+		got := r.identityFileBlockedFor(ctx, c.path)
 		if got != c.want {
-			t.Errorf("identityFileBlocked(%q) admin=%v = %v, want %v",
+			t.Errorf("identityFileBlockedFor(%q) admin=%v = %v, want %v",
 				c.path, c.admin, got, c.want)
 		}
 	}
@@ -67,8 +72,9 @@ func TestNestedIdentityNameIsNotBlocked(t *testing.T) {
 	// "notes/SOUL.md" is a workspace artifact named like an identity
 	// file — it's the chatter's own note, not the agent's persona. The
 	// gate must not block it.
-	r := &Registry{callerIsAdmin: false}
-	if r.identityFileBlocked("notes/SOUL.md") {
+	r := NewRegistry("", "")
+	ctx := WithTurnState(context.Background(), &TurnState{failures: &turnFailureState{}})
+	if r.identityFileBlockedFor(ctx, "notes/SOUL.md") {
 		t.Errorf("nested SOUL.md must not be gated as the agent's identity")
 	}
 }

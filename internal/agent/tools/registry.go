@@ -82,7 +82,85 @@ const IdentityFileRefusal = "[refused: this file is part of the agent's private 
 // Callers should `return IdentityFileRefusal, nil` so the model sees
 // a tool-shaped, model-readable refusal instead of an opaque error.
 func (r *Registry) identityFileBlocked(path string) bool {
-	return !r.callerIsAdmin && isIdentityFilePath(path)
+	return r.identityFileBlockedFor(context.Background(), path)
+}
+
+func (r *Registry) identityFileBlockedFor(ctx context.Context, path string) bool {
+	return !r.callerIsAdminFor(ctx) && isIdentityFilePath(path)
+}
+
+func (r *Registry) turnState(ctx context.Context) *TurnState {
+	return TurnStateFromContext(ctx)
+}
+
+func (r *Registry) sessionIDFor(ctx context.Context) string {
+	if ts := r.turnState(ctx); ts != nil {
+		return ts.SessionID
+	}
+	return ""
+}
+
+func (r *Registry) projectIDFor(ctx context.Context) string {
+	if ts := r.turnState(ctx); ts != nil {
+		return ts.ProjectID
+	}
+	return ""
+}
+
+func (r *Registry) messageChannelFor(ctx context.Context) string {
+	if ts := r.turnState(ctx); ts != nil {
+		return ts.MessageChannel
+	}
+	return ""
+}
+
+func (r *Registry) messageChatIDFor(ctx context.Context) string {
+	if ts := r.turnState(ctx); ts != nil {
+		return ts.MessageChatID
+	}
+	return ""
+}
+
+func (r *Registry) goalSessionKeyFor(ctx context.Context) string {
+	if ts := r.turnState(ctx); ts != nil {
+		return ts.GoalSessionKey
+	}
+	return ""
+}
+
+func (r *Registry) chatterUserIDFor(ctx context.Context) string {
+	if ts := r.turnState(ctx); ts != nil && ts.ChatterUserID != "" {
+		return ts.ChatterUserID
+	}
+	return r.userID
+}
+
+func (r *Registry) callerIsAdminFor(ctx context.Context) bool {
+	if ts := r.turnState(ctx); ts != nil {
+		return ts.CallerIsAdmin
+	}
+	return false
+}
+
+func (r *Registry) executorFor(ctx context.Context) sandbox.Executor {
+	if ts := r.turnState(ctx); ts != nil {
+		return ts.Executor
+	}
+	return nil
+}
+
+func (r *Registry) skillDirsFor(ctx context.Context) []string {
+	if ts := r.turnState(ctx); ts != nil && ts.SkillDirs != nil {
+		return ts.SkillDirs
+	}
+	return r.skillDirs
+}
+
+func (r *Registry) turnFailureStateFor(ctx context.Context) *turnFailureState {
+	if ts := r.turnState(ctx); ts != nil && ts.failures != nil {
+		return ts.failures
+	}
+	return nil
 }
 
 // ToolFunc is a function that executes a tool with JSON arguments and returns a result string.
@@ -97,11 +175,50 @@ const (
 	SourcePlugin                    // plugin-provided tool
 )
 
+type turnStateKey struct{}
+
+type turnFailureState struct {
+	mu    sync.Mutex
+	fails map[turnFailKey]string
+}
+
+// TurnState holds per-turn execution state that must not be shared
+// across concurrent turns of the same physical agent.
+type TurnState struct {
+	SessionID      string
+	ProjectID      string
+	MessageChannel string
+	MessageChatID  string
+	GoalSessionKey string
+	ChatterUserID  string
+	CallerIsAdmin  bool
+	Executor       sandbox.Executor
+	SkillDirs      []string
+	SkillsSummary  string
+	failures       *turnFailureState
+}
+
+// WithTurnState binds per-turn state to ctx.
+func WithTurnState(ctx context.Context, ts *TurnState) context.Context {
+	if ts == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, turnStateKey{}, ts)
+}
+
+// TurnStateFromContext returns per-turn state, if bound.
+func TurnStateFromContext(ctx context.Context) *TurnState {
+	if ctx == nil {
+		return nil
+	}
+	ts, _ := ctx.Value(turnStateKey{}).(*TurnState)
+	return ts
+}
+
 // Registry holds all registered tools.
 type Registry struct {
 	tools       map[string]registeredTool
-	sandboxRoot string           // if non-empty, file tools reject paths outside this dir
-	executor    sandbox.Executor // if non-nil, all file+exec tools route through this
+	sandboxRoot string // if non-empty, file tools reject paths outside this dir
 	// File tool roots. systemRoot is the agent metadata dir (SOUL.md etc.);
 	// userRoot is where user-facing artifacts go. A relative path whose base
 	// matches a known system filename routes to systemRoot; everything else
@@ -115,32 +232,6 @@ type Registry struct {
 	// builder still reads them via the separate small-state Store.
 	workspaceStore workspace.Store
 	agentID        string
-	// sessionID scopes workspace.Store reads/writes so concurrent sessions
-	// of the same agent don't collide on `report.md` etc. Set per-turn by
-	// the agent loop via SetSessionID; an empty value falls back to
-	// agent-shared scope (admin uploads, fixtures, tests).
-	sessionID string
-	// projectID, when set, overrides sessionID-based scoping so all
-	// tool calls land in workspaces/<agent>/projects/<pid>/. That's
-	// the whole value of "project": notes/files persist across the
-	// project's chats. Set per-turn alongside sessionID.
-	projectID string
-	// messageChannel + messageChatID name the bus address of the chat
-	// that's currently in flight. Set per-turn by bindSession so tools
-	// that schedule asynchronous work (e.g. create_cron_job) can stamp
-	// the originating address onto persisted rows — when the cron
-	// scheduler later fires, it routes the synthesized inbound message
-	// back to the same channel/chatID the user was talking on, so the
-	// reminder lands in the right web/Telegram/Discord thread.
-	messageChannel string
-	messageChatID  string
-	// goalSessionKey is the persistent session_key (session.Session's
-	// opaque identifier) for the in-flight turn — distinct from
-	// sessionID above, which is just the channel's chatID. Goal tools
-	// look up the active goal by (agentID, goalSessionKey), so an
-	// empty value means "no goal context plumbed; tools error out".
-	// Set per-turn by the agent loop via SetGoalSessionKey.
-	goalSessionKey string
 	// systemFileStore is the optional durable store for identity files
 	// (SOUL.md, IDENTITY.md, USER.md, MEMORY.md, ...). In cloud/K8s
 	// deployments Server.readIdentityFile / writeIdentityFile go through
@@ -158,18 +249,10 @@ type Registry struct {
 	//
 	// NOTE: for IM channels where one channel-owner UserSpace serves
 	// many distinct senders (each minted as its own app_user), the
-	// per-turn chatter is plumbed via chatterUserID below — this field
+	// per-turn chatter is plumbed via TurnState.ChatterUserID — this field
 	// is just the boot-time default / web-direct case where chatter ==
 	// owner.
 	userID string
-	// chatterUserID, when non-empty, overrides userID for per-user file
-	// routing (USER.md / MEMORY.md). Set per-turn by the agent loop
-	// from the resolved chatter so an IM message from a per-sender
-	// app_user lands writes in that sender's row rather than the
-	// channel-owner row. Reset implicitly each turn (overwritten by the
-	// next SetChatterUserID call). Empty means "no per-turn override,
-	// fall back to userID."
-	chatterUserID string
 	// agentOwnerUserID is agent.user_id (the human/account that owns
 	// this agent definition). Identity files write here so the
 	// canonical "shared template" everyone reads via owner-row fallback
@@ -205,31 +288,11 @@ type Registry struct {
 	// confusing "sh: python: command not found" instead of a clear
 	// "sandbox required but unavailable" error.
 	sandboxRequired bool
-	// callerIsAdmin marks the chatter driving the current turn as the
-	// agent owner / per-channel admin. Set per-turn by the agent loop
-	// via SetCallerIsAdmin from isAdminChatter(msg); the file tools
-	// gate identity-file ops on it. Defaults to false — i.e. tools
-	// must explicitly receive the admin signal to expose internal
-	// configuration. Without that fail-closed default, a missed wire
-	// silently makes every chatter an admin.
-	callerIsAdmin bool
 	// envProvider + skillDirs cache the skill-env injection wiring set
-	// at agent boot via RegisterExecWithSkillEnv so a later
-	// SetExecutor (per-session) can re-register the sandboxed exec
-	// closure WITH env injection. Without this, the sandboxed exec
-	// runs every skill in a bare env and FAL_KEY / REPLICATE_API_TOKEN
-	// never reach the container — skills always think no provider is
-	// configured.
+	// at agent boot so exec/host_exec can inject per-skill env while
+	// still resolving the active skill directories from TurnState.
 	envProvider SkillEnvProvider
 	skillDirs   []string
-	// turnFailures records (toolName, argsHash) → previous error
-	// summary for tool calls that already failed earlier in the
-	// current turn. StartTurn resets this map; tool implementations
-	// can consult PriorFailure to short-circuit a guaranteed-fail
-	// retry. The hash keying matches the agent loop's loop-detection
-	// hash so both layers agree on what "the same call" means.
-	turnFailMu sync.Mutex
-	turnFails  map[turnFailKey]string
 	// shellMgr owns every `exec(run_in_background=true)` shell so the
 	// agent can later read their output via bash_output and terminate
 	// them via kill_shell. Sessions outlive individual turns; they die
@@ -286,32 +349,10 @@ func (r *Registry) SetSystemFileStore(s SystemFileStore, agentID string) {
 // user file routing target. Identity files route via SetAgentOwnerUserID
 // instead. Set once at agent boot from the UserSpace's owner. The
 // per-turn chatter (different from the owner on IM multi-sender
-// channels) is plumbed via SetChatterUserID and takes precedence at
+// channels) is plumbed via TurnState and takes precedence at
 // systemFileUserID time.
 func (r *Registry) SetOwnerUserID(userID string) {
 	r.userID = userID
-}
-
-// SetChatterUserID overrides the per-user file routing target for the
-// in-flight turn. Called by the agent loop at the top of HandleMessage /
-// HandleMessageStream with the resolved chatterUID so per-sender USER.md
-// / MEMORY.md writes (and reads, via the same systemFileUserID path)
-// land in the right row even when the UserSpace is owned by a channel
-// binder rather than the actual chatter. Pass "" to clear.
-func (r *Registry) SetChatterUserID(uid string) {
-	r.chatterUserID = uid
-}
-
-// ChatterUserID returns the per-turn chatter set by SetChatterUserID,
-// falling back to the UserSpace owner when no per-turn override is in
-// effect (single-user / legacy case). Tools that persist per-person
-// state (set_timezone, cron jobs) use this so the row keys on the
-// actual participant, not the channel binder.
-func (r *Registry) ChatterUserID() string {
-	if r.chatterUserID != "" {
-		return r.chatterUserID
-	}
-	return r.userID
 }
 
 // SetAgentOwnerUserID records the agent's owning user_id (agent.user_id
@@ -343,11 +384,15 @@ func (r *Registry) SetUserSkillsRoot(dir string) {
 // isn't set — that's the single-user / legacy case where they coincide
 // anyway.
 func (r *Registry) systemFileUserID(filename string) string {
+	return r.systemFileUserIDFor(context.Background(), filename)
+}
+
+func (r *Registry) systemFileUserIDFor(ctx context.Context, filename string) string {
 	if r.agentOwnerUserID != "" && identityFiles[filepath.Base(filepath.Clean(filename))] {
 		return r.agentOwnerUserID
 	}
-	if r.chatterUserID != "" {
-		return r.chatterUserID
+	if uid := r.chatterUserIDFor(ctx); uid != "" {
+		return uid
 	}
 	return r.userID
 }
@@ -384,64 +429,6 @@ func (r *Registry) readSystemFileForUser(ctx context.Context, userID, name strin
 func (r *Registry) SetSandboxRequired(required bool) {
 	r.sandboxRequired = required
 }
-
-// SetSessionID scopes the registry's workspace.Store calls (write_file /
-// read_file / list_dir) to a single chat session. The agent loop calls
-// this at the top of each turn with msg.ChatID. An empty session falls
-// back to the agent-shared scope (no session isolation).
-func (r *Registry) SetSessionID(sessionID string) {
-	r.sessionID = sessionID
-}
-
-// SetCallerIsAdmin records whether the chatter driving this turn is
-// the agent owner or a per-channel admin. The agent loop sets this
-// per-turn (right after bindSession) from agent.isAdminChatter(msg).
-//
-// File tools consult this to gate identity-file reads/writes
-// (SOUL.md, IDENTITY.md, BOOTSTRAP.md, AGENTS.md, TOOLS.md,
-// HEARTBEAT.md, agent.json). Without the gate, a chatter who asks
-// "send me your SOUL.md" gets the verbatim persona spec — that
-// happened in production. Owners using the Customize UI / CLI still
-// need read+write, hence the per-turn flag rather than a blanket
-// deny.
-func (r *Registry) SetCallerIsAdmin(v bool) {
-	r.callerIsAdmin = v
-}
-
-// SetProjectID scopes the registry's workspace.Store calls to a project
-// folder when non-empty, taking priority over the session scope so all
-// chats inside a project share files. Pair with SetSessionID at the top
-// of every turn.
-func (r *Registry) SetProjectID(projectID string) {
-	r.projectID = projectID
-}
-
-// SetMessageContext records the bus address of the in-flight turn so
-// tools that persist deferred work (cron jobs) can capture it for
-// later replay. Channel is e.g. "web" / "telegram" / "discord";
-// chatID is the thread/session identifier within that channel.
-func (r *Registry) SetMessageContext(channel, chatID string) {
-	r.messageChannel = channel
-	r.messageChatID = chatID
-}
-
-// MessageChannel returns the channel of the in-flight turn, or "" if
-// not set (e.g. a tool invocation outside a chat context).
-func (r *Registry) MessageChannel() string { return r.messageChannel }
-
-// MessageChatID returns the chat/session id of the in-flight turn,
-// or "" if not set.
-func (r *Registry) MessageChatID() string { return r.messageChatID }
-
-// SetGoalSessionKey records the persistent session_key for the
-// in-flight turn so update_goal can address the right row. Called by
-// the agent loop right after resolving the session.
-func (r *Registry) SetGoalSessionKey(key string) { r.goalSessionKey = key }
-
-// GoalSessionKey returns the persistent session_key of the in-flight
-// turn. Empty when the turn happened outside a chat context (e.g.
-// agent boot) — goal tools treat that as "no goal can exist here".
-func (r *Registry) GoalSessionKey() string { return r.goalSessionKey }
 
 type registeredTool struct {
 	def    provider.Tool
@@ -619,9 +606,9 @@ func (r *Registry) RegisteredTools() []ToolInfo {
 // operators extend a chatbot beyond the built-in IM primitives, and
 // gating them by mode would defeat that. Only built-ins are filtered:
 //
-//   builtinAllow == nil       → all built-ins included (agent mode)
-//   builtinAllow == []string{} → no built-ins included (customize mode)
-//   builtinAllow == ["a","b"]  → only those built-ins (chatbot mode)
+//	builtinAllow == nil       → all built-ins included (agent mode)
+//	builtinAllow == []string{} → no built-ins included (customize mode)
+//	builtinAllow == ["a","b"]  → only those built-ins (chatbot mode)
 //
 // The agent loop computes builtinAllow from PromptMode via the helper
 // in loop.go; this method just executes the filter.
@@ -670,11 +657,6 @@ func (r *Registry) Execute(ctx context.Context, name string, args string) (strin
 	return result, nil
 }
 
-// SetSandboxConfig updates the exec tool to use sandbox mode.
-func (r *Registry) SetSandboxConfig(sbCfg *SandboxConfig) {
-	registerExecWithSandbox(r, sbCfg)
-}
-
 // SetSandboxRoot restricts the file tools (read_file, write_file, list_dir)
 // to paths under root. Absolute paths outside the root and relative paths
 // that traverse above it are rejected. When root is empty (default), no
@@ -685,29 +667,6 @@ func (r *Registry) SetSandboxRoot(root string) {
 	r.sandboxRoot = root
 }
 
-// SetExecutor attaches a sandbox Executor. When set, read_file, write_file,
-// list_dir, and exec are ALL forwarded to the executor instead of operating
-// on the host filesystem. This is the mode used for cloud deployments where
-// each user gets an isolated container/VM with their own runtime + files.
-//
-// Installs that explicitly opt in with FASTCLAW_ALLOW_HOST_EXEC=1
-// additionally get a `host_exec` escape hatch so the agent can help
-// with operator-environment tasks (fastclaw upgrade, ~/Downloads
-// access, system tools) without losing the sandbox default for
-// everything else. Default OFF — host_exec exposed to a chatter who
-// can prompt-inject is a privilege-escalation surface, so the gate
-// requires the operator to acknowledge the risk.
-func (r *Registry) SetExecutor(ex sandbox.Executor) {
-	r.executor = ex
-	// Re-register built-in tools to use the executor.
-	registerSandboxedFile(r, ex)
-	registerSandboxedApplyPatch(r, ex)
-	registerSandboxedExec(r, ex)
-	if buildinfo.IsHostExecAllowed() {
-		registerHostExec(r, r.envProvider, r.skillDirs)
-	}
-}
-
 func (r *Registry) registerBuiltins() {
 	registerExec(r)
 	registerFile(r)
@@ -715,45 +674,45 @@ func (r *Registry) registerBuiltins() {
 	registerBashOutput(r)
 	registerKillShell(r)
 	registerMessage(r)
+	if buildinfo.IsHostExecAllowed() {
+		registerHostExec(r, r.envProvider, r.skillDirs)
+	}
 }
 
-// StartTurn resets per-turn tool-call state. Called by the agent loop
-// at the top of HandleMessage so each new user turn starts with a
-// blank failure map — failures from a prior turn shouldn't poison
-// retries that legitimately want to revisit a URL after the user
-// nudges the agent ("try again", "use a different source").
-func (r *Registry) StartTurn() {
-	r.turnFailMu.Lock()
-	defer r.turnFailMu.Unlock()
-	r.turnFails = nil
+// NewTurnState allocates an isolated per-turn state container.
+func (r *Registry) NewTurnState() *TurnState {
+	return &TurnState{
+		failures: &turnFailureState{},
+	}
 }
 
-// RecordToolFailure stashes a short error summary keyed by (toolName,
-// args). Called by the agent loop after every failed tool execution.
-// Subsequent PriorFailure lookups within the same turn return this
-// summary so the tool can short-circuit instead of re-attempting the
-// same dead URL / endpoint.
-func (r *Registry) RecordToolFailure(toolName string, rawArgs string, errSummary string) {
+// RecordToolFailureWithContext stashes per-turn tool failures on the
+// turn-local state. Callers running outside a bound turn context are
+// ignored so failures never leak across turns.
+func (r *Registry) RecordToolFailureWithContext(ctx context.Context, toolName string, rawArgs string, errSummary string) {
 	if errSummary == "" {
 		return
 	}
-	r.turnFailMu.Lock()
-	defer r.turnFailMu.Unlock()
-	if r.turnFails == nil {
-		r.turnFails = map[turnFailKey]string{}
+	if tf := r.turnFailureStateFor(ctx); tf != nil {
+		tf.mu.Lock()
+		defer tf.mu.Unlock()
+		if tf.fails == nil {
+			tf.fails = map[turnFailKey]string{}
+		}
+		tf.fails[turnFailKey{tool: toolName, hash: sha256.Sum256([]byte(rawArgs))}] = errSummary
 	}
-	r.turnFails[turnFailKey{tool: toolName, hash: sha256.Sum256([]byte(rawArgs))}] = errSummary
 }
 
-// PriorFailure returns a short summary of the previous failure for
-// (toolName, args) within the current turn, or "" if not seen. Tool
-// implementations can use this to refuse a guaranteed-fail retry with
-// a stronger message than the underlying error.
-func (r *Registry) PriorFailure(toolName string, rawArgs string) string {
-	r.turnFailMu.Lock()
-	defer r.turnFailMu.Unlock()
-	if r.turnFails == nil {
-		return ""
+// PriorFailureWithContext returns the prior failure for this exact tool
+// call in the current turn.
+func (r *Registry) PriorFailureWithContext(ctx context.Context, toolName string, rawArgs string) string {
+	if tf := r.turnFailureStateFor(ctx); tf != nil {
+		tf.mu.Lock()
+		defer tf.mu.Unlock()
+		if tf.fails == nil {
+			return ""
+		}
+		return tf.fails[turnFailKey{tool: toolName, hash: sha256.Sum256([]byte(rawArgs))}]
 	}
-	return r.turnFails[turnFailKey{tool: toolName, hash: sha256.Sum256([]byte(rawArgs))}]
+	return ""
 }

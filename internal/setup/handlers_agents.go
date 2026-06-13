@@ -933,6 +933,9 @@ func (s *Server) handleAgentFileList(w http.ResponseWriter, r *http.Request) {
 		if !scope.acceptPath(o.Path) {
 			continue
 		}
+		if isHiddenScratchFile(o.Path) {
+			continue
+		}
 		files = append(files, map[string]any{
 			"path":    o.Path,
 			"size":    o.Size,
@@ -998,6 +1001,11 @@ func stripScopePrefix(p string) string {
 		return ""
 	}
 	return p
+}
+
+func isHiddenScratchFile(path string) bool {
+	base := filepath.Base(path)
+	return strings.EqualFold(base, "todo.md")
 }
 
 // rejectAllScope returns a fileScope that lets nothing through. Used
@@ -1105,6 +1113,10 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 	written, skipped, failed := 0, 0, 0
 	for _, o := range objects {
 		if !scope.acceptPath(o.Path) {
+			skipped++
+			continue
+		}
+		if isHiddenScratchFile(o.Path) {
 			skipped++
 			continue
 		}

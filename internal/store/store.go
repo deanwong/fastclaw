@@ -29,6 +29,8 @@ type Store interface {
 	GetUser(ctx context.Context, id string) (*UserRecord, error)
 	GetUserByLogin(ctx context.Context, usernameOrEmail string) (*UserRecord, error)
 	GetUserByExternal(ctx context.Context, apikeyID, externalID string) (*UserRecord, error)
+	GetExternalIdentity(ctx context.Context, provider, externalID string) (*ExternalIdentityRecord, error)
+	UpsertExternalIdentity(ctx context.Context, rec *ExternalIdentityRecord) error
 	ListUsers(ctx context.Context) ([]UserRecord, error)
 	UpdateUser(ctx context.Context, u *UserRecord) error
 	DeleteUser(ctx context.Context, id string) error
@@ -271,6 +273,7 @@ type UserRecord struct {
 	DisplayName  string `json:"displayName,omitempty"`
 	Role         string `json:"role"`   // "super_admin" | "user" | "app_user"
 	Status       string `json:"status"` // "active" | "disabled"
+	AuthSource   string `json:"authSource,omitempty"`
 	APIKeyID     string `json:"apikeyId,omitempty"`
 	ExternalID   string `json:"externalId,omitempty"`
 	// AvatarURL is a self-contained data: URL ("data:image/png;base64,...")
@@ -289,6 +292,22 @@ type UserRecord struct {
 	AgentQuota int64     `json:"agentQuota"`
 	CreatedAt  time.Time `json:"createdAt"`
 	UpdatedAt  time.Time `json:"updatedAt"`
+}
+
+// ExternalIdentityRecord maps an upstream identity onto one local user.
+//
+// provider + external_id is the stable lookup key used by auth. For the
+// enterprise gateway flow, provider is "corp_gateway" and external_id is the
+// upstream workcode asserted by the trusted gateway.
+type ExternalIdentityRecord struct {
+	Provider     string    `json:"provider"`
+	ExternalID   string    `json:"externalId"`
+	UserID       string    `json:"userId"`
+	Status       string    `json:"status,omitempty"`
+	ProfileJSON  string    `json:"profileJson,omitempty"`
+	LastSyncedAt time.Time `json:"lastSyncedAt"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
 }
 
 // WebSessionRecord backs cookie-based login state.
@@ -448,9 +467,9 @@ const (
 //   - kind says which family this row belongs to
 //   - (user_id, agent_id) says who owns it; the empty-string defaults
 //     give us four natural ownership levels:
-//     (”, ”)   = system / global
-//     (X, ”)    = user X's private config
-//     (”, Y)    = agent Y's "official" config (anyone using Y inherits)
+//     ('', '')   = system / global
+//     (X, '')    = user X's private config
+//     ('', Y)    = agent Y's "official" config (anyone using Y inherits)
 //     (X, Y)     = user X's per-agent override on agent Y (multi-tenant)
 //   - name is the lookup handle inside that family (provider key,
 //     channel type, or setting namespace)

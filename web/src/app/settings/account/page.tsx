@@ -8,6 +8,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Save, Check, Upload, X } from "lucide-react";
 import { getMe, updateMe, changeMyPassword } from "@/lib/api";
 import { logout as doLogout } from "@/lib/auth";
+import EnterpriseAccountView from "@/components/enterprise-account-view";
 import { useLocale } from "@/i18n";
 
 const AVATAR_MAX_BYTES = 256 * 1024;
@@ -19,6 +20,7 @@ export default function AccountSettingsPage() {
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [avatarUrl, setAvatarUrl] = useState("");
+  const [managedByGateway, setManagedByGateway] = useState(false);
 
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileSaved, setProfileSaved] = useState(false);
@@ -42,6 +44,7 @@ export default function AccountSettingsPage() {
           setDisplayName(m.user.displayName || "");
           setAvatarUrl(m.user.avatarUrl || "");
         }
+        setManagedByGateway(Boolean(m?.managedByGateway));
       })
       .finally(() => setLoading(false));
   }, []);
@@ -58,8 +61,6 @@ export default function AccountSettingsPage() {
       setProfileError(t("settings.account.avatarMustBeImage"));
       return;
     }
-    // Rough pre-check on raw bytes; the encoded data URL will be ~33%
-    // larger, so reject anything that won't fit comfortably.
     if (file.size > Math.floor(AVATAR_MAX_BYTES * 0.7)) {
       setProfileError(t("settings.account.avatarTooLarge"));
       return;
@@ -74,7 +75,6 @@ export default function AccountSettingsPage() {
       setAvatarUrl(result);
     };
     reader.readAsDataURL(file);
-    // Reset input so re-selecting the same file fires onchange again.
     e.target.value = "";
   }
 
@@ -110,8 +110,6 @@ export default function AccountSettingsPage() {
       return;
     }
     setPwSaved(true);
-    // Force re-login on the new password — also kicks any stale sessions
-    // off this device. Brief delay so the user sees the success state.
     setTimeout(() => {
       doLogout();
       window.location.href = "/";
@@ -128,6 +126,16 @@ export default function AccountSettingsPage() {
     );
   }
 
+  if (managedByGateway) {
+    return (
+      <EnterpriseAccountView
+        username={username}
+        email={email}
+        displayName={displayName}
+      />
+    );
+  }
+
   const initials = (displayName || username || "?").slice(0, 2).toUpperCase();
 
   return (
@@ -139,7 +147,6 @@ export default function AccountSettingsPage() {
         </p>
       </div>
 
-      {/* Profile */}
       <div className="rounded-lg border border-border bg-card p-5 space-y-4">
         <div className="flex items-center gap-4">
           <div className="relative size-16 group">
@@ -225,7 +232,6 @@ export default function AccountSettingsPage() {
         </div>
       </div>
 
-      {/* Password */}
       <form onSubmit={savePassword} className="rounded-lg border border-border bg-card p-5 space-y-4">
         <div>
           <h4 className="font-medium">{t("settings.account.changePasswordTitle")}</h4>
@@ -288,7 +294,6 @@ export default function AccountSettingsPage() {
           </Button>
         </div>
       </form>
-
     </div>
   );
 }

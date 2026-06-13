@@ -22,9 +22,8 @@ type setTimezoneArgs struct {
 // time deterministically instead of relying on the model doing offset
 // arithmetic.
 //
-// The chatter is resolved at execute time via r.ChatterUserID() —
-// bindSession stamps it per-turn — so one registration serves every
-// sender the agent talks to.
+// The chatter is resolved from TurnState at execute time, so one
+// registration serves every sender the agent talks to.
 func RegisterTimezoneTool(r *Registry, st store.Store) {
 	r.Register("set_timezone",
 		"Record the current chatter's timezone. Call this whenever the chatter tells you their timezone, city, or country (e.g. \"我在北京\" → Asia/Shanghai), or when their messages imply one. The runtime uses it to show you their local time and to fire their scheduled tasks at the right local hour — do NOT just note the timezone in USER.md, that does not affect scheduling.",
@@ -61,7 +60,7 @@ func makeSetTimezone(st store.Store, r *Registry) ToolFunc {
 		if err != nil {
 			return "", fmt.Errorf("unknown timezone %q — use an IANA name like 'Asia/Shanghai': %w", args.Timezone, err)
 		}
-		chatterUID := r.ChatterUserID()
+		chatterUID := r.chatterUserIDFor(ctx)
 		if chatterUID == "" {
 			return "", fmt.Errorf("no chatter identity on this turn — cannot persist timezone")
 		}
