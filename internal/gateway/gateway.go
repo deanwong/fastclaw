@@ -24,10 +24,12 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/fastclaw-ai/fastclaw/internal/agent"
+	"github.com/fastclaw-ai/fastclaw/internal/buildinfo"
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
 	"github.com/fastclaw-ai/fastclaw/internal/channels"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
 	"github.com/fastclaw-ai/fastclaw/internal/cron"
+	"github.com/fastclaw-ai/fastclaw/internal/observability"
 	"github.com/fastclaw-ai/fastclaw/internal/plugin"
 	"github.com/fastclaw-ai/fastclaw/internal/sandbox"
 	"github.com/fastclaw-ai/fastclaw/internal/scope"
@@ -181,7 +183,14 @@ type Gateway struct {
 	chatEvents *agent.EventHub
 	mu         sync.RWMutex
 	dedup      sync.Map
+	// tracer is the runtime observability tracer. Initialised at boot from
+	// the observability config; never nil (noop when disabled).
+	tracer observability.RuntimeTracer
 }
+
+// RuntimeTracer returns the gateway's runtime tracer.
+// Always non-nil: returns a noop tracer when observability is disabled.
+func (g *Gateway) RuntimeTracer() observability.RuntimeTracer { return g.tracer }
 
 // SetChatEvents wires the agent event hub the setup server lazy-inits.
 // Must be called before Run() so the very first bus-fired web turn
@@ -345,6 +354,18 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		return nil, fmt.Errorf("init accounts: %w", err)
 	}
 
+	// Bootstrap observability tracer. Non-fatal: a bad config logs a
+	// warning and falls back to the noop tracer so the gateway keeps
+	// running without Langfuse access.
+	obsCfg := buildObservabilityConfig(st, env)
+	tracer, tracerErr := observability.Bootstrap(obsCfg, buildinfo.Version)
+	if tracerErr != nil {
+		slog.Warn("observability bootstrap failed, using noop tracer", "error", tracerErr)
+		tracer = observability.NewNoopTracer()
+	} else if obsCfg.Enabled {
+		slog.Info("observability enabled", "exporter", obsCfg.Exporter, "endpoint", obsCfg.OTLPEndpoint)
+	}
+
 	g := &Gateway{
 		bus:         mb,
 		store:       st,
@@ -359,7 +380,12 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		webhookSrv:  webhookSrv,
 		pluginMgr:   pluginMgr,
 		envCfg:      env,
+		tracer:      tracer,
 	}
+	// Wire tracer into user space registry so newly loaded agents
+	// receive the OTel instrumentation.
+	g.users.tracer = tracer
+	g.users.obsCfg = obsCfg
 
 	if webhookSrv != nil {
 		webhookSrv.SetHandler(&webhookAgentHandler{gateway: g})
@@ -597,6 +623,14 @@ func (g *Gateway) Run() error {
 	if g.sandboxPool != nil {
 		g.sandboxPool.CloseAll()
 	}
+	// Flush remaining spans to the observability backend.
+	if g.tracer != nil && g.tracer.Enabled() {
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer shutCancel()
+		if err := g.tracer.Shutdown(shutCtx); err != nil {
+			slog.Warn("observability tracer shutdown error", "error", err)
+		}
+	}
 	slog.Info("gateway stopped")
 	return nil
 }
@@ -705,6 +739,7 @@ const (
 	NSHeartbeat      = "heartbeat"
 	NSTeams          = "teams"
 	NSBindings       = "bindings"
+	NSObservability  = "observability"
 )
 
 // registerChannelsFromStore loads every enabled kind="channel" row from
@@ -732,7 +767,7 @@ func registerChannelsFromStore(st store.Store, mb *bus.MessageBus, chanMgr *chan
 }
 
 // allChannelRows returns every channel row regardless of ownership —
-// system rows ('','') plus per-user, per-agent, and per-(user, agent)
+// system rows (”,”) plus per-user, per-agent, and per-(user, agent)
 // rows. The boot path needs the union so each owner's adapter is
 // hot-started; per-row routing is decided later at message-receipt
 // time via LookupChannelByCredential.
@@ -1102,4 +1137,108 @@ func mimeExt(mime string) string {
 		return ".svg"
 	}
 	return ".bin"
+}
+
+// buildObservabilityConfig assembles the observability.Config from the
+// DB system settings (the source of truth) overlaid by env vars.
+func buildObservabilityConfig(st store.Store, env *config.EnvConfig) observability.Config {
+	cfg := observability.DefaultConfig()
+
+	// Read system-level observability settings from DB if available.
+	if st != nil {
+		if dbCfg := readSystemObservabilityCfg(st); dbCfg != nil {
+			if dbCfg.Enabled {
+				cfg.Enabled = true
+			}
+			if dbCfg.Exporter != "" {
+				cfg.Exporter = observability.ExporterKind(dbCfg.Exporter)
+			}
+			if dbCfg.OTLPEndpoint != "" {
+				cfg.OTLPEndpoint = dbCfg.OTLPEndpoint
+			}
+			if dbCfg.Environment != "" {
+				cfg.Environment = dbCfg.Environment
+			}
+			if dbCfg.ServiceName != "" {
+				cfg.ServiceName = dbCfg.ServiceName
+			}
+			if dbCfg.SampleRatio > 0 {
+				cfg.SampleRatio = dbCfg.SampleRatio
+			}
+			if dbCfg.LangfuseBaseURL != "" {
+				cfg.LangfuseBaseURL = dbCfg.LangfuseBaseURL
+			}
+			if dbCfg.LangfusePublicKey != "" {
+				cfg.LangfusePublicKey = dbCfg.LangfusePublicKey
+			}
+			if dbCfg.LangfuseSecretKey != "" {
+				cfg.LangfuseSecretKey = dbCfg.LangfuseSecretKey
+			}
+			cfg.Capture.Input = dbCfg.CaptureInput
+			cfg.Capture.Output = dbCfg.CaptureOutput
+			cfg.Capture.ToolArgs = dbCfg.CaptureToolArgs
+			if dbCfg.RedactionMode != "" {
+				cfg.Redaction.Mode = dbCfg.RedactionMode
+			}
+			if dbCfg.MaxCaptureBytes > 0 {
+				cfg.Redaction.MaxTextBytes = dbCfg.MaxCaptureBytes
+			}
+		}
+	}
+
+	// Env vars override DB values (deployment-time secrets).
+	if env != nil {
+		obs := &env.Observability
+		if obs.Enabled {
+			cfg.Enabled = true
+		}
+		if obs.Exporter != "" {
+			cfg.Exporter = observability.ExporterKind(obs.Exporter)
+		}
+		if obs.OTLPEndpoint != "" {
+			cfg.OTLPEndpoint = obs.OTLPEndpoint
+		}
+		if obs.Environment != "" {
+			cfg.Environment = obs.Environment
+		}
+		if obs.ServiceName != "" {
+			cfg.ServiceName = obs.ServiceName
+		}
+		if obs.SampleRatio > 0 {
+			cfg.SampleRatio = obs.SampleRatio
+		}
+		if obs.LangfuseBaseURL != "" {
+			cfg.LangfuseBaseURL = obs.LangfuseBaseURL
+			cfg.Enabled = true
+		}
+		if obs.LangfusePublicKey != "" {
+			cfg.LangfusePublicKey = obs.LangfusePublicKey
+		}
+		if obs.LangfuseSecretKey != "" {
+			cfg.LangfuseSecretKey = obs.LangfuseSecretKey
+		}
+	}
+
+	// Auto-select the Langfuse exporter when credentials are set.
+	if cfg.LangfuseBaseURL != "" && cfg.LangfusePublicKey != "" && cfg.LangfuseSecretKey != "" {
+		if cfg.Exporter == "" || cfg.Exporter == observability.ExporterNoop {
+			cfg.Exporter = observability.ExporterLangfuseOTLPHTTP
+		}
+		cfg.Enabled = true
+	}
+
+	return cfg
+}
+
+// readSystemObservabilityCfg reads observability config from system_settings.
+// Returns nil when no settings are stored.
+func readSystemObservabilityCfg(st store.Store) *config.ObservabilityCfg {
+	if st == nil {
+		return nil
+	}
+	var out config.ObservabilityCfg
+	if err := scope.SettingInto(context.Background(), st, NSObservability, "", "", &out); err != nil {
+		return nil
+	}
+	return &out
 }

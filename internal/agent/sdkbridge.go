@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -12,8 +14,38 @@ import (
 	sdktypes "github.com/codeany-ai/open-agent-sdk-go/types"
 
 	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
+	"github.com/fastclaw-ai/fastclaw/internal/observability"
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
 )
+
+// skillExecPattern matches /skills/<name>/... paths in exec commands.
+var skillExecPattern = regexp.MustCompile(`/skills/([^/]+)/`)
+
+// detectSkillExec extracts the skill name from an exec command that
+// references a /skills/<name>/... path. Returns ("", false) when no
+// skill path is found.
+func detectSkillExec(command string) (string, bool) {
+	m := skillExecPattern.FindStringSubmatch(command)
+	if len(m) >= 2 {
+		return m[1], true
+	}
+	// Also match skill paths by basename when running python /path/to/skills/<name>/main.py
+	base := filepath.Base(command)
+	if base == "main.py" || base == "main.sh" || base == "index.js" {
+		return detectSkillExecFromArgs(command)
+	}
+	return "", false
+}
+
+func detectSkillExecFromArgs(command string) (string, bool) {
+	parts := strings.Fields(command)
+	for _, p := range parts {
+		if m := skillExecPattern.FindStringSubmatch(p); len(m) >= 2 {
+			return m[1], true
+		}
+	}
+	return "", false
+}
 
 // readOnlyTools lists tools that are safe to run concurrently.
 var readOnlyTools = map[string]bool{
@@ -31,10 +63,11 @@ type toolAdapter struct {
 	description string
 	params      interface{}
 	fn          tools.ToolFunc
+	tracer      observability.RuntimeTracer
 }
 
 func (t *toolAdapter) Name() string        { return t.name }
-func (t *toolAdapter) Description() string  { return t.description }
+func (t *toolAdapter) Description() string { return t.description }
 
 func (t *toolAdapter) InputSchema() sdktypes.ToolInputSchema {
 	// Convert FastClaw params (interface{}) to SDK ToolInputSchema
@@ -53,10 +86,56 @@ func (t *toolAdapter) InputSchema() sdktypes.ToolInputSchema {
 }
 
 func (t *toolAdapter) Call(ctx context.Context, input map[string]interface{}, tCtx *sdktypes.ToolUseContext) (*sdktypes.ToolResult, error) {
-	// Convert input map to JSON for FastClaw's ToolFunc
-	argsJSON, err := json.Marshal(input)
-	if err != nil {
-		return &sdktypes.ToolResult{IsError: true, Error: err.Error()}, nil
+	// Observability: tool span.
+	tracer := t.tracer
+	if tracer == nil {
+		tracer = observability.NewNoopTracer()
+	}
+
+	// Determine span name — use skill-aware names for load_skill and skill exec.
+	spanName := "tool." + t.name
+	spanAttrs := map[string]any{
+		observability.AttrFCToolName: t.name,
+	}
+
+	// For exec, detect if a skill is being invoked.
+	var skillNameForExec string
+	if t.name == "exec" {
+		if cmd, ok := input["command"].(string); ok {
+			if skillName, ok2 := detectSkillExec(cmd); ok2 {
+				skillNameForExec = skillName
+				spanName = "skill.exec(" + skillName + ")"
+				spanAttrs[observability.AttrFCSkillName] = skillName
+				spanAttrs[observability.AttrFCSkillMode] = "on_demand"
+				// Langfuse-visible name override.
+				spanAttrs[observability.AttrLangfuseObsName] = "skill.exec: " + skillName
+			}
+		}
+	}
+	// For load_skill, extract the skill name from args immediately.
+	var skillNameForLoad string
+	if t.name == "load_skill" {
+		if nameArg, ok := input["name"].(string); ok && nameArg != "" {
+			skillNameForLoad = nameArg
+			spanName = "skill.load(" + nameArg + ")"
+			spanAttrs[observability.AttrFCSkillName] = nameArg
+			spanAttrs[observability.AttrLangfuseObsName] = "skill.load: " + nameArg
+		}
+	}
+
+	// Serialize input args and attach as langfuse.observation.input.
+	argsJSON, marshalErr := json.Marshal(input)
+	if marshalErr == nil {
+		inputStr := truncateToolText(string(argsJSON), 2000)
+		spanAttrs[observability.AttrLangfuseObsInput] = inputStr
+	}
+
+	ctx, span := tracer.StartChild(ctx, spanName, spanAttrs)
+
+	// Convert input map to JSON for FastClaw's ToolFunc (reuse argsJSON).
+	if marshalErr != nil {
+		span.End(marshalErr)
+		return &sdktypes.ToolResult{IsError: true, Error: marshalErr.Error()}, nil
 	}
 
 	result, err := t.fn(ctx, json.RawMessage(argsJSON))
@@ -66,6 +145,11 @@ func (t *toolAdapter) Call(ctx context.Context, input map[string]interface{}, tC
 			errText += "\n"
 		}
 		errText += err.Error()
+		span.SetAttrs(map[string]any{
+			observability.AttrFCToolIsError:     true,
+			observability.AttrLangfuseObsOutput: truncateToolText(errText, 2000),
+		})
+		span.End(err)
 		return &sdktypes.ToolResult{
 			IsError: true,
 			Error:   errText,
@@ -76,12 +160,39 @@ func (t *toolAdapter) Call(ctx context.Context, input map[string]interface{}, tC
 		}, nil
 	}
 
+	// Attach output to the span.
+	if result != "" {
+		span.SetAttrs(map[string]any{
+			observability.AttrLangfuseObsOutput: truncateToolText(result, 2000),
+		})
+	}
+
+	// For load_skill, also emit a catalog event with bytes loaded.
+	if skillNameForLoad != "" {
+		tracer.RecordEvent(ctx, observability.SpanSkillLoad, map[string]any{
+			observability.AttrFCSkillName:  skillNameForLoad,
+			observability.AttrFCSkillMode:  "on_demand",
+			observability.AttrFCSkillBytes: len(result),
+		})
+	}
+	_ = skillNameForExec // detected via span name above
+
+	span.End(nil)
 	return &sdktypes.ToolResult{
 		Content: []sdktypes.ContentBlock{{
 			Type: sdktypes.ContentBlockText,
 			Text: result,
 		}},
 	}, nil
+}
+
+// truncateToolText limits tool arg/result strings sent to Langfuse.
+func truncateToolText(s string, maxRunes int) string {
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes]) + "…[truncated]"
 }
 
 func (t *toolAdapter) IsConcurrencySafe(input map[string]interface{}) bool {
@@ -105,7 +216,7 @@ func newSDKEngine(sessionID string) *sdkEngine {
 }
 
 // buildSDKRegistry converts FastClaw's tool registry into an SDK registry.
-func buildSDKRegistry(fcRegistry *tools.Registry) *sdktools.Registry {
+func buildSDKRegistry(fcRegistry *tools.Registry, tracer observability.RuntimeTracer) *sdktools.Registry {
 	sdkReg := sdktools.NewRegistry()
 	for _, def := range fcRegistry.Definitions() {
 		fn := fcRegistry.GetFunc(def.Function.Name)
@@ -117,6 +228,7 @@ func buildSDKRegistry(fcRegistry *tools.Registry) *sdktools.Registry {
 			description: def.Function.Description,
 			params:      def.Function.Parameters,
 			fn:          fn,
+			tracer:      tracer,
 		})
 	}
 	return sdkReg
@@ -131,8 +243,11 @@ type toolCallResult struct {
 }
 
 // executeToolsConcurrently runs tool calls using the SDK's concurrent executor.
-func (e *sdkEngine) executeToolsConcurrently(ctx context.Context, fcRegistry *tools.Registry, toolCalls []provider.ToolCall, workspace string) []toolCallResult {
-	sdkReg := buildSDKRegistry(fcRegistry)
+func (e *sdkEngine) executeToolsConcurrently(ctx context.Context, fcRegistry *tools.Registry, toolCalls []provider.ToolCall, workspace string, tracer observability.RuntimeTracer) []toolCallResult {
+	if tracer == nil {
+		tracer = observability.NewNoopTracer()
+	}
+	sdkReg := buildSDKRegistry(fcRegistry, tracer)
 	executor := sdktools.NewExecutor(sdkReg, nil, &sdktypes.ToolUseContext{
 		WorkingDir: workspace,
 		AbortCtx:   ctx,

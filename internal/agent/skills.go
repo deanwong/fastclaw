@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -17,6 +18,28 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 	"gopkg.in/yaml.v3"
 )
+
+// skillSetFingerprint returns a stable SHA-256 hex digest of a skill set's
+// (name, layer) pairs in sorted order. Used to detect changes across turns
+// and to tag skill.catalog_refresh observations.
+func skillSetFingerprint(skillSlice []Skill) string {
+	type entry struct{ Name, Layer string }
+	entries := make([]entry, len(skillSlice))
+	for i, s := range skillSlice {
+		entries[i] = entry{s.Name, s.Layer}
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Name != entries[j].Name {
+			return entries[i].Name < entries[j].Name
+		}
+		return entries[i].Layer < entries[j].Layer
+	})
+	h := sha256.New()
+	for _, e := range entries {
+		fmt.Fprintf(h, "%s\t%s\n", e.Name, e.Layer)
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))[:12]
+}
 
 // Skill represents a discovered skill.
 type Skill struct {

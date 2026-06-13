@@ -239,6 +239,42 @@ func (r *StreamReader) SetErr(err error) {
 	r.err = err
 }
 
+// StreamHook is called once after the final (Done=true) chunk is read
+// from a StreamReader. It receives the final chunk (nil on error) and
+// the stream's terminal error. Used by the observability layer to close
+// generation spans without modifying the agent loop.
+type StreamHook func(final *StreamChunk, readErr error)
+
+// WrapStreamReaderWithHook wraps sr so that hook is called after the
+// last chunk has been consumed. The wrapper is transparent to callers —
+// all Next/Err semantics are preserved.
+func WrapStreamReaderWithHook(sr *StreamReader, hook StreamHook) *StreamReader {
+	if sr == nil || hook == nil {
+		return sr
+	}
+	out := make(chan StreamChunk, cap(sr.ch)+1)
+	wrapped := &StreamReader{ch: out}
+	go func() {
+		var last StreamChunk
+		for {
+			chunk, ok := <-sr.ch
+			if !ok {
+				break
+			}
+			last = chunk
+			out <- chunk
+		}
+		close(out)
+		var finalPtr *StreamChunk
+		if last.Done {
+			finalPtr = &last
+		}
+		hook(finalPtr, sr.err)
+		wrapped.err = sr.err
+	}()
+	return wrapped
+}
+
 // Provider is the LLM provider interface.
 type Provider interface {
 	Chat(ctx context.Context, messages []Message, tools []Tool, model string, maxTokens int, temperature float64) (*Response, error)
