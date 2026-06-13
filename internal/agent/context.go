@@ -34,10 +34,10 @@ var bootstrapFiles = []string{
 // can't act on and shouldn't reference. The four files that DO matter
 // for chat:
 //
-//   BOOTSTRAP.md — first-turn greeting / name-onboarding hook
-//   SOUL.md      — voice, tone, principles
-//   USER.md      — what we know about the current chatter
-//   IDENTITY.md  — what the agent itself is
+//	BOOTSTRAP.md — first-turn greeting / name-onboarding hook
+//	SOUL.md      — voice, tone, principles
+//	USER.md      — what we know about the current chatter
+//	IDENTITY.md  — what the agent itself is
 //
 // (MEMORY.md is loaded separately further down so it can be per-chatter.)
 var chatbotBootstrapFiles = []string{
@@ -158,19 +158,18 @@ plan and the final deliverable.
 conversational replies. todo.md is for plans the user wants to track,
 not chat overhead.`
 
-
 // GroupContext holds information about the group chat environment for system prompt injection.
 type GroupContext struct {
 	BotUsername string   // this agent's bot username
-	Teammates  []string // other agent names in the group
+	Teammates   []string // other agent names in the group
 }
 
 // ContextBuilder assembles the system prompt and runtime context.
 type ContextBuilder struct {
-	home           string // agent's home: SOUL.md, IDENTITY.md, memory, sessions
-	workspace      string // working dir where agent creates user-facing files
-	memory         *Memory
-	skillsSummary  string
+	home          string // agent's home: SOUL.md, IDENTITY.md, memory, sessions
+	workspace     string // working dir where agent creates user-facing files
+	memory        *Memory
+	skillsSummary string
 	// displayName is the operator-given name from agents.name. Used as
 	// a fallback identity line when IDENTITY.md is empty so the model
 	// doesn't introduce itself as "Claude" / its base-model name.
@@ -186,9 +185,9 @@ type ContextBuilder struct {
 	// products (task delegation, todo tracking, tool-use discipline,
 	// workspace self-update, scheduling).
 	promptMode string
-	store   MemoryStore
-	userID  string
-	agentID string
+	store      MemoryStore
+	userID     string
+	agentID    string
 	// tzResolver maps a chatterUID to their effective *time.Location
 	// (chatter pref → agent default → system default, resolved through
 	// scope prefs). Wired by the manager when a relational store is
@@ -222,9 +221,9 @@ func NewContextBuilder(home string, memory *Memory, skillsSummary string) *Conte
 func (cb *ContextBuilder) SetWorkspace(p string) { cb.workspace = p }
 
 // SetSkillsSummary updates the skills summary baked into the system prompt.
-// Called from refreshSkillsFromStore so skills hydrated from the object
-// store at turn start end up visible to the model without rebuilding the
-// whole context builder.
+// Called from refreshSkillsFromStore so skills hydrated from the shared
+// workspace store at turn start end up visible to the model without
+// rebuilding the whole context builder.
 func (cb *ContextBuilder) SetSkillsSummary(s string) { cb.skillsSummary = s }
 
 // WithSkillsSummary returns a shallow copy with a turn-local skills summary.
@@ -234,6 +233,18 @@ func (cb *ContextBuilder) WithSkillsSummary(s string) *ContextBuilder {
 	}
 	out := *cb
 	out.skillsSummary = s
+	return &out
+}
+
+// WithWorkspace returns a shallow copy with a turn-local working directory.
+// This keeps the long-lived builder stable while allowing the system prompt
+// to describe the currently materialized workspace scope for a turn.
+func (cb *ContextBuilder) WithWorkspace(p string) *ContextBuilder {
+	if cb == nil {
+		return nil
+	}
+	out := *cb
+	out.workspace = p
 	return &out
 }
 

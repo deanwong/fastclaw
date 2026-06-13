@@ -84,6 +84,7 @@ type Server struct {
 	chatEvents *agent.EventHub
 	usage      usage.Meter
 	startedAt  time.Time
+	workspace  *workspace.WorkspaceRuntime
 }
 
 // NewServer creates a setup wizard server on the given port.
@@ -126,9 +127,19 @@ func (s *Server) SetStore(st store.Store) {
 	}
 }
 
-// SetWorkspaceStore installs the blob store used for agent-generated artifacts.
+// SetWorkspaceStore installs the catalog-backed workspace store used by
+// runtime file and skill hydration paths.
 func (s *Server) SetWorkspaceStore(ws workspace.Store) {
 	s.workspaceStore = ws
+}
+
+// SetWorkspace installs the chat workspace runtime and its catalog-backed
+// Store facade.
+func (s *Server) SetWorkspace(ws *workspace.WorkspaceRuntime) {
+	s.workspace = ws
+	if ws != nil {
+		s.workspaceStore = ws.Store
+	}
 }
 
 // SetUsageMeter installs the per-tenant resource counter.
@@ -255,8 +266,12 @@ func (s *Server) Run(ctx context.Context) error {
 	mux.HandleFunc("DELETE /api/agents/{id}", auth(s.handleDeleteAgent))
 
 	mux.HandleFunc("GET /api/agents/{id}/files", auth(s.handleAgentFileList))
+	mux.HandleFunc("GET /api/agents/{id}/files/head", auth(s.handleAgentFileHead))
+	mux.HandleFunc("GET /api/agents/{id}/files/delta", auth(s.handleAgentFileDelta))
 	mux.HandleFunc("GET /api/agents/{id}/files.zip", auth(s.handleAgentFilesZip))
 	mux.HandleFunc("GET /api/agents/{id}/files/{path...}", auth(s.handleAgentFile))
+	mux.HandleFunc("PATCH /api/agents/{id}/files/{path...}", auth(s.handleAgentFilePatch))
+	mux.HandleFunc("DELETE /api/agents/{id}/files/{path...}", auth(s.handleAgentFileDelete))
 	mux.HandleFunc("POST /api/agents/{id}/files", auth(s.handleAgentFileUpload))
 	// Self-hosted-only: opens the workspace dir in the operator's
 	// native file browser (Finder/Explorer/xdg-open). Hosted

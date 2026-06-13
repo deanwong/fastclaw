@@ -1,0 +1,494 @@
+package workspace
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+type FileService struct {
+	catalog   *CatalogStore
+	blobs     BlobStore
+	snapshots *snapshotWorker
+}
+
+func NewFileService(catalog *CatalogStore, blobs BlobStore) *FileService {
+	return &FileService{catalog: catalog, blobs: blobs}
+}
+
+func (s *FileService) SetSnapshotWorker(worker *snapshotWorker) {
+	s.snapshots = worker
+}
+
+func (s *FileService) Upload(ctx context.Context, scope ScopeRef, logicalPath string, data []byte, contentType string) (*FileRecord, error) {
+	logicalPath = normalizeLogicalPath(logicalPath)
+	if logicalPath == "" {
+		return nil, errors.New("workspace: logical path required")
+	}
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	sha := hashBytes(data)
+	now := nowUTC()
+	fileID := nextID("wf")
+	blobID := nextID("wb")
+	versionID := nextID("wv")
+	storageKey := blobStorageKey(blobID)
+
+	tx, err := s.catalog.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	existing, err := s.catalog.findFileByScopePath(ctx, tx, scope, logicalPath)
+	if err != nil && err != sql.ErrNoRows {
+		return nil, err
+	}
+	if existing != nil {
+		fileID = existing.ID
+	}
+	if err := s.blobs.PutBlob(ctx, storageKey, bytes.NewReader(data), int64(len(data)), contentType); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO workspace_blobs (id, storage_key, size_bytes, sha256, etag, created_at)
+		 VALUES (`+s.catalog.ph(1)+`, `+s.catalog.ph(2)+`, `+s.catalog.ph(3)+`, `+s.catalog.ph(4)+`, `+s.catalog.ph(5)+`, `+s.catalog.ph(6)+`)`,
+		blobID, storageKey, int64(len(data)), sha, "", now); err != nil {
+		return nil, err
+	}
+	versionNo := int64(1)
+	if existing != nil && existing.CurrentVersionID != "" {
+		prev, err := s.catalog.getVersionByIDTx(ctx, tx, existing.CurrentVersionID)
+		if err == nil {
+			versionNo = prev.VersionNo + 1
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO workspace_file_versions (id, file_id, version_no, blob_id, size_bytes, content_type, sha256, etag, created_at)
+		 VALUES (`+s.catalog.ph(1)+`, `+s.catalog.ph(2)+`, `+s.catalog.ph(3)+`, `+s.catalog.ph(4)+`, `+s.catalog.ph(5)+`, `+s.catalog.ph(6)+`, `+s.catalog.ph(7)+`, `+s.catalog.ph(8)+`, `+s.catalog.ph(9)+`)`,
+		versionID, fileID, versionNo, blobID, int64(len(data)), contentType, sha, "", now); err != nil {
+		return nil, err
+	}
+	if existing == nil {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO workspace_files (id, agent_id, scope_kind, project_id, session_id, logical_path, display_name, current_version_id, created_at, updated_at, deleted_at)
+			 VALUES (`+s.catalog.ph(1)+`, `+s.catalog.ph(2)+`, `+s.catalog.ph(3)+`, `+s.catalog.ph(4)+`, `+s.catalog.ph(5)+`, `+s.catalog.ph(6)+`, `+s.catalog.ph(7)+`, `+s.catalog.ph(8)+`, `+s.catalog.ph(9)+`, `+s.catalog.ph(10)+`, NULL)`,
+			fileID, scope.AgentID, string(scope.Kind), scope.ProjectID, scope.SessionID, logicalPath, displayNameForPath(logicalPath), versionID, now, now); err != nil {
+			return nil, err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE workspace_files
+			 SET current_version_id = `+s.catalog.ph(1)+`, display_name = `+s.catalog.ph(2)+`, updated_at = `+s.catalog.ph(3)+`, deleted_at = NULL
+			 WHERE id = `+s.catalog.ph(4),
+			versionID, displayNameForPath(logicalPath), now, existing.ID); err != nil {
+			return nil, err
+		}
+	}
+	revision, err := s.catalog.IncrementHead(ctx, tx, scope)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.catalog.appendEvent(ctx, tx, scope, revision, fileID, EventTypeUpsert); err != nil {
+		return nil, err
+	}
+	for _, agg := range aggregateScopesFor(scope) {
+		aggRev, err := s.catalog.IncrementHead(ctx, tx, agg)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.catalog.appendEvent(ctx, tx, agg, aggRev, fileID, EventTypeUpsert); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	s.enqueueSnapshotViews(append([]ScopeRef{scope}, aggregateScopesFor(scope)...))
+	return s.catalog.getFileByID(ctx, fileID)
+}
+
+func (s *FileService) ListView(ctx context.Context, view ViewRef) (int64, []FileRecord, error) {
+	headScope := ScopeRef{Kind: ScopeKindAgentTree, AgentID: view.AgentID, ProjectID: view.ProjectID, SessionID: view.SessionID}
+	switch view.Kind {
+	case ViewKindSession:
+		headScope.Kind = ScopeKindSession
+	case ViewKindProjectTree:
+		headScope.Kind = ScopeKindProjectTree
+	}
+	head, err := s.catalog.GetHead(ctx, headScope)
+	if err != nil {
+		return 0, nil, err
+	}
+	files, err := s.catalog.listFilesForView(ctx, view)
+	if err != nil {
+		return 0, nil, err
+	}
+	return head.Revision, files, nil
+}
+
+func (s *FileService) GetFile(ctx context.Context, fileID string) (*FileRecord, *FileVersionRecord, *BlobRecord, error) {
+	file, err := s.catalog.getFileByID(ctx, fileID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	version, err := s.catalog.getVersionByID(ctx, file.CurrentVersionID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	blob, err := s.catalog.getBlobByID(ctx, version.BlobID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return file, version, blob, nil
+}
+
+func (s *FileService) OpenFile(ctx context.Context, fileID string) (*FileRecord, io.ReadCloser, error) {
+	file, _, blob, err := s.GetFile(ctx, fileID)
+	if err != nil {
+		return nil, nil, err
+	}
+	rc, err := s.blobs.GetBlob(ctx, blob.StorageKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	return file, rc, nil
+}
+
+func (s *FileService) ResolveByLogicalPath(ctx context.Context, view ViewRef, logicalPath string) (*FileRecord, error) {
+	logicalPath = normalizeLogicalPath(logicalPath)
+	if logicalPath == "" {
+		return nil, ErrNotFound
+	}
+	candidates := make([]ScopeRef, 0, 2)
+	switch view.Kind {
+	case ViewKindProjectTree:
+		if view.SessionID != "" {
+			prefix := view.SessionID + "/"
+			if strings.HasPrefix(logicalPath, prefix) {
+				candidates = append(candidates, ScopeRef{
+					Kind:      ScopeKindProjectSession,
+					AgentID:   view.AgentID,
+					ProjectID: view.ProjectID,
+					SessionID: view.SessionID,
+				})
+				logicalPath = strings.TrimPrefix(logicalPath, prefix)
+			}
+		}
+		candidates = append(candidates,
+			ScopeRef{Kind: ScopeKindProjectSession, AgentID: view.AgentID, ProjectID: view.ProjectID, SessionID: view.SessionID},
+			ScopeRef{Kind: ScopeKindProjectRoot, AgentID: view.AgentID, ProjectID: view.ProjectID},
+		)
+	case ViewKindSession:
+		candidates = append(candidates, ScopeRef{Kind: ScopeKindSession, AgentID: view.AgentID, SessionID: view.SessionID})
+	default:
+		candidates = append(candidates, ScopeRef{Kind: ScopeKindAgentRoot, AgentID: view.AgentID})
+	}
+	tx, err := s.catalog.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	for _, scope := range candidates {
+		file, err := s.catalog.findFileByScopePath(ctx, tx, scope, logicalPath)
+		if err == nil && file != nil {
+			return file, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (s *FileService) DeleteFile(ctx context.Context, fileID string) error {
+	file, err := s.catalog.getFileByID(ctx, fileID)
+	if err != nil {
+		return err
+	}
+	tx, err := s.catalog.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := nowUTC()
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE workspace_files SET deleted_at = `+s.catalog.ph(1)+`, updated_at = `+s.catalog.ph(2)+` WHERE id = `+s.catalog.ph(3),
+		now, now, fileID); err != nil {
+		return err
+	}
+	scope := ScopeRef{Kind: file.ScopeKind, AgentID: file.AgentID, ProjectID: file.ProjectID, SessionID: file.SessionID}
+	revision, err := s.catalog.IncrementHead(ctx, tx, scope)
+	if err != nil {
+		return err
+	}
+	if err := s.catalog.appendEvent(ctx, tx, scope, revision, fileID, EventTypeDelete); err != nil {
+		return err
+	}
+	for _, agg := range aggregateScopesFor(scope) {
+		aggRev, err := s.catalog.IncrementHead(ctx, tx, agg)
+		if err != nil {
+			return err
+		}
+		if err := s.catalog.appendEvent(ctx, tx, agg, aggRev, fileID, EventTypeDelete); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.enqueueSnapshotViews(append([]ScopeRef{scope}, aggregateScopesFor(scope)...))
+	return nil
+}
+
+func (s *FileService) UpdateFile(ctx context.Context, fileID string, nextScope ScopeRef, logicalPath string) (*FileRecord, error) {
+	logicalPath = normalizeLogicalPath(logicalPath)
+	if logicalPath == "" {
+		return nil, errors.New("workspace: logical path required")
+	}
+	file, err := s.catalog.getFileByID(ctx, fileID)
+	if err != nil {
+		return nil, err
+	}
+	currentScope := ScopeRef{
+		Kind:      file.ScopeKind,
+		AgentID:   file.AgentID,
+		ProjectID: file.ProjectID,
+		SessionID: file.SessionID,
+	}
+	if nextScope.AgentID == "" {
+		nextScope.AgentID = file.AgentID
+	}
+	if nextScope.AgentID != file.AgentID {
+		return nil, errors.New("workspace: agent mismatch")
+	}
+	sameScope := currentScope == nextScope
+	samePath := file.LogicalPath == logicalPath
+	if sameScope && samePath {
+		return file, nil
+	}
+
+	tx, err := s.catalog.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	if existing, err := s.catalog.findFileByScopePath(ctx, tx, nextScope, logicalPath); err != nil && err != sql.ErrNoRows {
+		return nil, err
+	} else if existing != nil && existing.ID != fileID {
+		return nil, fmt.Errorf("workspace: logical path already exists")
+	}
+
+	now := nowUTC()
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE workspace_files
+		 SET scope_kind = `+s.catalog.ph(1)+`, project_id = `+s.catalog.ph(2)+`, session_id = `+s.catalog.ph(3)+`,
+		     logical_path = `+s.catalog.ph(4)+`, display_name = `+s.catalog.ph(5)+`, updated_at = `+s.catalog.ph(6)+`
+		 WHERE id = `+s.catalog.ph(7),
+		string(nextScope.Kind), nextScope.ProjectID, nextScope.SessionID, logicalPath, displayNameForPath(logicalPath), now, fileID); err != nil {
+		return nil, err
+	}
+
+	if sameScope {
+		revision, err := s.catalog.IncrementHead(ctx, tx, currentScope)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.catalog.appendEvent(ctx, tx, currentScope, revision, fileID, EventTypeRename); err != nil {
+			return nil, err
+		}
+		for _, agg := range aggregateScopesFor(currentScope) {
+			aggRev, err := s.catalog.IncrementHead(ctx, tx, agg)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.catalog.appendEvent(ctx, tx, agg, aggRev, fileID, EventTypeRename); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		fromRev, err := s.catalog.IncrementHead(ctx, tx, currentScope)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.catalog.appendEvent(ctx, tx, currentScope, fromRev, fileID, EventTypeMove); err != nil {
+			return nil, err
+		}
+		toRev, err := s.catalog.IncrementHead(ctx, tx, nextScope)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.catalog.appendEvent(ctx, tx, nextScope, toRev, fileID, EventTypeMove); err != nil {
+			return nil, err
+		}
+		for _, agg := range aggregateScopesFor(currentScope) {
+			aggRev, err := s.catalog.IncrementHead(ctx, tx, agg)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.catalog.appendEvent(ctx, tx, agg, aggRev, fileID, EventTypeMove); err != nil {
+				return nil, err
+			}
+		}
+		for _, agg := range aggregateScopesFor(nextScope) {
+			aggRev, err := s.catalog.IncrementHead(ctx, tx, agg)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.catalog.appendEvent(ctx, tx, agg, aggRev, fileID, EventTypeMove); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if sameScope {
+		s.enqueueSnapshotViews(append([]ScopeRef{currentScope}, aggregateScopesFor(currentScope)...))
+	} else {
+		scopes := append([]ScopeRef{currentScope, nextScope}, aggregateScopesFor(currentScope)...)
+		scopes = append(scopes, aggregateScopesFor(nextScope)...)
+		s.enqueueSnapshotViews(scopes)
+	}
+	return s.catalog.getFileByID(ctx, fileID)
+}
+
+func (s *FileService) MoveScope(ctx context.Context, agentID, fromProjectID, fromSessionID, toProjectID, toSessionID string) error {
+	fromScope := scopeForIDs(agentID, fromProjectID, fromSessionID)
+	toScope := scopeForIDs(agentID, toProjectID, toSessionID)
+	if fromScope == toScope {
+		return nil
+	}
+	tx, err := s.catalog.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id FROM workspace_files WHERE agent_id = `+s.catalog.ph(1)+` AND scope_kind = `+s.catalog.ph(2)+` AND project_id = `+s.catalog.ph(3)+`
+		  AND session_id = `+s.catalog.ph(4)+` AND deleted_at IS NULL`,
+		agentID, string(fromScope.Kind), fromProjectID, fromSessionID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	now := nowUTC()
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE workspace_files SET scope_kind = `+s.catalog.ph(1)+`, project_id = `+s.catalog.ph(2)+`, session_id = `+s.catalog.ph(3)+`, updated_at = `+s.catalog.ph(4)+`
+			 WHERE id = `+s.catalog.ph(5),
+			string(toScope.Kind), toProjectID, toSessionID, now, id); err != nil {
+			return err
+		}
+	}
+	fromRev, err := s.catalog.IncrementHead(ctx, tx, fromScope)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := s.catalog.appendEvent(ctx, tx, fromScope, fromRev, id, EventTypeMove); err != nil {
+			return err
+		}
+	}
+	toRev, err := s.catalog.IncrementHead(ctx, tx, toScope)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := s.catalog.appendEvent(ctx, tx, toScope, toRev, id, EventTypeMove); err != nil {
+			return err
+		}
+	}
+	for _, agg := range aggregateScopesFor(fromScope) {
+		aggRev, err := s.catalog.IncrementHead(ctx, tx, agg)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if err := s.catalog.appendEvent(ctx, tx, agg, aggRev, id, EventTypeMove); err != nil {
+				return err
+			}
+		}
+	}
+	for _, agg := range aggregateScopesFor(toScope) {
+		aggRev, err := s.catalog.IncrementHead(ctx, tx, agg)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if err := s.catalog.appendEvent(ctx, tx, agg, aggRev, id, EventTypeMove); err != nil {
+				return err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	scopes := append([]ScopeRef{fromScope, toScope}, aggregateScopesFor(fromScope)...)
+	scopes = append(scopes, aggregateScopesFor(toScope)...)
+	s.enqueueSnapshotViews(scopes)
+	return nil
+}
+
+func (s *FileService) Head(ctx context.Context, scope ScopeRef) (*HeadRecord, error) {
+	return s.catalog.GetHead(ctx, scope)
+}
+
+func (s *FileService) Delta(ctx context.Context, scope ScopeRef, since int64) (int64, []FileDeltaEvent, error) {
+	head, err := s.catalog.GetHead(ctx, scope)
+	if err != nil {
+		return 0, nil, err
+	}
+	events, err := s.catalog.listEvents(ctx, scope, since)
+	if err != nil {
+		return 0, nil, err
+	}
+	out := make([]FileDeltaEvent, 0, len(events))
+	for _, event := range events {
+		item := FileDeltaEvent{ScopeEventRecord: event}
+		if event.EventType != EventTypeDelete {
+			file, err := s.catalog.getFileByID(ctx, event.FileID)
+			if err == nil {
+				item.File = file
+			}
+		}
+		out = append(out, item)
+	}
+	return head.Revision, out, nil
+}
+
+func sortFilesByPath(files []FileRecord) {
+	sort.Slice(files, func(i, j int) bool {
+		return filepath.ToSlash(files[i].LogicalPath) < filepath.ToSlash(files[j].LogicalPath)
+	})
+}
+
+func (s *FileService) enqueueSnapshotViews(scopes []ScopeRef) {
+	if s == nil || s.snapshots == nil {
+		return
+	}
+	views := make([]ViewRef, 0, len(scopes)*2)
+	for _, scope := range scopes {
+		views = append(views, affectedViewsForScope(scope)...)
+	}
+	for _, view := range uniqueViews(views) {
+		s.snapshots.Enqueue(view)
+	}
+}

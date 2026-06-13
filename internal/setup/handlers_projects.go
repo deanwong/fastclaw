@@ -10,11 +10,11 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 )
 
-// Projects are per-(user, agent) named workspace folders that group
-// chat sessions. Every chat in the same project shares one
-// workspace dir at workspaces/<agent>/projects/<pid>/, so notes /
-// generated files persist across the project's chats — that's the
-// whole point of the feature.
+// Projects are per-(user, agent) named workspace groups that collect chat
+// sessions. Every chat in the same project shares the same project-root
+// workspace view, while each chat also gets its own project_session
+// subdirectory within that view, so notes / generated files persist across
+// the project's chats without collapsing session-private files together.
 //
 // Endpoints exposed below:
 //
@@ -219,8 +219,8 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if n > 0 {
 		jsonResponse(w, http.StatusConflict, map[string]any{
-			"error":         "project still has chats",
-			"sessionCount":  n,
+			"error":        "project still has chats",
+			"sessionCount": n,
 		})
 		return
 	}
@@ -230,4 +230,3 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"ok": true})
 }
-

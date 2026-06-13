@@ -93,8 +93,9 @@ type Agent struct {
 	// evictions that all reset the in-memory turnCount.
 	dataStore store.Store
 	// workspaceStore is optional; when set, SkillsLoader hydrates per-agent
-	// and global skill dirs from the object store on every turn so skills
-	// uploaded post-boot or on a sibling replica become visible here.
+	// and global skill dirs from the shared workspace store on every turn
+	// so skills uploaded post-boot or on a sibling replica become visible
+	// here.
 	workspaceStore workspace.Store
 	skillsLearner  *SkillsLearner
 	turnCount      int
@@ -166,6 +167,7 @@ func (a *Agent) bindSession(ctx context.Context, channel, sessionID, projectID s
 	ts.ProjectID = projectID
 	ts.MessageChannel = channel
 	ts.MessageChatID = sessionID
+	ts.WorkingDir = a.scopeWorkingDir(ctx, projectID, sessionID)
 	if a.sandboxPool == nil {
 		return ts
 	}
@@ -182,6 +184,17 @@ func (a *Agent) bindSession(ctx context.Context, channel, sessionID, projectID s
 	}
 	ts.Executor = ex
 	return ts
+}
+
+func (a *Agent) scopeWorkingDir(ctx context.Context, projectID, sessionID string) string {
+	if a.workspaceStore != nil {
+		if scoper, ok := a.workspaceStore.(workspace.LocalScoper); ok {
+			if dir, ok := scoper.LocalScopeDir(a.agentID, projectID, sessionID); ok && dir != "" {
+				return dir
+			}
+		}
+	}
+	return a.workspacePath
 }
 
 // NewAgent creates a new Agent from a resolved config.
@@ -1623,7 +1636,9 @@ func (a *Agent) handlePlanMode(ctx context.Context, msg bus.InboundMessage) stri
 		return noProviderMsg
 	}
 
-	systemPrompt := a.ctxBuilder.BuildSystemPromptAs(chatterUID, a.memory.WithUserID(chatterUID))
+	systemPrompt := a.ctxBuilder.
+		WithWorkspace(a.scopeWorkingDir(ctx, msg.ProjectID, msg.ChatID)).
+		BuildSystemPromptAs(chatterUID, a.memory.WithUserID(chatterUID))
 	a.logSystemPromptFingerprint(msg.Channel, msg.ChatID, chatterUID, systemPrompt)
 	// Tool catalog injection: plan mode passes tools=nil to the LLM so
 	// it can't accidentally call anything, but that also hides the
@@ -1814,7 +1829,10 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) strin
 	a.hooks.Run(ctx, &HookContext{AgentName: a.name, Point: BeforeSystemPrompt, UserID: a.ownerUserID})
 
 	chatterMem := a.memory.WithUserID(chatterUID)
-	systemPrompt := a.ctxBuilder.WithSkillsSummary(skillsSummary).BuildSystemPromptAs(chatterUID, chatterMem)
+	systemPrompt := a.ctxBuilder.
+		WithWorkspace(turnState.WorkingDir).
+		WithSkillsSummary(skillsSummary).
+		BuildSystemPromptAs(chatterUID, chatterMem)
 	a.logSystemPromptFingerprint(msg.Channel, msg.ChatID, chatterUID, systemPrompt)
 
 	// Hook: AfterSystemPrompt
@@ -2077,7 +2095,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) strin
 			"agent", a.name,
 			"count", len(executeCalls),
 		)
-		results := a.engine.executeToolsConcurrently(ctx, a.registry, executeCalls, a.workspacePath)
+		results := a.engine.executeToolsConcurrently(ctx, a.registry, executeCalls, turnState.WorkingDir)
 		// Append synthetic deferred results so every original tool_use
 		// id has a paired tool_result. The deferred message tells the
 		// model exactly why it didn't run — it can re-issue next
@@ -2531,7 +2549,10 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 
 	a.hooks.Run(ctx, &HookContext{AgentName: a.name, Point: BeforeSystemPrompt, UserID: a.ownerUserID})
 	chatterMem := a.memory.WithUserID(chatterUID)
-	systemPrompt := a.ctxBuilder.WithSkillsSummary(skillsSummary).BuildSystemPromptAs(chatterUID, chatterMem)
+	systemPrompt := a.ctxBuilder.
+		WithWorkspace(turnState.WorkingDir).
+		WithSkillsSummary(skillsSummary).
+		BuildSystemPromptAs(chatterUID, chatterMem)
 	a.logSystemPromptFingerprint(msg.Channel, msg.ChatID, chatterUID, systemPrompt)
 	a.hooks.Run(ctx, &HookContext{AgentName: a.name, Point: AfterSystemPrompt, UserID: a.ownerUserID})
 
@@ -2726,7 +2747,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 		}
 
 		// Execute tools concurrently via SDK engine
-		results := a.engine.executeToolsConcurrently(ctx, a.registry, resp.ToolCalls, a.workspacePath)
+		results := a.engine.executeToolsConcurrently(ctx, a.registry, resp.ToolCalls, turnState.WorkingDir)
 		totalToolCalls += len(results)
 
 		for idx, r := range results {
@@ -3089,7 +3110,7 @@ func (a *Agent) refreshSkillsFromStore(userID string) (string, []string) {
 		return "", nil
 	}
 	loader := NewSkillsLoaderWithGlobal(a.homeDir, a.homePath, "", a.skillsCfg, a.globalSkillsCfg).
-		WithObjectStore(a.workspaceStore, a.agentID).
+		WithWorkspaceStore(a.workspaceStore, a.agentID).
 		WithUserID(userID)
 	skills := loader.LoadSkills()
 	summary := loader.BuildSkillsSummary(skills)
@@ -3119,12 +3140,12 @@ func (a *Agent) ReloadWorkspaceFiles() {
 	}
 	// Rebuild skills summary. When a workspace store is configured,
 	// LoadSkills first hydrates global + per-agent + per-user skill dirs
-	// from object storage so skills uploaded on another replica (or
+	// from the workspace store so skills uploaded on another replica (or
 	// post-boot on this one) become visible.
 	loader := NewSkillsLoaderWithGlobal(a.homeDir, a.homePath, "", a.skillsCfg, a.globalSkillsCfg).
 		WithUserID(a.ownerUserID)
 	if a.workspaceStore != nil {
-		loader.WithObjectStore(a.workspaceStore, a.agentID)
+		loader.WithWorkspaceStore(a.workspaceStore, a.agentID)
 	}
 	skills := loader.LoadSkills()
 	skillsSummary := loader.BuildSkillsSummary(skills)

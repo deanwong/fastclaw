@@ -110,8 +110,8 @@ type SkillsLoader struct {
 	skillsCfg config.SkillsConfig
 	globalCfg config.SkillsCfg
 	// workspaceStore is optional: when set, LoadSkills hydrates the global
-	// and agent skill directories from the object store before scanning the
-	// filesystem. Without this, a skill uploaded to the store after a pod's
+	// and agent skill directories from the shared workspace store before
+	// scanning the filesystem. Without this, a skill uploaded after a pod's
 	// UserSpace was cached is invisible to that pod until restart — and
 	// completely invisible on replicas that didn't handle the upload.
 	workspaceStore workspace.Store
@@ -141,17 +141,17 @@ func NewSkillsLoaderWithGlobal(homeDir, agentDir, teamDir string, skillsCfg conf
 	return sl
 }
 
-// WithObjectStore wires a workspace.Store + agentID so LoadSkills hydrates
-// skills from the object store before scanning the filesystem. Returns the
-// loader for chaining.
-func (sl *SkillsLoader) WithObjectStore(ws workspace.Store, agentID string) *SkillsLoader {
+// WithWorkspaceStore wires a workspace.Store + agentID so LoadSkills hydrates
+// skills from the shared workspace store before scanning the filesystem.
+// Returns the loader for chaining.
+func (sl *SkillsLoader) WithWorkspaceStore(ws workspace.Store, agentID string) *SkillsLoader {
 	sl.workspaceStore = ws
 	sl.agentID = agentID
 	return sl
 }
 
 // WithUserID enables the per-user skill layer (~/.fastclaw/users/<uid>/skills).
-// When set together with WithObjectStore, hydrate also pulls the user's
+// When set together with WithWorkspaceStore, hydrate also pulls the user's
 // pseudo-owner namespace so skills created on another pod are mirrored to
 // this pod's disk. Empty userID disables the layer.
 func (sl *SkillsLoader) WithUserID(userID string) *SkillsLoader {
@@ -162,10 +162,10 @@ func (sl *SkillsLoader) WithUserID(userID string) *SkillsLoader {
 // LoadSkills discovers skills from all layers and returns them merged.
 // Precedence: agent workspace > user installed > managed > extra dirs.
 func (sl *SkillsLoader) LoadSkills() []Skill {
-	// Mirror object-store skills to the local filesystem so a skill
-	// uploaded to OSS (or installed on another replica) is visible here
-	// this turn — not on next pod restart. Cheap idempotent hydrate; the
-	// store does "skip if size matches" per object.
+	// Mirror workspace-store skills to the local filesystem so a skill
+	// uploaded on another replica is visible here this turn, not on next
+	// pod restart. Cheap idempotent hydrate; the store does "skip if size
+	// matches" per object.
 	if sl.workspaceStore != nil {
 		ctx := context.Background()
 		managedDir := fastclawManagedDir()

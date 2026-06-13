@@ -177,7 +177,7 @@ func runGateway(port int) error {
 	webSrv.SetGatewayConfig(gwCfg)
 	webSrv.SetUserResolver(&apiResolver{gw: gw})
 	webSrv.SetStore(gw.Store())
-	webSrv.SetWorkspaceStore(gw.Workspace())
+	webSrv.SetWorkspace(gw.Workspace())
 	webSrv.SetUsageMeter(gw.Usage())
 	webSrv.SetAuth(authResolver)
 	webSrv.SetWebChannel(gw.WebChannel())

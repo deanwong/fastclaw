@@ -91,6 +91,7 @@ import { usePageHeader } from "@/components/sidebar";
 import { channelLabel } from "@/components/channel-icon";
 
 interface ProducedFile {
+  id: string;
   path: string; // path relative to workspace
   size?: number;
 }
@@ -225,7 +226,15 @@ function dedupeProducedFiles(files: ProducedFile[]): ProducedFile[] {
     if (preferCurrent) {
       byKey.set(key, {
         ...file,
+        id: file.id || prev.id,
         size: file.size ?? prev.size,
+      });
+      continue;
+    }
+    if (!prev.id && file.id) {
+      byKey.set(key, {
+        ...prev,
+        id: file.id,
       });
       continue;
     }
@@ -1147,7 +1156,7 @@ export function ChatScreen() {
             await listAgentFiles(selectedAgent, sessionId)
           )
             .filter((f) => !isSystemFile(f.path))
-            .map((f) => ({ path: f.path, size: f.size }));
+            .map((f) => ({ id: f.id, path: f.path, size: f.size }));
           if (sessionFiles.length > 0) {
             for (let i = built.length - 1; i >= 0; i--) {
               if (built[i].role === "agent" || built[i].role === "tool-group") {
@@ -1540,7 +1549,7 @@ export function ChatScreen() {
                 const p: string = typeof args?.path === "string" ? args.path : "";
                 if (p && !p.startsWith("/") && !isSystemFile(p) && !seenPaths.has(p)) {
                   seenPaths.add(p);
-                  turnFiles.push({ path: p, size: parseWrittenSize(resultText) });
+                  turnFiles.push({ id: "", path: p, size: parseWrittenSize(resultText) });
                 }
               } catch { /* ignore bad args */ }
             }
@@ -1624,7 +1633,7 @@ export function ChatScreen() {
         const key = `${f.size}|${f.modTime}`;
         if (preSnap.get(f.path) === key) continue; // unchanged
         if (seenPaths.has(f.path)) continue;
-        diffFiles.push({ path: f.path, size: f.size });
+        diffFiles.push({ id: f.id, path: f.path, size: f.size });
       }
       const allFiles = dedupeProducedFiles([...turnFiles, ...diffFiles]);
       // Diagnostic: when sandbox-exec produces a file but the Files
@@ -2976,7 +2985,7 @@ function FilesPanel({ agentId, files }: { agentId: string; files: ProducedFile[]
           {uniqueFiles.map((f) => {
             const { icon: Icon } = fileKind(f.path);
             const basename = f.path.split("/").pop() || f.path;
-            const downloadUrl = fileUrl(agentId, f.path, true);
+            const downloadUrl = fileUrl(agentId, f.id, true);
             return (
               <div
                 key={f.path}
@@ -3236,14 +3245,14 @@ function WorkspacePanel({
               {files.map((f) => {
                 const { icon: Icon } = fileKind(f.path);
                 const basename = f.path.split("/").pop() || f.path;
-                const downloadUrl = fileUrl(agentId, f.path, true);
+                const downloadUrl = fileUrl(agentId, f.id, true);
                 return (
                   <div
                     key={f.path}
                     className="group grid grid-cols-[1fr_auto_auto] items-center gap-3 px-3 py-2 hover:bg-muted/40 rounded-md transition-colors"
                   >
                     <button
-                      onClick={() => setPreviewing({ path: f.path, size: f.size })}
+                      onClick={() => setPreviewing({ id: f.id, path: f.path, size: f.size })}
                       className="flex items-center gap-2 min-w-0 text-left"
                       title="Open preview"
                     >
@@ -3293,8 +3302,8 @@ function formatRelativeTime(ts?: number): string {
 
 function FilePreview({ agentId, file, onClose }: { agentId: string; file: ProducedFile; onClose: () => void }) {
   const { preview } = fileKind(file.path);
-  const src = fileUrl(agentId, file.path, false);
-  const downloadUrl = fileUrl(agentId, file.path, true);
+  const src = fileUrl(agentId, file.id, false);
+  const downloadUrl = fileUrl(agentId, file.id, true);
   const basename = file.path.split("/").pop() || file.path;
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);

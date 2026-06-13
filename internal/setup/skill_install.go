@@ -68,7 +68,7 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Mirror the installed skill bundle to the shared object store so
+	// Mirror the installed skill bundle to the shared workspace store so
 	// other pods can hydrate it on their next reload. Without this step
 	// the skill only exists on this pod's emptyDir, and a chat request
 	// balanced to another pod wouldn't see it.
@@ -78,7 +78,7 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 			owner = skills.GlobalSkillOwner
 		}
 		if uerr := skills.SyncSkillUp(r.Context(), s.workspaceStore, owner, result.Name, targetDir); uerr != nil {
-			slog.Warn("failed to mirror skill to object store",
+			slog.Warn("failed to mirror skill to workspace store",
 				"owner", owner, "skill", result.Name, "error", uerr)
 		}
 	}
@@ -384,7 +384,7 @@ func (s *Server) handleUploadSkill(w http.ResponseWriter, r *http.Request) {
 			owner = skills.GlobalSkillOwner
 		}
 		if uerr := skills.SyncSkillUp(r.Context(), s.workspaceStore, owner, skillName, targetDir); uerr != nil {
-			slog.Warn("failed to mirror uploaded skill to object store",
+			slog.Warn("failed to mirror uploaded skill to workspace store",
 				"owner", owner, "skill", skillName, "error", uerr)
 		}
 	}

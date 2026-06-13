@@ -416,10 +416,10 @@ type SessionMeta struct {
 	UpdatedAt    time.Time `json:"updatedAt"`
 }
 
-// ProjectRecord is a per-(user, agent) named workspace folder. Sessions
+// ProjectRecord is a per-(user, agent) named workspace group. Sessions
 // reference a project via sessions.project_id; every session in the
-// same project mounts workspaces/<agent>/projects/<id>/ as its sandbox
-// /workspace, so files are shared across the project's chats.
+// same project sees the same project-root workspace view, so shared
+// files are visible across the project's chats.
 //
 // A project is private to its creator (the user_id, agent_id pair),
 // matching SessionRecord's ownership model — different users sharing

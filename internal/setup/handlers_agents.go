@@ -13,8 +13,10 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
@@ -870,20 +872,15 @@ func (s *Server) resolveSystemFileTarget(w http.ResponseWriter, r *http.Request,
 }
 
 // Workspace files — list / get / upload of agent-produced artifacts.
-// Backed by the workspace.Store blob backend, whose layout is
-//
-//   workspaces/<agent_id>/<session_id>/<path>
-//
-// The HTTP file endpoints below operate at the agent-root level
-// (sessionID="") — that's where uploads land and where ListByAgent
-// returns objects across every session of that agent. The agent runtime
-// passes its own sessionID for in-chat tool calls; those land under the
-// session sub-prefix automatically.
+// Backed by the catalog-backed workspace.Store facade. Agent-root HTTP
+// endpoints use the aggregate view (sessionID=""), while in-chat tool
+// calls pass a concrete session/project scope so the materialized tree
+// follows the project/session view rules.
 
 // workspaceSessionScope translates the URL `?sessionId=` token into
-// the directory name used under workspaces/<agent>/sessions/. The URL
-// token is the session_key (so the dashboard can address any session
-// uniformly), but workspace artifacts are namespaced by chat_id
+// the session scope key used by workspace APIs. The URL token is the
+// session_key (so the dashboard can address any session uniformly),
+// but runtime session-scoped workspace files are keyed by chat_id
 // instead — that's what the agent runtime passed at write time.
 //
 // Returns the chat_id when the session_key resolves under the caller's
@@ -892,7 +889,8 @@ func (s *Server) resolveSystemFileTarget(w http.ResponseWriter, r *http.Request,
 // don't accidentally widen scope into another user's files. Pre-fix
 // behavior was to fall back to the raw URL token; on a public agent
 // that let a non-owner caller pass a known chat_id of the owner and
-// read its files because the resulting scope was sessions/<their chat>/.
+// read its files because the resulting scope widened into that chat's
+// workspace view.
 func (s *Server) workspaceSessionScope(ctx context.Context, agentID, urlToken string) string {
 	tok := strings.TrimSpace(urlToken)
 	if tok == "" || s.dataStore == nil {
@@ -911,161 +909,420 @@ func (s *Server) workspaceSessionScope(ctx context.Context, agentID, urlToken st
 
 func (s *Server) handleAgentFileList(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if s.workspaceStore == nil {
+	if s.workspace == nil {
 		jsonResponse(w, http.StatusOK, map[string]any{"files": []any{}})
 		return
 	}
 	if !s.requireAgentReadable(w, r, id) {
 		return
 	}
-	// Always List with project + session both empty so returned paths
-	// stay agent-relative (e.g. "sessions/<sid>/foo.png" or
-	// "projects/<pid>/notes.md") — the download endpoint expects that
-	// shape, and filtering here is cheaper than two divergent code paths.
-	objects, err := s.workspaceStore.List(r.Context(), id, "", "")
+	view, err := s.workspaceViewForRequest(r, id)
+	if err != nil {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	headRevision, files, err := s.workspace.Files.ListView(r.Context(), view)
 	if err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	scope := s.fileScopeForRequest(r, id)
-	files := make([]map[string]any, 0, len(objects))
-	for _, o := range objects {
-		if !scope.acceptPath(o.Path) {
+	resp := make([]map[string]any, 0, len(files))
+	for _, f := range files {
+		item := workspaceFileResponse(view, &f)
+		if item == nil || item["path"] == "" {
 			continue
 		}
-		files = append(files, map[string]any{
-			"path":    o.Path,
-			"size":    o.Size,
-			"modTime": o.ModTime.Unix(),
-		})
+		resp = append(resp, item)
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{"files": files})
+	jsonResponse(w, http.StatusOK, map[string]any{
+		"headRevision": headRevision,
+		"files":        resp,
+	})
 }
 
-// fileScope describes which agent-relative paths to surface for the
-// file browser / zip filter. acceptPath returns true for paths the
-// scope considers in-bounds:
-//
-//	loose chat:  paths under sessions/<chat_id>/
-//	project chat: paths under projects/<pid>/<chat_id>/ (the chat's
-//	              own files), PLUS files directly at projects/<pid>/
-//	              (project-root "shared/legacy" files — pre-subdir
-//	              layout still lives there, and operators may
-//	              deliberately drop shared files at the root). Other
-//	              chats' subdirs (projects/<pid>/<other-sid>/...)
-//	              are excluded — those belong to that chat's panel.
-//	no session:  everything (admin browser).
-//
-// archiveSuffix returns the human-readable scope id used in the zip
-// filename — chat_id for loose chats, "<pid>-<chat_id>" for project
-// chats so a download names "agent-pid-sid.zip" instead of
-// disambiguating by chat_id alone.
-type fileScope struct {
-	acceptPath    func(string) bool
-	archiveSuffix string
+func (s *Server) handleAgentFileHead(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if s.workspace == nil {
+		jsonResponse(w, http.StatusServiceUnavailable, map[string]any{"error": "no workspace"})
+		return
+	}
+	if !s.requireAgentReadable(w, r, id) {
+		return
+	}
+	view, err := s.workspaceViewForRequest(r, id)
+	if err != nil {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	head, err := s.workspace.Files.Head(r.Context(), workspaceHeadScopeForView(view))
+	if err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{
+		"viewKind": string(view.Kind),
+		"revision": head.Revision,
+	})
 }
 
-// stripScopePrefix removes the deepest known scope prefix from an
-// agent-relative path so zip entries read as plain filenames. Order
-// matters: project chats are tried before session chats so a
-// `projects/<pid>/<sid>/foo.md` collapses to `foo.md` rather than
-// `<pid>/<sid>/foo.md`. Top-level project files keep the leading
-// `projects/<pid>/` strip so they read as bare filenames too.
-func stripScopePrefix(p string) string {
-	for _, top := range []string{"projects/", "sessions/"} {
-		if !strings.HasPrefix(p, top) {
+func (s *Server) handleAgentFileDelta(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if s.workspace == nil {
+		jsonResponse(w, http.StatusServiceUnavailable, map[string]any{"error": "no workspace"})
+		return
+	}
+	if !s.requireAgentReadable(w, r, id) {
+		return
+	}
+	view, err := s.workspaceViewForRequest(r, id)
+	if err != nil {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	sinceRaw := strings.TrimSpace(r.URL.Query().Get("since"))
+	var since int64
+	if sinceRaw != "" {
+		since, err = strconv.ParseInt(sinceRaw, 10, 64)
+		if err != nil || since < 0 {
+			jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "invalid since"})
+			return
+		}
+	}
+	revision, events, err := s.workspace.Files.Delta(r.Context(), workspaceHeadScopeForView(view), since)
+	if err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	resp := make([]map[string]any, 0, len(events))
+	for _, event := range events {
+		if !workspaceViewContainsEvent(view, event) {
 			continue
 		}
-		rest := p[len(top):]
-		// Cut after the scope id (one path segment).
-		if i := strings.IndexByte(rest, '/'); i >= 0 {
-			rest = rest[i+1:]
-			// Project paths can have a second id segment for the
-			// per-chat subdir; collapse that too when present.
-			if top == "projects/" {
-				if j := strings.IndexByte(rest, '/'); j >= 0 {
-					// Only treat the first segment as a chat id when it
-					// looks like one (s-... prefix). Otherwise keep
-					// rest as-is so legacy "subdir/file.md" structures
-					// don't get over-stripped.
-					if first := rest[:j]; strings.HasPrefix(first, "s-") {
-						rest = rest[j+1:]
-					}
-				}
-			}
-			return rest
+		item := map[string]any{
+			"fileId":     event.FileID,
+			"eventType":  string(event.EventType),
+			"revision":   event.Revision,
+			"occurredAt": event.OccurredAt.Unix(),
 		}
-		return ""
+		if event.File != nil {
+			item["file"] = workspaceFileResponse(view, event.File)
+		}
+		resp = append(resp, item)
 	}
-	return p
+	jsonResponse(w, http.StatusOK, map[string]any{
+		"fromRevision": since,
+		"toRevision":   revision,
+		"events":       resp,
+	})
 }
 
-// rejectAllScope returns a fileScope that lets nothing through. Used
-// when the caller asked for a sessionId we can't resolve for them, so
-// a non-owner can't widen into another user's files on a public agent
-// just by guessing/leaking a chat_id.
-func rejectAllScope() fileScope {
-	return fileScope{acceptPath: func(string) bool { return false }}
-}
-
-func (s *Server) fileScopeForRequest(r *http.Request, agentID string) fileScope {
+func (s *Server) workspaceViewForRequest(r *http.Request, agentID string) (workspace.ViewRef, error) {
 	rawSession := r.URL.Query().Get("sessionId")
 	rawProject := r.URL.Query().Get("projectId")
-	// Project landing page: no specific chat is open, so the panel
-	// shows everything under projects/<pid>/ — every chat's subtree
-	// plus root-level shared files. The sessionId branch below is
-	// the per-chat view; use this branch when the URL is
-	// /agents/<aid>/project/<pid> with no chat selected.
-	if rawSession == "" && rawProject != "" {
-		prefix := "projects/" + rawProject + "/"
-		return fileScope{
-			acceptPath:    func(p string) bool { return strings.HasPrefix(p, prefix) },
-			archiveSuffix: rawProject,
+	if rawSession != "" {
+		chatID := s.workspaceSessionScope(r.Context(), agentID, rawSession)
+		if chatID == "" {
+			return workspace.ViewRef{}, fmt.Errorf("invalid session scope")
 		}
-	}
-	if rawSession == "" {
-		// Agent-wide view (no scope params at all). Owner / super_admin
-		// can legitimately browse every file; non-owners (public-agent
-		// viewers, foreign apikey callers) must specify a session they
-		// own, otherwise we'd hand them other users' files.
-		if s.callerOwnsAgent(r, agentID) {
-			return fileScope{acceptPath: func(string) bool { return true }}
+		if pid := s.resolveSessionProject(r.Context(), r, agentID, rawSession); pid != "" {
+			return workspace.ViewRef{Kind: workspace.ViewKindProjectTree, AgentID: agentID, ProjectID: pid, SessionID: chatID}, nil
 		}
-		return rejectAllScope()
+		return workspace.ViewRef{Kind: workspace.ViewKindSession, AgentID: agentID, SessionID: chatID}, nil
 	}
-	chatID := s.workspaceSessionScope(r.Context(), agentID, rawSession)
-	if chatID == "" {
-		// sessionId didn't resolve to a chat THIS caller owns — either
-		// it doesn't exist or it belongs to another user. Either way,
-		// surface nothing. Pre-fix behavior was to widen back to
-		// "accept all", which on a public agent meant non-owners could
-		// list every chat's files by passing a junk sessionId.
-		return rejectAllScope()
+	if rawProject != "" {
+		return workspace.ViewRef{Kind: workspace.ViewKindProjectTree, AgentID: agentID, ProjectID: rawProject}, nil
 	}
-	if pid := s.resolveSessionProject(r.Context(), r, agentID, rawSession); pid != "" {
-		ownPrefix := "projects/" + pid + "/" + chatID + "/"
-		rootPrefix := "projects/" + pid + "/"
-		return fileScope{
-			acceptPath: func(p string) bool {
-				if strings.HasPrefix(p, ownPrefix) {
-					return true
+	return workspace.ViewRef{Kind: workspace.ViewKindAgentTree, AgentID: agentID}, nil
+}
+
+func workspacePathForView(view workspace.ViewRef, file *workspace.FileRecord) string {
+	if file == nil {
+		return ""
+	}
+	switch {
+	case view.Kind == workspace.ViewKindAgentTree:
+		switch file.ScopeKind {
+		case workspace.ScopeKindProjectSession:
+			return path.Join("projects", file.ProjectID, file.SessionID, file.LogicalPath)
+		case workspace.ScopeKindProjectRoot:
+			return path.Join("projects", file.ProjectID, file.LogicalPath)
+		case workspace.ScopeKindSession:
+			return path.Join("sessions", file.SessionID, file.LogicalPath)
+		default:
+			return file.LogicalPath
+		}
+	case view.Kind == workspace.ViewKindProjectTree && file.ScopeKind == workspace.ScopeKindProjectSession:
+		return path.Join(file.SessionID, file.LogicalPath)
+	default:
+		return file.LogicalPath
+	}
+}
+
+func workspaceScopeForUpload(agentID, projectID, sessionID string) workspace.ScopeRef {
+	switch {
+	case projectID != "" && sessionID != "":
+		return workspace.ScopeRef{Kind: workspace.ScopeKindProjectSession, AgentID: agentID, ProjectID: projectID, SessionID: sessionID}
+	case projectID != "":
+		return workspace.ScopeRef{Kind: workspace.ScopeKindProjectRoot, AgentID: agentID, ProjectID: projectID}
+	case sessionID != "":
+		return workspace.ScopeRef{Kind: workspace.ScopeKindSession, AgentID: agentID, SessionID: sessionID}
+	default:
+		return workspace.ScopeRef{Kind: workspace.ScopeKindAgentRoot, AgentID: agentID}
+	}
+}
+
+func workspaceHeadScopeForView(view workspace.ViewRef) workspace.ScopeRef {
+	switch view.Kind {
+	case workspace.ViewKindSession:
+		return workspace.ScopeRef{Kind: workspace.ScopeKindSession, AgentID: view.AgentID, SessionID: view.SessionID}
+	case workspace.ViewKindProjectTree:
+		return workspace.ScopeRef{
+			Kind:      workspace.ScopeKindProjectTree,
+			AgentID:   view.AgentID,
+			ProjectID: view.ProjectID,
+		}
+	default:
+		return workspace.ScopeRef{Kind: workspace.ScopeKindAgentTree, AgentID: view.AgentID}
+	}
+}
+
+func workspaceFileResponse(view workspace.ViewRef, file *workspace.FileRecord) map[string]any {
+	if file == nil {
+		return nil
+	}
+	return map[string]any{
+		"id":          file.ID,
+		"path":        workspacePathForView(view, file),
+		"logicalPath": file.LogicalPath,
+		"displayName": file.DisplayName,
+		"scopeKind":   string(file.ScopeKind),
+		"size":        file.SizeBytes,
+		"contentType": file.ContentType,
+		"modTime":     file.UpdatedAt.Unix(),
+		"updatedAt":   file.UpdatedAt.Unix(),
+	}
+}
+
+func workspaceViewContainsFile(view workspace.ViewRef, file *workspace.FileRecord) bool {
+	if file == nil {
+		return false
+	}
+	switch view.Kind {
+	case workspace.ViewKindSession:
+		return file.ScopeKind == workspace.ScopeKindSession && file.SessionID == view.SessionID
+	case workspace.ViewKindProjectTree:
+		if file.ProjectID != view.ProjectID {
+			return false
+		}
+		if file.ScopeKind == workspace.ScopeKindProjectRoot {
+			return true
+		}
+		if file.ScopeKind != workspace.ScopeKindProjectSession {
+			return false
+		}
+		return view.SessionID == "" || file.SessionID == view.SessionID
+	default:
+		return true
+	}
+}
+
+func workspaceViewContainsEvent(view workspace.ViewRef, event workspace.FileDeltaEvent) bool {
+	if event.File != nil {
+		return workspaceViewContainsFile(view, event.File)
+	}
+	switch view.Kind {
+	case workspace.ViewKindSession:
+		return event.Kind == workspace.ScopeKindSession && event.SessionID == view.SessionID
+	case workspace.ViewKindProjectTree:
+		if event.ProjectID != view.ProjectID {
+			return false
+		}
+		switch event.Kind {
+		case workspace.ScopeKindProjectRoot:
+			return true
+		case workspace.ScopeKindProjectSession:
+			return view.SessionID == "" || event.SessionID == view.SessionID
+		default:
+			return false
+		}
+	default:
+		return true
+	}
+}
+
+func (s *Server) handleAgentFile(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	fileID := r.PathValue("path")
+	if fileID == "" {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "file id required"})
+		return
+	}
+	if !s.requireAgentReadable(w, r, id) {
+		return
+	}
+	if s.workspace != nil {
+		file, rc, err := s.workspace.Files.OpenFile(r.Context(), fileID)
+		if err == nil {
+			defer rc.Close()
+			setFileResponseHeaders(w, r, file.DisplayName)
+			_, _ = io.Copy(w, rc)
+			return
+		}
+		if view, vErr := s.workspaceViewForRequest(r, id); vErr == nil {
+			if resolved, rErr := s.workspace.Files.ResolveByLogicalPath(r.Context(), view, fileID); rErr == nil {
+				file, rc, openErr := s.workspace.Files.OpenFile(r.Context(), resolved.ID)
+				if openErr == nil {
+					defer rc.Close()
+					setFileResponseHeaders(w, r, file.DisplayName)
+					_, _ = io.Copy(w, rc)
+					return
 				}
-				// Top-level file at projects/<pid>/<file> (no further
-				// "/" — i.e. not in any sid subdir).
-				if strings.HasPrefix(p, rootPrefix) {
-					rest := p[len(rootPrefix):]
-					return rest != "" && !strings.Contains(rest, "/")
-				}
-				return false
-			},
-			archiveSuffix: pid + "-" + chatID,
+			}
+		}
+		jsonResponse(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	}
+	jsonResponse(w, http.StatusServiceUnavailable, map[string]any{"error": "no workspace"})
+}
+
+func (s *Server) handleAgentFilePatch(w http.ResponseWriter, r *http.Request) {
+	if !s.requireWritable(w, r) {
+		return
+	}
+	id := r.PathValue("id")
+	fileID := r.PathValue("path")
+	if s.workspace == nil {
+		jsonResponse(w, http.StatusServiceUnavailable, map[string]any{"error": "no workspace"})
+		return
+	}
+	if fileID == "" {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "file id required"})
+		return
+	}
+	if s.requireAgentOwner(w, r, id) == nil {
+		return
+	}
+	var req struct {
+		LogicalPath string `json:"logicalPath"`
+		ProjectID   string `json:"projectId"`
+		SessionID   string `json:"sessionId"`
+		ScopeKind   string `json:"scopeKind"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "invalid request"})
+		return
+	}
+	req.LogicalPath = strings.TrimSpace(req.LogicalPath)
+	req.ProjectID = strings.TrimSpace(req.ProjectID)
+	req.SessionID = strings.TrimSpace(req.SessionID)
+	if req.LogicalPath == "" {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "logicalPath required"})
+		return
+	}
+	scope := workspaceScopeForUpload(id, req.ProjectID, req.SessionID)
+	if req.ScopeKind != "" && req.ScopeKind != string(scope.Kind) {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "scopeKind does not match project/session context"})
+		return
+	}
+	file, err := s.workspace.Files.UpdateFile(r.Context(), fileID, scope, req.LogicalPath)
+	if err != nil {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	view := workspace.ViewRef{Kind: workspace.ViewKindAgentTree, AgentID: id}
+	switch scope.Kind {
+	case workspace.ScopeKindProjectSession:
+		view = workspace.ViewRef{Kind: workspace.ViewKindProjectTree, AgentID: id, ProjectID: scope.ProjectID, SessionID: scope.SessionID}
+	case workspace.ScopeKindProjectRoot:
+		view = workspace.ViewRef{Kind: workspace.ViewKindProjectTree, AgentID: id, ProjectID: scope.ProjectID}
+	case workspace.ScopeKindSession:
+		view = workspace.ViewRef{Kind: workspace.ViewKindSession, AgentID: id, SessionID: scope.SessionID}
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{"ok": true, "file": workspaceFileResponse(view, file)})
+}
+
+func (s *Server) handleAgentFileDelete(w http.ResponseWriter, r *http.Request) {
+	if !s.requireWritable(w, r) {
+		return
+	}
+	id := r.PathValue("id")
+	fileID := r.PathValue("path")
+	if s.workspace == nil {
+		jsonResponse(w, http.StatusServiceUnavailable, map[string]any{"error": "no workspace"})
+		return
+	}
+	if fileID == "" {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "file id required"})
+		return
+	}
+	if s.requireAgentOwner(w, r, id) == nil {
+		return
+	}
+	if err := s.workspace.Files.DeleteFile(r.Context(), fileID); err != nil {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAgentFileUpload(w http.ResponseWriter, r *http.Request) {
+	if !s.requireWritable(w, r) {
+		return
+	}
+	id := r.PathValue("id")
+	if s.workspace == nil {
+		jsonResponse(w, http.StatusServiceUnavailable, map[string]any{"error": "no workspace"})
+		return
+	}
+	if rec := s.requireAgentOwner(w, r, id); rec == nil {
+		return
+	}
+	if err := r.ParseMultipartForm(64 << 20); err != nil {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	headers := r.MultipartForm.File["file"]
+	if len(headers) == 0 {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "no file"})
+		return
+	}
+	sessionKey := r.URL.Query().Get("sessionId")
+	sessionID := s.workspaceSessionScope(r.Context(), id, sessionKey)
+	projectID := s.resolveSessionProject(r.Context(), r, id, sessionKey)
+	scope := workspaceScopeForUpload(id, projectID, sessionID)
+	view := workspace.ViewRef{Kind: workspace.ViewKindAgentTree, AgentID: id}
+	switch {
+	case projectID != "" && sessionID != "":
+		view = workspace.ViewRef{Kind: workspace.ViewKindProjectTree, AgentID: id, ProjectID: projectID, SessionID: sessionID}
+	case sessionID != "":
+		view = workspace.ViewRef{Kind: workspace.ViewKindSession, AgentID: id, SessionID: sessionID}
+	case projectID != "":
+		view = workspace.ViewRef{Kind: workspace.ViewKindProjectTree, AgentID: id, ProjectID: projectID}
+	}
+	saved := make([]map[string]any, 0, len(headers))
+	for _, h := range headers {
+		fh, err := h.Open()
+		if err != nil {
+			jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		data, err := io.ReadAll(fh)
+		fh.Close()
+		if err != nil {
+			jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		file, err := s.workspace.Files.Upload(r.Context(), scope, h.Filename, data, h.Header.Get("Content-Type"))
+		if err != nil {
+			jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		item := workspaceFileResponse(view, file)
+		if item != nil {
+			saved = append(saved, item)
 		}
 	}
-	prefix := "sessions/" + chatID + "/"
-	return fileScope{
-		acceptPath:    func(p string) bool { return strings.HasPrefix(p, prefix) },
-		archiveSuffix: chatID,
-	}
+	jsonResponse(w, http.StatusOK, map[string]any{"ok": true, "files": saved})
 }
 
 // handleAgentFilesZip streams a zip of every workspace file for the agent
@@ -1074,22 +1331,35 @@ func (s *Server) fileScopeForRequest(r *http.Request, agentID string) fileScope 
 // sees in the chat panel — no enclosing wrapper directory.
 func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if s.workspaceStore == nil {
-		http.Error(w, "no workspace store", http.StatusServiceUnavailable)
+	if s.workspace == nil {
+		http.Error(w, "no workspace", http.StatusServiceUnavailable)
 		return
 	}
 	if !s.requireAgentReadable(w, r, id) {
 		return
 	}
-	objects, err := s.workspaceStore.List(r.Context(), id, "", "")
+	view, err := s.workspaceViewForRequest(r, id)
+	if err != nil {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	_, files, err := s.workspace.Files.ListView(r.Context(), view)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	scope := s.fileScopeForRequest(r, id)
 	archiveName := fmt.Sprintf("%s.zip", id)
-	if scope.archiveSuffix != "" {
-		archiveName = fmt.Sprintf("%s-%s.zip", id, scope.archiveSuffix)
+	switch view.Kind {
+	case workspace.ViewKindSession:
+		if view.SessionID != "" {
+			archiveName = fmt.Sprintf("%s-%s.zip", id, view.SessionID)
+		}
+	case workspace.ViewKindProjectTree:
+		if view.ProjectID != "" && view.SessionID != "" {
+			archiveName = fmt.Sprintf("%s-%s-%s.zip", id, view.ProjectID, view.SessionID)
+		} else if view.ProjectID != "" {
+			archiveName = fmt.Sprintf("%s-%s.zip", id, view.ProjectID)
+		}
 	}
 	// Wrap entries in a folder named after the archive so extractors
 	// (macOS Archive Utility, Windows Explorer, 7zip…) place every
@@ -1103,15 +1373,8 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 
 	zw := zip.NewWriter(w)
 	written, skipped, failed := 0, 0, 0
-	for _, o := range objects {
-		if !scope.acceptPath(o.Path) {
-			skipped++
-			continue
-		}
-		// Strip the deepest scope prefix from the archive entry name
-		// so the user sees clean filenames in the zip rather than
-		// nested `projects/<pid>/<sid>/foo.md` paths.
-		entryName := stripScopePrefix(o.Path)
+	for _, file := range files {
+		entryName := workspacePathForView(view, &file)
 		if entryName == "" {
 			skipped++
 			continue
@@ -1119,7 +1382,7 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 		hdr := &zip.FileHeader{
 			Name:     wrapper + entryName,
 			Method:   zip.Deflate,
-			Modified: o.ModTime,
+			Modified: file.UpdatedAt,
 		}
 		entry, err := zw.CreateHeader(hdr)
 		if err != nil {
@@ -1129,20 +1392,20 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 			// any transient hiccup partway through truncated the zip
 			// to whatever was already written, surfacing in prod as
 			// "only one image came out".
-			slog.Warn("zip: create entry failed", "agent", id, "path", o.Path, "err", err)
+			slog.Warn("zip: create entry failed", "agent", id, "path", entryName, "err", err)
 			failed++
 			continue
 		}
-		rc, err := s.workspaceStore.Get(r.Context(), id, "", "", o.Path)
+		_, rc, err := s.workspace.Files.OpenFile(r.Context(), file.ID)
 		if err != nil {
-			slog.Warn("zip: open object failed", "agent", id, "path", o.Path, "err", err)
+			slog.Warn("zip: open object failed", "agent", id, "path", entryName, "file_id", file.ID, "err", err)
 			failed++
 			continue
 		}
 		_, copyErr := io.Copy(entry, rc)
 		rc.Close()
 		if copyErr != nil {
-			slog.Warn("zip: copy failed", "agent", id, "path", o.Path, "err", copyErr)
+			slog.Warn("zip: copy failed", "agent", id, "path", entryName, "file_id", file.ID, "err", copyErr)
 			failed++
 			continue
 		}
@@ -1152,7 +1415,7 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("zip: writer close failed", "agent", id, "err", err)
 	}
 	slog.Info("zip: archive sent", "agent", id, "archive", archiveName,
-		"objects", len(objects), "written", written, "skipped", skipped, "failed", failed)
+		"files", len(files), "written", written, "skipped", skipped, "failed", failed)
 }
 
 // handleAgentWorkspaceReveal opens the chatter's workspace folder in
@@ -1257,58 +1520,6 @@ func openInFileBrowser(path string) error {
 	return nil
 }
 
-func (s *Server) handleAgentFile(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	rel := r.PathValue("path")
-	if rel == "" {
-		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "path required"})
-		return
-	}
-	if !s.requireAgentReadable(w, r, id) {
-		return
-	}
-	if s.workspaceStore != nil {
-		s.serveFileFromWorkspaceStore(w, r, id, rel)
-		return
-	}
-	// Workspace store not configured — fall back to direct FS read.
-	// The local FS layout mirrors the workspace store's:
-	// ~/.fastclaw/workspaces/<agent_id>/<path>.
-	home, err := config.HomeDir()
-	if err != nil {
-		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	root := filepath.Join(home, "workspaces", id)
-	abs := filepath.Join(root, filepath.Clean("/"+rel))
-	if !strings.HasPrefix(abs, root+string(os.PathSeparator)) && abs != root {
-		jsonResponse(w, http.StatusForbidden, map[string]any{"error": "path escape"})
-		return
-	}
-	// ServeFile sets Content-Type from the mime database itself; we just
-	// add the CSP sandbox for HTML on top — same rationale as in
-	// setFileResponseHeaders above.
-	if ext := strings.ToLower(filepath.Ext(rel)); ext == ".html" || ext == ".htm" {
-		w.Header().Set("Content-Security-Policy", "sandbox allow-scripts")
-	}
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if r.URL.Query().Get("download") == "1" {
-		w.Header().Set("Content-Disposition", attachmentDisposition(rel))
-	}
-	http.ServeFile(w, r, abs)
-}
-
-func (s *Server) serveFileFromWorkspaceStore(w http.ResponseWriter, r *http.Request, agentID, path string) {
-	rc, err := s.workspaceStore.Get(r.Context(), agentID, "", "", path)
-	if err != nil {
-		jsonResponse(w, http.StatusNotFound, map[string]any{"error": err.Error()})
-		return
-	}
-	defer rc.Close()
-	setFileResponseHeaders(w, r, path)
-	io.Copy(w, rc)
-}
-
 // setFileResponseHeaders picks the right Content-Type for a user-produced
 // workspace file and locks down agent-generated HTML so it can't reach the
 // app's cookies/storage even if the user opens the URL in a bare tab. The
@@ -1345,65 +1556,6 @@ func attachmentDisposition(path string) string {
 	}
 	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`,
 		ascii.String(), url.PathEscape(base))
-}
-
-func (s *Server) handleAgentFileUpload(w http.ResponseWriter, r *http.Request) {
-	if !s.requireWritable(w, r) {
-		return
-	}
-	id := r.PathValue("id")
-	if s.workspaceStore == nil {
-		jsonResponse(w, http.StatusServiceUnavailable, map[string]any{"error": "no workspace store"})
-		return
-	}
-	if rec := s.requireAgentOwner(w, r, id); rec == nil {
-		return
-	}
-	if err := r.ParseMultipartForm(64 << 20); err != nil {
-		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	// The chat client sends one form field "file" per attachment, so the
-	// multipart payload often carries several entries under the same key.
-	// r.FormFile only returns the first — iterate over MultipartForm.File
-	// so multi-attach uploads land all of their files, not just one.
-	headers := r.MultipartForm.File["file"]
-	if len(headers) == 0 {
-		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "no file"})
-		return
-	}
-	// sessionId scopes the upload to the sandbox mount the agent actually
-	// sees. We resolve the session to find its project_id so uploads in
-	// a project chat land in projects/<pid>/ alongside the agent's own
-	// writes; loose chats keep the legacy sessions/<chat>/ subdir.
-	sessionKey := r.URL.Query().Get("sessionId")
-	sessionID := s.workspaceSessionScope(r.Context(), id, sessionKey)
-	projectID := s.resolveSessionProject(r.Context(), r, id, sessionKey)
-	if projectID != "" {
-		// Project sessions don't use the per-chat subdir — clear it so
-		// the workspace store routes to projects/<pid>/.
-		sessionID = ""
-	}
-	saved := make([]map[string]any, 0, len(headers))
-	for _, h := range headers {
-		fh, err := h.Open()
-		if err != nil {
-			jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
-		}
-		data, err := io.ReadAll(fh)
-		fh.Close()
-		if err != nil {
-			jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
-		}
-		if err := s.workspaceStore.Put(r.Context(), id, projectID, sessionID, h.Filename, strings.NewReader(string(data)), int64(len(data)), ""); err != nil {
-			jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-			return
-		}
-		saved = append(saved, map[string]any{"name": h.Filename, "size": len(data)})
-	}
-	jsonResponse(w, http.StatusOK, map[string]any{"ok": true, "files": saved})
 }
 
 func defaultIfEmpty(v, fallback string) string {

@@ -160,7 +160,7 @@ func (d *DBStore) Migrate(ctx context.Context) error {
 //
 // Empty default + partial indexes preserve existing query plans for
 // rows written before this column existed. Readers that want the
-// chatter should COALESCE(NULLIF(chatter_user_id,''), user_id) — the
+// chatter should COALESCE(NULLIF(chatter_user_id,”), user_id) — the
 // fallback is exactly right for the web channel (user_id was already
 // the chatter there) and matches the pre-fix behavior on IM (where
 // every chatter was mis-attributed to the channel owner anyway).
@@ -200,7 +200,7 @@ func (d *DBStore) migrateSessionsAddChatterUserID(ctx context.Context) error {
 }
 
 // migrateAgentGoalsAddRouting retrofits channel/account_id/chat_id/
-// project_id onto legacy agent_goals tables. All four default to ''
+// project_id onto legacy agent_goals tables. All four default to ”
 // — pre-existing rows had no continuation infrastructure attached
 // anyway, so the empty value just means "no routing recorded; can't
 // auto-continue this goal" and TryFireContinuation bails safely.
@@ -1402,13 +1402,13 @@ func (d *DBStore) migrationSQL() []string {
 		// installs reach the same code path via Migrate's full sweep.
 		`CREATE INDEX IF NOT EXISTS idx_cron_jobs_schedule ON cron_jobs (enabled, next_run)`,
 		`CREATE INDEX IF NOT EXISTS idx_cron_jobs_agent ON cron_jobs (agent_id)`,
-		// projects groups sessions that share a workspace folder. PK
-		// matches sessions: a project is "user X's working folder on
-		// agent Y", same private-per-user ownership model. The on-disk
-		// workspace dir lives at workspaces/<agent>/projects/<pid>/ and
-		// is shared by every session whose project_id equals pid; the
-		// per-session sessions/<chat>/ subdir is bypassed for project
-		// sessions so files persist across chats inside the project.
+		// projects groups sessions that share a project-root workspace
+		// view. PK matches sessions: a project is "user X's working
+		// set on agent Y", same private-per-user ownership model. The
+		// catalog/runtime layer materializes project_root files at the
+		// project root and project_session files under each session's
+		// subdirectory, so files persist across chats without losing
+		// per-session isolation.
 		`CREATE TABLE IF NOT EXISTS projects (
 			user_id TEXT NOT NULL,
 			agent_id TEXT NOT NULL,
@@ -1491,6 +1491,75 @@ func (d *DBStore) migrationSQL() []string {
 			expires_at TIMESTAMP NOT NULL,
 			PRIMARY KEY (channel, account_id)
 		)`,
+		`CREATE TABLE IF NOT EXISTS workspace_files (
+			id TEXT PRIMARY KEY,
+			agent_id TEXT NOT NULL,
+			scope_kind TEXT NOT NULL,
+			project_id TEXT NOT NULL DEFAULT '',
+			session_id TEXT NOT NULL DEFAULT '',
+			logical_path TEXT NOT NULL,
+			display_name TEXT NOT NULL,
+			current_version_id TEXT NOT NULL,
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			deleted_at TIMESTAMP NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_workspace_files_scope_path ON workspace_files (agent_id, scope_kind, project_id, session_id, logical_path)`,
+		`CREATE INDEX IF NOT EXISTS idx_workspace_files_scope_updated ON workspace_files (agent_id, scope_kind, project_id, session_id, updated_at)`,
+		`CREATE TABLE IF NOT EXISTS workspace_file_versions (
+			id TEXT PRIMARY KEY,
+			file_id TEXT NOT NULL,
+			version_no INTEGER NOT NULL,
+			blob_id TEXT NOT NULL,
+			size_bytes BIGINT NOT NULL DEFAULT 0,
+			content_type TEXT NOT NULL DEFAULT '',
+			sha256 TEXT NOT NULL DEFAULT '',
+			etag TEXT NOT NULL DEFAULT '',
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_file_versions_no ON workspace_file_versions (file_id, version_no)`,
+		`CREATE INDEX IF NOT EXISTS idx_workspace_file_versions_blob ON workspace_file_versions (blob_id)`,
+		`CREATE TABLE IF NOT EXISTS workspace_blobs (
+			id TEXT PRIMARY KEY,
+			storage_key TEXT NOT NULL,
+			size_bytes BIGINT NOT NULL DEFAULT 0,
+			sha256 TEXT NOT NULL DEFAULT '',
+			etag TEXT NOT NULL DEFAULT '',
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_workspace_blobs_sha ON workspace_blobs (sha256)`,
+		`CREATE TABLE IF NOT EXISTS workspace_scope_heads (
+			scope_kind TEXT NOT NULL,
+			agent_id TEXT NOT NULL,
+			project_id TEXT NOT NULL DEFAULT '',
+			session_id TEXT NOT NULL DEFAULT '',
+			revision BIGINT NOT NULL DEFAULT 0,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (scope_kind, agent_id, project_id, session_id)
+		)`,
+		`CREATE TABLE IF NOT EXISTS workspace_scope_events (
+			scope_kind TEXT NOT NULL,
+			agent_id TEXT NOT NULL,
+			project_id TEXT NOT NULL DEFAULT '',
+			session_id TEXT NOT NULL DEFAULT '',
+			revision BIGINT NOT NULL DEFAULT 0,
+			file_id TEXT NOT NULL,
+			event_type TEXT NOT NULL,
+			occurred_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_workspace_scope_events_scope_revision ON workspace_scope_events (scope_kind, agent_id, project_id, session_id, revision)`,
+		`CREATE TABLE IF NOT EXISTS workspace_snapshots (
+			view_kind TEXT NOT NULL,
+			agent_id TEXT NOT NULL,
+			project_id TEXT NOT NULL DEFAULT '',
+			session_id TEXT NOT NULL DEFAULT '',
+			revision BIGINT NOT NULL DEFAULT 0,
+			storage_key TEXT NOT NULL,
+			size_bytes BIGINT NOT NULL DEFAULT 0,
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (view_kind, agent_id, project_id, session_id, revision)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_workspace_snapshots_lookup ON workspace_snapshots (view_kind, agent_id, project_id, session_id, revision)`,
 	}
 }
 
@@ -2332,7 +2401,7 @@ func (d *DBStore) ListSessionMessages(ctx context.Context, userID, agentID, sess
 //
 // Filter is strictly on chatter_user_id (no fallback to user_id). Old
 // rows written before the chatter_user_id column existed have it set
-// to '' and are not counted; those predate per-chatter resolution and
+// to ” and are not counted; those predate per-chatter resolution and
 // folding them in would over-count (they're keyed by channel owner,
 // not the actual chatter). New conversations write chatter_user_id
 // correctly so this is only a concern for sessions migrated from

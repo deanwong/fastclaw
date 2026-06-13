@@ -86,7 +86,7 @@ func (m *Metered) SignedURL(ctx context.Context, agentID, projectID, sessionID, 
 }
 
 // LocalScopeDir forwards to the inner store when it implements
-// LocalScoper (LocalFS does, S3 doesn't). Lets the workspace-reveal
+// LocalScoper. Lets the workspace-reveal
 // handler ask the public Store interface for an on-disk path
 // without unwrapping Metered manually.
 func (m *Metered) LocalScopeDir(agentID, projectID, sessionID string) (string, bool) {
@@ -96,8 +96,8 @@ func (m *Metered) LocalScopeDir(agentID, projectID, sessionID string) (string, b
 	return "", false
 }
 
-// LocalScoper is implemented by stores whose objects live on the
-// local filesystem (LocalFS today). A store that returns ok=true
+// LocalScoper is implemented by stores whose materialized view lives on the
+// local filesystem. A store that returns ok=true
 // commits to: "this path is on the same disk as the daemon and
 // safe to hand to `open`/`xdg-open`/`explorer`". Cloud stores
 // (S3, R2) return ok=false — there's no host-side path to reveal.
