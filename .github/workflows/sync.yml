@@ -15,4 +15,4 @@ jobs:
         dst_key: ${{ secrets.GITEE_PRIVATE_KEY }}
         dst_token: ${{ secrets.GITEE_TOKEN }}
         src_account_type: org
-        dst_account_type: group
+        dst_account_type: user
