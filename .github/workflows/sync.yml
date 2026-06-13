@@ -1,0 +1,18 @@
+name: Sync to Gitee
+on:
+  push:
+    branches:
+      - gru
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Mirror the GitHub repos to Gitee
+      uses: Yikun/hub-mirror-action@master
+      with:
+        src: github/Illumination-ai
+        dst: gitee/askdean
+        dst_key: ${{ secrets.GITEE_PRIVATE_KEY }}
+        dst_token: ${{ secrets.GITEE_TOKEN }}
+        src_account_type: org
+        dst_account_type: group
