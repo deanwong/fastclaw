@@ -8,6 +8,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
+	"github.com/fastclaw-ai/fastclaw/internal/observability"
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
 	"github.com/fastclaw-ai/fastclaw/internal/session"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
@@ -49,6 +50,8 @@ type managerOpts struct {
 	meter           usage.Meter
 	userID          string
 	globalSkillsCfg config.SkillsCfg
+	runtimeTracer   observability.RuntimeTracer
+	obsCfg          observability.Config
 }
 
 func WithSessionStore(st session.SessionStore) ManagerOption {
@@ -98,6 +101,16 @@ func WithMeter(m usage.Meter) ManagerOption {
 // REPLICATE_API_TOKEN regardless of what's saved in the DB.
 func WithGlobalSkillsCfg(cfg config.SkillsCfg) ManagerOption {
 	return func(o *managerOpts) { o.globalSkillsCfg = cfg }
+}
+
+// WithRuntimeTracer installs the observability tracer on every agent the
+// manager constructs. The tracer is also used to wrap each agent's
+// provider with an ObservedProvider so LLM generation spans are emitted.
+func WithRuntimeTracer(t observability.RuntimeTracer, cfg observability.Config) ManagerOption {
+	return func(o *managerOpts) {
+		o.runtimeTracer = t
+		o.obsCfg = cfg
+	}
 }
 
 // Manager loads and manages all agent instances.
@@ -163,7 +176,28 @@ func (m *Manager) buildAgent(rc config.ResolvedAgent, prov provider.Provider, mb
 	// override map). Plain NewAgent constructs the loader with a
 	// zero-value SkillsCfg, which is why FAL_KEY / REPLICATE_API_TOKEN
 	// were never reaching the sandbox.
-	ag := NewAgentWithSkillsCfg(rc, providerForAgent(rc, prov), mb, homeDir, m.opts.globalSkillsCfg)
+	rawProv := providerForAgent(rc, prov)
+
+	// Wrap provider with observability decorator when tracing is enabled.
+	var instrumentedProv provider.Provider = rawProv
+	if m.opts.runtimeTracer != nil && m.opts.runtimeTracer.Enabled() {
+		_, model := provider.SplitProviderModel(rc.Model)
+		provKey, _ := func() (string, string) {
+			parts := strings.SplitN(rc.Model, "/", 2)
+			if len(parts) == 2 {
+				return parts[0], parts[1]
+			}
+			return "", rc.Model
+		}()
+		instrumentedProv = observability.WrapProvider(rawProv, m.opts.runtimeTracer, observability.ProviderAgentMeta{
+			AgentID:     rc.ID,
+			AgentName:   rc.ID,
+			Model:       model,
+			ProviderKey: provKey,
+		}, m.opts.obsCfg)
+	}
+
+	ag := NewAgentWithSkillsCfg(rc, instrumentedProv, mb, homeDir, m.opts.globalSkillsCfg)
 	ag.SetOwnerUserID(m.uid)
 	// Per-user skills bucket: chat-time `skills/...` writes route to
 	// ~/.fastclaw/users/<uid>/, where SkillsLoader's "personal" layer
@@ -247,6 +281,10 @@ func (m *Manager) buildAgent(rc config.ResolvedAgent, prov provider.Provider, mb
 	ag.agentID = rc.ID
 	if m.opts.meter != nil {
 		ag.SetMeter(m.opts.meter)
+	}
+	// Wire runtime tracer for observability.
+	if m.opts.runtimeTracer != nil {
+		ag.SetRuntimeTracer(m.opts.runtimeTracer)
 	}
 	return ag
 }

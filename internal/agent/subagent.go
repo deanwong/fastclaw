@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/fastclaw-ai/fastclaw/internal/observability"
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
 	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
 )
@@ -36,6 +37,15 @@ func (a *Agent) RunSubagent(ctx context.Context, task string, maxIterations int)
 			"phase": "done",
 		}})
 	}()
+
+	// Observability: subagent.run span.
+	tracer := a.runtimeTracerOrNoop()
+	ctx, subSpan := tracer.StartChild(ctx, observability.SpanSubagentRun, map[string]any{
+		observability.AttrFCSubagentMaxIter: maxIterations,
+		observability.AttrFCAgentID:         a.agentID,
+	})
+	defer subSpan.End(err)
+
 	return a.runSubagentLoop(ctx, task, maxIterations)
 }
 
@@ -121,6 +131,12 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 			"iteration", i+1,
 			"max", maxIterations,
 		)
+
+		// Observability: subagent.iteration span.
+		iterCtx, iterSpan := a.runtimeTracerOrNoop().StartChild(ctx, observability.SpanSubagentIteration, map[string]any{
+			observability.AttrFCIterationIndex: i + 1,
+		})
+
 		// Heartbeat to the parent's chat stream so the UI can show
 		// the user that a sub-agent is making progress and where it
 		// is. Without this the delegate_task tool card looks frozen
@@ -149,21 +165,24 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 			})
 		}
 
-		resp, err := a.provider.Chat(ctx, llmMsgs, callTools, a.model, a.maxTokens, a.temperature)
+		resp, err := a.provider.Chat(iterCtx, llmMsgs, callTools, a.model, a.maxTokens, a.temperature)
 		if err != nil {
 			// If the ctx itself expired, the parent caller has more
 			// useful framing than "context deadline exceeded" mid-
 			// stream — surface the timeout explicitly so the parent
 			// agent can decide to retry with a tighter task scope.
 			if errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+				iterSpan.End(err)
 				return "", fmt.Errorf(
 					"subagent ran out of its %s wall-time budget at iteration %d — task was too large; the parent should retry with a tighter scope or lower max_iterations",
 					subagentDefaultTimeout, i+1)
 			}
+			iterSpan.End(err)
 			return "", fmt.Errorf("subagent chat failed at iteration %d: %w", i+1, err)
 		}
 
 		if !resp.HasToolCalls() {
+			iterSpan.End(nil)
 			return resp.Content, nil
 		}
 
@@ -196,6 +215,7 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 			}
 		}
 		if loopDetected {
+			iterSpan.End(nil)
 			break
 		}
 
@@ -213,7 +233,7 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 			"tools":     toolNames,
 		}})
 
-		results := a.engine.executeToolsConcurrently(ctx, a.registry, resp.ToolCalls, a.workspacePath)
+		results := a.engine.executeToolsConcurrently(ctx, a.registry, resp.ToolCalls, a.workspacePath, a.runtimeTracerOrNoop())
 		roundAllFailed := true
 		for idx, r := range results {
 			tc := resp.ToolCalls[idx]
@@ -233,6 +253,7 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 		} else {
 			allFailedRounds = 0
 		}
+		iterSpan.End(nil)
 	}
 
 	// Cap reached — forced-delivery turn with tools off. Same nudge as

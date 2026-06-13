@@ -12,12 +12,15 @@ import (
 
 	"github.com/codeany-ai/open-agent-sdk-go/costtracker"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/fastclaw-ai/fastclaw/internal/agent/goal"
 	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
 	"github.com/fastclaw-ai/fastclaw/internal/channels"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
 	"github.com/fastclaw-ai/fastclaw/internal/mcp"
+	"github.com/fastclaw-ai/fastclaw/internal/observability"
 	"github.com/fastclaw-ai/fastclaw/internal/privacy"
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
 	"github.com/fastclaw-ai/fastclaw/internal/sandbox"
@@ -118,6 +121,11 @@ type Agent struct {
 	// and hook are simply not registered, so a missing store silently
 	// degrades to "feature off" rather than crashing.
 	goalStore goal.Store
+
+	// runtimeTracer is the observability tracer for this agent.
+	// Defaults to a noop tracer (never nil). Wire it at boot via
+	// SetRuntimeTracer after the gateway initialises observability.
+	runtimeTracer observability.RuntimeTracer
 }
 
 // SetSandboxPool wires the per-(agent,session) executor pool. Called by
@@ -621,6 +629,26 @@ func (a *Agent) OwnerUserID() string { return a.ownerUserID }
 // gateway at boot / hot-reload so every Chat call lands a RecordTokens
 // invocation. Nil is fine — meterTokens() is a no-op when unset.
 func (a *Agent) SetMeter(m usage.Meter) { a.meter = m }
+
+// SetRuntimeTracer wires the observability tracer onto this agent.
+// Must be called before the first HandleMessage when tracing is desired.
+// Passing nil is safe — it installs a noop tracer.
+func (a *Agent) SetRuntimeTracer(t observability.RuntimeTracer) {
+	if t == nil {
+		a.runtimeTracer = observability.NewNoopTracer()
+		return
+	}
+	a.runtimeTracer = t
+}
+
+// runtimeTracerOrNoop returns the agent's tracer, initialising to noop
+// if it hasn't been set. This lazy init keeps the zero value safe.
+func (a *Agent) runtimeTracerOrNoop() observability.RuntimeTracer {
+	if a.runtimeTracer == nil {
+		a.runtimeTracer = observability.NewNoopTracer()
+	}
+	return a.runtimeTracer
+}
 
 // meterTokens records one Chat call's token counts. Safe to call with
 // zero usage (still bumps request_count). Errors are logged but never
@@ -1705,7 +1733,48 @@ func (a *Agent) flushLeftoverSteer(sess *session.Session) {
 }
 
 // HandleMessage processes an inbound message through the ReAct loop.
-func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) string {
+func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (reply string) {
+	// --- Observability: start turn trace ---
+	tracer := a.runtimeTracerOrNoop()
+	sess0 := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
+	turnMeta := observability.TurnMeta{
+		AgentID:       a.agentID,
+		AgentName:     a.name,
+		OwnerUserID:   a.ownerUserID,
+		ChatterUserID: a.chatterUserID(msg),
+		SessionKey:    sess0.SessionKey(),
+		Channel:       msg.Channel,
+		AccountID:     msg.AccountID,
+		ChatID:        msg.ChatID,
+		ProjectID:     msg.ProjectID,
+		Source:        msg.Source,
+		PromptMode:    a.promptMode,
+		Model:         a.model,
+		Input:         truncateObsText(msg.Text, 2000),
+	}
+	var turnHandle observability.TurnHandle
+	ctx, turnHandle = tracer.StartTurn(ctx, turnMeta)
+	// Defer: set trace output from named return value, then end span.
+	defer func() {
+		if reply != "" {
+			turnHandle.SetOutput(truncateObsText(reply, 2000))
+		}
+		turnHandle.End(nil)
+	}()
+
+	// Emit trace_ref so clients can link to the Langfuse trace.
+	if tracer.Enabled() {
+		if span := trace.SpanFromContext(ctx); span != nil && span.SpanContext().IsValid() {
+			emitEvent(ctx, ChatEvent{Type: "trace_ref", Data: map[string]any{
+				"trace_id": span.SpanContext().TraceID().String(),
+				"span_id":  span.SpanContext().SpanID().String(),
+			}})
+		}
+	}
+
+	// --- context.prepare span covers skill refresh + session setup + prompt build ---
+	ctx, prepSpan := tracer.StartChild(ctx, observability.SpanContextPrepare, nil)
+
 	// Check for slash commands first. Empty reply means "handled but
 	// intentionally silent" — /goal foo and /goal resume both fall
 	// through to a streaming continuation that IS the response, so
@@ -1718,6 +1787,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) strin
 	// the stream closes immediately and the typing indicator vanishes
 	// while the model is still warming up.
 	if result := a.handleSlashCommand(msg); result.handled {
+		prepSpan.End(nil)
 		if result.reply != "" {
 			emitEvent(ctx, ChatEvent{Type: "content", Data: map[string]any{"content": result.reply}})
 		}
@@ -1749,6 +1819,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) strin
 				"agent", a.name, "chat_id", msg.ChatID)
 			delete(msg.Params, "planMode")
 		} else {
+			prepSpan.End(nil)
 			return a.handlePlanMode(ctx, msg)
 		}
 	}
@@ -1771,7 +1842,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) strin
 	// to chase the "IM doesn't see agent skills" report.
 	slog.Info("turn: refreshing skills",
 		"agent", a.name, "channel", msg.Channel, "chat_id", msg.ChatID, "user", chatterUID)
-	skillsSummary, skillDirs := a.refreshSkillsFromStore(chatterUID)
+	skillsSummary, skillDirs := a.refreshSkillsFromStoreWithContext(ctx, chatterUID, "turn_start")
 	sess := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
 	// Bind chatter onto sess. Session.ctx() builds its own
 	// context.Background-rooted ctx for store calls, so the
@@ -1866,6 +1937,9 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) strin
 
 	toolDefs := a.registry.DefinitionsForMode(builtinAllowForMode(a.promptMode))
 
+	// context.prepare span ends here — the ReAct loop is about to start.
+	prepSpan.End(nil)
+
 	// Loop detection: track consecutive identical tool calls
 	type toolCallSig struct {
 		name string
@@ -1902,6 +1976,12 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) strin
 			"chat_id", msg.ChatID,
 		)
 
+		// Observability: react.iteration span.
+		iterCtx, iterSpan := tracer.StartChild(ctx, observability.SpanReactIteration, map[string]any{
+			observability.AttrFCIterationIndex:  i + 1,
+			observability.AttrFCAllFailedRounds: allFailedRounds,
+		})
+
 		// Hook: BeforeModelCall
 		hcBefore := &HookContext{AgentName: a.name, Point: BeforeModelCall, Messages: messages, Channel: msg.Channel, AccountID: msg.AccountID, ChatID: msg.ChatID, UserID: a.ownerUserID}
 		a.hooks.Run(ctx, hcBefore)
@@ -1917,6 +1997,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) strin
 			noProviderMsg := "Agent is not configured with a usable LLM provider. Check that cfg.Providers contains the prefix referenced by model `" + a.model + "`."
 			emitEvent(ctx, ChatEvent{Type: "error", Data: map[string]any{"message": noProviderMsg}})
 			emitEvent(ctx, ChatEvent{Type: "done"})
+			iterSpan.End(fmt.Errorf("no provider"))
 			return noProviderMsg
 		}
 		// After enough consecutive rounds where every tool came back
@@ -1938,7 +2019,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) strin
 			})
 		}
 		dumpLLMRequest(a.name, a.model, llmMessages, callTools)
-		resp, err := a.streamChatToResponse(ctx, llmMessages, callTools)
+		resp, err := a.streamChatToResponse(iterCtx, llmMessages, callTools)
 
 		// Hook: AfterModelCall
 		hcAfter := &HookContext{AgentName: a.name, Point: AfterModelCall, Messages: messages, Response: resp, Error: err, StartTime: hcBefore.StartTime, Channel: msg.Channel, AccountID: msg.AccountID, ChatID: msg.ChatID, UserID: a.ownerUserID, GoalSessionKey: turnState.GoalSessionKey}
@@ -1948,6 +2029,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) strin
 			slog.Error("LLM chat failed", "agent", a.name, "error", err)
 			emitEvent(ctx, ChatEvent{Type: "error", Data: map[string]any{"message": err.Error()}})
 			emitEvent(ctx, ChatEvent{Type: "done"})
+			iterSpan.End(err)
 			return "Sorry, I encountered an error processing your request."
 		}
 		a.meterTokens(ctx, sess.Key(), resp.Usage)
@@ -1974,10 +2056,14 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) strin
 					messages = append(messages, asst)
 				}
 				messages = a.appendSteer(ctx, sess, messages, steer)
+				iterSpan.End(nil)
 				continue
 			}
+			iterSpan.End(nil)
 			emitEvent(ctx, ChatEvent{Type: "done"})
 			a.runPostTurn(ctx, msg, messages, totalToolCalls, chatterMem)
+			turnHandle.SetToolCallCount(totalToolCalls)
+			turnHandle.SetIterationCount(i + 1)
 			return joinReplyParts(replyParts)
 		}
 
@@ -2033,6 +2119,8 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) strin
 			}
 		}
 		if loopDetected {
+			iterSpan.SetAttrs(map[string]any{observability.AttrFCLoopDetected: true})
+			iterSpan.End(nil)
 			break
 		}
 
@@ -2077,7 +2165,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) strin
 			"agent", a.name,
 			"count", len(executeCalls),
 		)
-		results := a.engine.executeToolsConcurrently(ctx, a.registry, executeCalls, a.workspacePath)
+		results := a.engine.executeToolsConcurrently(ctx, a.registry, executeCalls, a.workspacePath, a.runtimeTracerOrNoop())
 		// Append synthetic deferred results so every original tool_use
 		// id has a paired tool_result. The deferred message tells the
 		// model exactly why it didn't run — it can re-issue next
@@ -2216,6 +2304,8 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) strin
 		if steer := sess.DrainSteer(); len(steer) > 0 {
 			messages = a.appendSteer(ctx, sess, messages, steer)
 		}
+		// End the iteration span before starting the next iteration.
+		iterSpan.End(nil)
 	}
 
 	slog.Warn("max tool iterations reached — forcing final delivery", "agent", a.name, "max", a.maxToolIterations)
@@ -2254,6 +2344,8 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) strin
 		replyParts = append(replyParts, finalContent)
 	}
 	emitEvent(ctx, ChatEvent{Type: "done"})
+	turnHandle.SetToolCallCount(totalToolCalls)
+	turnHandle.SetIterationCount(a.maxToolIterations)
 	a.runPostTurn(ctx, msg, messages, totalToolCalls, chatterMem)
 	return joinReplyParts(replyParts)
 }
@@ -2285,6 +2377,16 @@ func goalSessionKeyFromContext(ctx context.Context) string {
 		return ts.GoalSessionKey
 	}
 	return ""
+}
+
+// truncateObsText limits text to maxRunes runes for Langfuse observation
+// input/output fields. Adds "…[truncated]" when truncation occurs.
+func truncateObsText(text string, maxRunes int) string {
+	runes := []rune(text)
+	if len(runes) <= maxRunes {
+		return text
+	}
+	return string(runes[:maxRunes]) + "…[truncated]"
 }
 
 // isFailedToolResult is the agent loop's heuristic for "this tool
@@ -2393,6 +2495,12 @@ func (a *Agent) runPostTurn(ctx context.Context, msg bus.InboundMessage, message
 		chatterMem = a.memory
 	}
 	a.turnCount++
+
+	// Observability: post_turn span.
+	_, postSpan := a.runtimeTracerOrNoop().StartChild(ctx, observability.SpanPostTurn, map[string]any{
+		observability.AttrFCToolCallCount: toolCallCount,
+	})
+	defer postSpan.End(nil)
 
 	// Index user/assistant messages in FTS. Skip runtime-injected
 	// messages (e.g. goal_context continuations) — they're synthetic
@@ -2505,7 +2613,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	ctx = store.WithChatterUserID(ctx, chatterUID)
 	slog.Info("turn: refreshing skills",
 		"agent", a.name, "channel", msg.Channel, "chat_id", msg.ChatID, "user", chatterUID)
-	skillsSummary, skillDirs := a.refreshSkillsFromStore(chatterUID)
+	skillsSummary, skillDirs := a.refreshSkillsFromStoreWithContext(ctx, chatterUID, "turn_start")
 	sess := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
 	// Bind chatter onto sess so its ctx() embeds WithChatterUserID
 	// for DBStore session writes — Session.ctx() rebuilds ctx from its
@@ -2726,7 +2834,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 		}
 
 		// Execute tools concurrently via SDK engine
-		results := a.engine.executeToolsConcurrently(ctx, a.registry, resp.ToolCalls, a.workspacePath)
+		results := a.engine.executeToolsConcurrently(ctx, a.registry, resp.ToolCalls, a.workspacePath, a.runtimeTracerOrNoop())
 		totalToolCalls += len(results)
 
 		for idx, r := range results {
@@ -3077,7 +3185,8 @@ func (a *Agent) chatterUserID(msg bus.InboundMessage) string {
 // pass the chatter (not the agent owner) so a skill chatter A installs
 // is visible only to chatter A even when both chat the same agent. Empty
 // disables the per-user layer.
-func (a *Agent) refreshSkillsFromStore(userID string) (string, []string) {
+
+func (a *Agent) refreshSkillsFromStoreWithContext(ctx context.Context, userID, refreshReason string) (string, []string) {
 	if a.workspaceStore == nil {
 		// IM-vs-web "missing agent skills" diagnostic: when this fires
 		// on an IM turn but not the matching web turn for the same
@@ -3106,6 +3215,16 @@ func (a *Agent) refreshSkillsFromStore(userID string) (string, []string) {
 	slog.Info("skills summary refreshed",
 		"agent", a.name, "agentID", a.agentID, "user", userID,
 		"count", len(skills), "summary_bytes", len(summary), "names", names)
+
+	// Observability: emit skill.catalog_refresh event on the active span.
+	fingerprint := skillSetFingerprint(skills)
+	a.runtimeTracerOrNoop().RecordEvent(ctx, observability.SpanSkillCatalogRefresh, map[string]any{
+		observability.AttrFCSkillCount:    len(skills),
+		observability.AttrFCSkillSetHash:  fingerprint,
+		observability.AttrFCRefreshReason: refreshReason,
+		"skill_names":                     names,
+	})
+
 	return summary, skillDirs
 }
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
 // ChatEvent represents a real-time event emitted during the agent ReAct loop.
@@ -45,6 +47,19 @@ func ContextWithChatEvents(ctx context.Context, ch chan<- ChatEvent) context.Con
 // ctx.Done() so the agent goroutine doesn't leak when the channel
 // consumer is gone but the agent ctx is cancelled.
 func emitEvent(ctx context.Context, evt ChatEvent) {
+	// Project high-value events to the active OTel span for Langfuse.
+	switch evt.Type {
+	case "error", "turn_pending", "subagent_progress", "trace_ref":
+		if span := trace.SpanFromContext(ctx); span != nil && span.IsRecording() {
+			attrs := make([]interface{}, 0, len(evt.Data)*2)
+			for k, v := range evt.Data {
+				attrs = append(attrs, k, v)
+			}
+			// Record as a span event (point-in-time log on the span).
+			span.AddEvent("chatEvent:" + evt.Type)
+		}
+	}
+
 	stream := streamFromContext(ctx)
 
 	var seq int64 = -1

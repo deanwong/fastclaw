@@ -295,6 +295,31 @@ type Config struct {
 	Memory        MemoryCfg                  `json:"memory,omitempty"`
 	Privacy       PrivacyCfg                 `json:"privacy,omitempty"`
 	SkillsLearner SkillsLearnerCfg           `json:"skillsLearner,omitempty"`
+	Observability ObservabilityCfg           `json:"observability,omitempty"`
+}
+
+// ObservabilityCfg holds Langfuse / OTel observability settings.
+// Can be set via system_settings in the DB or overridden by
+// FASTCLAW_OBSERVABILITY_* / FASTCLAW_LANGFUSE_* environment variables.
+type ObservabilityCfg struct {
+	Enabled      bool    `json:"enabled,omitempty"`
+	Exporter     string  `json:"exporter,omitempty"`
+	OTLPEndpoint string  `json:"otlpEndpoint,omitempty"`
+	Environment  string  `json:"environment,omitempty"`
+	ServiceName  string  `json:"serviceName,omitempty"`
+	SampleRatio  float64 `json:"sampleRatio,omitempty"`
+	TraceLink    bool    `json:"traceLink,omitempty"`
+	// Langfuse-specific fields.
+	LangfuseBaseURL   string `json:"langfuseBaseUrl,omitempty"`
+	LangfusePublicKey string `json:"langfusePublicKey,omitempty"`
+	LangfuseSecretKey string `json:"langfuseSecretKey,omitempty"`
+	// Capture options.
+	CaptureInput    bool `json:"captureInput,omitempty"`
+	CaptureOutput   bool `json:"captureOutput,omitempty"`
+	CaptureToolArgs bool `json:"captureToolArgs,omitempty"`
+	// Redaction options.
+	RedactionMode   string `json:"redactionMode,omitempty"`
+	MaxCaptureBytes int    `json:"maxCaptureBytes,omitempty"`
 }
 
 // ModelCost holds pricing info for a model.
@@ -359,9 +384,9 @@ type AgentDefaults struct {
 	// naturally serializes. 0 = unlimited (no cap, current behavior).
 	// Useful when downstream APIs (Brave free tier 1RPS, etc.) can't
 	// take a parallel burst.
-	MaxParallelToolCalls int     `json:"maxParallelToolCalls,omitempty"`
-	Thinking             string  `json:"thinking,omitempty"`
-	PolicyPreset         string  `json:"policy,omitempty"`
+	MaxParallelToolCalls int    `json:"maxParallelToolCalls,omitempty"`
+	Thinking             string `json:"thinking,omitempty"`
+	PolicyPreset         string `json:"policy,omitempty"`
 	// PromptMode lives here so the agent-scope `agents.defaults`
 	// config row (written by CLI and dashboard) round-trips into
 	// ResolvedAgent at userspace assembly time — see
@@ -389,8 +414,8 @@ type AgentDefaults struct {
 // configs table at scope=agent and are merged in via scope.SettingInto
 // during userspace load.
 type AgentEntry struct {
-	ID                   string                     `json:"id"`
-	UserID               string                     `json:"userId,omitempty"`
+	ID     string `json:"id"`
+	UserID string `json:"userId,omitempty"`
 	// Name mirrors agents.name (the operator-given display name) and is
 	// carried through to ResolvedAgent.DisplayName so the system prompt
 	// can stamp a fallback identity line when IDENTITY.md is empty.
@@ -400,12 +425,12 @@ type AgentEntry struct {
 	Temperature          float64                    `json:"temperature,omitempty"`
 	MaxToolIterations    int                        `json:"maxToolIterations,omitempty"`
 	MaxParallelToolCalls int                        `json:"maxParallelToolCalls,omitempty"`
-	Skills            []string                   `json:"skills,omitempty"`
-	MCPServers        map[string]MCPServerConfig `json:"mcpServers,omitempty"`
-	AlwaysLoadSkills  []string                   `json:"alwaysLoadSkills,omitempty"`
-	Thinking          string                     `json:"thinking,omitempty"`
-	Sandbox           SandboxCfg                 `json:"sandbox,omitempty"`
-	PolicyPreset      string                     `json:"policy,omitempty"`
+	Skills               []string                   `json:"skills,omitempty"`
+	MCPServers           map[string]MCPServerConfig `json:"mcpServers,omitempty"`
+	AlwaysLoadSkills     []string                   `json:"alwaysLoadSkills,omitempty"`
+	Thinking             string                     `json:"thinking,omitempty"`
+	Sandbox              SandboxCfg                 `json:"sandbox,omitempty"`
+	PolicyPreset         string                     `json:"policy,omitempty"`
 	// PromptMode selects how heavily the framework system prompt
 	// participates AND which built-in tools the LLM sees. Empty =
 	// "agent" (current default) for backward compatibility. See
@@ -537,12 +562,12 @@ type AgentFileConfig struct {
 	Temperature          float64                    `json:"temperature,omitempty"`
 	MaxToolIterations    int                        `json:"maxToolIterations,omitempty"`
 	MaxParallelToolCalls int                        `json:"maxParallelToolCalls,omitempty"`
-	Workspace         string                     `json:"workspace,omitempty"`
-	Skills            SkillsConfig               `json:"skills,omitempty"`
-	MCPServers        map[string]MCPServerConfig `json:"mcpServers,omitempty"`
-	ToolProviders     map[string]ToolProviderCfg `json:"toolProviders,omitempty"`
-	Tools             map[string]ToolCategoryCfg `json:"tools,omitempty"`
-	Providers         map[string]ProviderConfig  `json:"providers,omitempty"`
+	Workspace            string                     `json:"workspace,omitempty"`
+	Skills               SkillsConfig               `json:"skills,omitempty"`
+	MCPServers           map[string]MCPServerConfig `json:"mcpServers,omitempty"`
+	ToolProviders        map[string]ToolProviderCfg `json:"toolProviders,omitempty"`
+	Tools                map[string]ToolCategoryCfg `json:"tools,omitempty"`
+	Providers            map[string]ProviderConfig  `json:"providers,omitempty"`
 	// PromptMode mirrors AgentEntry.PromptMode at the file-config layer.
 	// Non-empty values override the entry-level setting.
 	PromptMode string `json:"promptMode,omitempty"`
@@ -608,13 +633,13 @@ type ResolvedAgent struct {
 	MaxToolIterations    int
 	MaxParallelToolCalls int
 	Thinking             string
-	Skills            SkillsConfig
-	MCPServers        map[string]MCPServerConfig
-	Sandbox           SandboxCfg
-	PolicyPreset      string
-	ToolProviders     map[string]ToolProviderCfg
-	Tools             map[string]ToolCategoryCfg
-	Providers         map[string]ProviderConfig
+	Skills               SkillsConfig
+	MCPServers           map[string]MCPServerConfig
+	Sandbox              SandboxCfg
+	PolicyPreset         string
+	ToolProviders        map[string]ToolProviderCfg
+	Tools                map[string]ToolCategoryCfg
+	Providers            map[string]ProviderConfig
 	// Admins is the per-channel admin allowlist for write-mode slash
 	// commands. See AgentFileConfig.Admins for semantics + default.
 	Admins map[string][]string

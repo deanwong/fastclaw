@@ -1,6 +1,6 @@
 # FastClaw Langfuse Runtime Observability Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 为 FastClaw 增加基于 OpenTelemetry 的 Langfuse runtime 可观测主链路，并把 skill 相关观测纳入统一 trace/observation 模型。
 
@@ -78,7 +78,7 @@
 **Files:**
 - Modify: `docs/observability/2026-06-11-langfuse-agent-runtime-design.md`
 
-- [ ] **Step 1: 校对 6.2 Mermaid 总览图与 8.3 skill 观测设计保持一致**
+- [x] **Step 1: 校对 6.2 Mermaid 总览图与 8.3 skill 观测设计保持一致**
 
 ```mermaid
 flowchart LR
@@ -101,7 +101,7 @@ flowchart LR
     L --> M[Langfuse OTLP Endpoint]
 ```
 
-- [ ] **Step 2: 校对 8.1 per-turn 层级图与 6.2 总览图语义一致**
+- [x] **Step 2: 校对 8.1 per-turn 层级图与 6.2 总览图语义一致**
 
 ```text
 agent.turn
@@ -122,12 +122,12 @@ agent.turn
   └─ post_turn
 ```
 
-- [ ] **Step 3: 检查文档无诊断错误**
+- [x] **Step 3: 检查文档无诊断错误**
 
 Run: `go test ./... >/dev/null 2>&1 || true`
 Expected: 本步骤不依赖代码实现，文档本身无编辑器诊断即可；如需单独验证，使用编辑器 diagnostics 为准。
 
-- [ ] **Step 4: 提交文档同步**
+- [x] **Step 4: 提交文档同步**
 
 ```bash
 git add docs/observability/2026-06-11-langfuse-agent-runtime-design.md
@@ -145,7 +145,7 @@ git commit -m "docs: sync langfuse observability diagrams"
 - Create: `internal/observability/config_test.go`
 - Create: `internal/observability/tracer_test.go`
 
-- [ ] **Step 1: 定义观测配置结构与默认值**
+- [x] **Step 1: 定义观测配置结构与默认值**
 
 ```go
 package observability
@@ -185,7 +185,7 @@ type Config struct {
 }
 ```
 
-- [ ] **Step 2: 定义统一 tracer 接口与空实现**
+- [x] **Step 2: 定义统一 tracer 接口与空实现**
 
 ```go
 package observability
@@ -213,7 +213,7 @@ type RuntimeTracer interface {
 }
 ```
 
-- [ ] **Step 3: 定义 trace attrs 注入和提取工具**
+- [x] **Step 3: 定义 trace attrs 注入和提取工具**
 
 ```go
 package observability
@@ -229,7 +229,7 @@ type TraceAttrs struct {
 }
 ```
 
-- [ ] **Step 4: 先写通过空实现的单元测试**
+- [x] **Step 4: 先写通过空实现的单元测试**
 
 ```go
 func TestNoopTracerStartTurnDoesNotPanic(t *testing.T) {
@@ -241,12 +241,12 @@ func TestNoopTracerStartTurnDoesNotPanic(t *testing.T) {
 }
 ```
 
-- [ ] **Step 5: 运行窄测试**
+- [x] **Step 5: 运行窄测试**
 
 Run: `go test ./internal/observability -run 'TestNoopTracerStartTurnDoesNotPanic|TestDefaultConfig' -v`
 Expected: PASS
 
-- [ ] **Step 6: 提交骨架模块**
+- [x] **Step 6: 提交骨架模块**
 
 ```bash
 git add internal/observability
@@ -263,7 +263,7 @@ git commit -m "feat: add observability module skeleton"
 - Test: `internal/observability/config_test.go`
 - Test: `internal/gateway/observability_test.go`
 
-- [ ] **Step 1: 在全局配置中新增 ObservabilityCfg**
+- [x] **Step 1: 在全局配置中新增 ObservabilityCfg**
 
 ```go
 type ObservabilityCfg struct {
@@ -277,7 +277,7 @@ type ObservabilityCfg struct {
 }
 ```
 
-- [ ] **Step 2: 在 EnvConfig 中新增 FASTCLAW_OBSERVABILITY_* 读取**
+- [x] **Step 2: 在 EnvConfig 中新增 FASTCLAW_OBSERVABILITY_* 读取**
 
 ```go
 type EnvObservability struct {
@@ -293,7 +293,7 @@ type EnvObservability struct {
 }
 ```
 
-- [ ] **Step 3: 在 bootstrap.go 封装 provider 初始化与 shutdown**
+- [x] **Step 3: 在 bootstrap.go 封装 provider 初始化与 shutdown**
 
 ```go
 func Bootstrap(cfg Config, version string) (RuntimeTracer, error) {
@@ -305,7 +305,7 @@ func Bootstrap(cfg Config, version string) (RuntimeTracer, error) {
 }
 ```
 
-- [ ] **Step 4: 在 Gateway 上持有 RuntimeTracer，并在 Run/关闭路径 flush**
+- [x] **Step 4: 在 Gateway 上持有 RuntimeTracer，并在 Run/关闭路径 flush**
 
 ```go
 type Gateway struct {
@@ -314,7 +314,7 @@ type Gateway struct {
 }
 ```
 
-- [ ] **Step 5: 写初始化与关闭的测试**
+- [x] **Step 5: 写初始化与关闭的测试**
 
 ```go
 func TestBootstrapDisabledReturnsNoop(t *testing.T) {
@@ -328,12 +328,12 @@ func TestBootstrapDisabledReturnsNoop(t *testing.T) {
 }
 ```
 
-- [ ] **Step 6: 运行窄测试**
+- [x] **Step 6: 运行窄测试**
 
 Run: `go test ./internal/observability ./internal/gateway -run 'TestBootstrapDisabledReturnsNoop|TestGateway.*Observability' -v`
 Expected: PASS
 
-- [ ] **Step 7: 提交 gateway/bootstrap 接入**
+- [x] **Step 7: 提交 gateway/bootstrap 接入**
 
 ```bash
 git add internal/config/config.go internal/config/env.go internal/gateway/gateway.go internal/observability/bootstrap.go internal/observability/config_test.go internal/gateway/observability_test.go
@@ -349,7 +349,7 @@ git commit -m "feat: bootstrap observability in gateway"
 - Modify: `internal/agent/loop.go`
 - Test: `internal/agent/loop_observability_test.go`
 
-- [ ] **Step 1: 在 Web/API/bus 三类入口统一构造 TurnMeta**
+- [x] **Step 1: 在 Web/API/bus 三类入口统一构造 TurnMeta**
 
 ```go
 meta := observability.TurnMeta{
@@ -363,7 +363,7 @@ meta := observability.TurnMeta{
 }
 ```
 
-- [ ] **Step 2: 在入口层启动 trace，并把 ctx 传入 HandleMessage / HandleMessageStream**
+- [x] **Step 2: 在入口层启动 trace，并把 ctx 传入 HandleMessage / HandleMessageStream**
 
 ```go
 traceCtx, turn := tracer.StartTurn(r.Context(), meta)
@@ -371,21 +371,21 @@ defer turn.End(nil)
 reply := ag.HandleMessage(traceCtx, msg)
 ```
 
-- [ ] **Step 3: 在 `HandleMessage` / `HandleMessageStream` 内包住 context.prepare**
+- [x] **Step 3: 在 `HandleMessage` / `HandleMessageStream` 内包住 context.prepare**
 
 ```go
 ctx, prep := a.runtimeTracer.StartChild(ctx, "context.prepare", nil)
 defer prep.End(nil)
 ```
 
-- [ ] **Step 4: 在 `runPostTurn` 路径包住 `post_turn` span，并预留 trace_ref 写回钩子**
+- [x] **Step 4: 在 `runPostTurn` 路径包住 `post_turn` span，并预留 trace_ref 写回钩子**
 
 ```go
 ctx, post := a.runtimeTracer.StartChild(ctx, "post_turn", map[string]any{"tool_call_count": totalToolCalls})
 defer post.End(nil)
 ```
 
-- [ ] **Step 5: 写 turn 级 smoke test**
+- [x] **Step 5: 写 turn 级 smoke test**
 
 ```go
 func TestHandleMessageStartsTurnChildrenWhenTracerEnabled(t *testing.T) {
@@ -393,12 +393,12 @@ func TestHandleMessageStartsTurnChildrenWhenTracerEnabled(t *testing.T) {
 }
 ```
 
-- [ ] **Step 6: 运行窄测试**
+- [x] **Step 6: 运行窄测试**
 
 Run: `go test ./internal/agent ./internal/api ./internal/setup ./internal/gateway -run 'TestHandleMessageStartsTurnChildrenWhenTracerEnabled|TestHandleChatCompletions.*Observability' -v`
 Expected: PASS
 
-- [ ] **Step 7: 提交入口 trace 接入**
+- [x] **Step 7: 提交入口 trace 接入**
 
 ```bash
 git add internal/setup/handlers.go internal/api/openai.go internal/gateway/gateway.go internal/agent/loop.go internal/agent/loop_observability_test.go
@@ -412,7 +412,7 @@ git commit -m "feat: add turn tracing to runtime entrypoints"
 - Modify: `internal/agent/manager.go`
 - Test: `internal/observability/provider_test.go`
 
-- [ ] **Step 1: 实现 provider 装饰器接口**
+- [x] **Step 1: 实现 provider 装饰器接口**
 
 ```go
 type ObservedProvider struct {
@@ -422,7 +422,7 @@ type ObservedProvider struct {
 }
 ```
 
-- [ ] **Step 2: 在 Chat / ChatStream 中统一生成 `llm.generation`**
+- [x] **Step 2: 在 Chat / ChatStream 中统一生成 `llm.generation`**
 
 ```go
 ctx, gen := p.tracer.StartChild(ctx, "llm.generation", map[string]any{
@@ -432,7 +432,7 @@ ctx, gen := p.tracer.StartChild(ctx, "llm.generation", map[string]any{
 defer gen.End(err)
 ```
 
-- [ ] **Step 3: 把 usage / input / output / streaming / thinking 写入 generation metadata**
+- [x] **Step 3: 把 usage / input / output / streaming / thinking 写入 generation metadata**
 
 ```go
 attrs := map[string]any{
@@ -442,7 +442,7 @@ attrs := map[string]any{
 }
 ```
 
-- [ ] **Step 4: 在 `buildAgent` 中包装 provider**
+- [x] **Step 4: 在 `buildAgent` 中包装 provider**
 
 ```go
 rawProv := providerForAgent(rc, prov)
@@ -450,7 +450,7 @@ wrappedProv := observability.WrapProvider(rawProv, m.opts.runtimeTracer, observa
 ag := NewAgentWithSkillsCfg(rc, wrappedProv, mb, homeDir, m.opts.globalSkillsCfg)
 ```
 
-- [ ] **Step 5: 先写 provider 装饰器测试**
+- [x] **Step 5: 先写 provider 装饰器测试**
 
 ```go
 func TestObservedProviderChatCreatesGeneration(t *testing.T) {
@@ -458,12 +458,12 @@ func TestObservedProviderChatCreatesGeneration(t *testing.T) {
 }
 ```
 
-- [ ] **Step 6: 运行窄测试**
+- [x] **Step 6: 运行窄测试**
 
 Run: `go test ./internal/observability ./internal/agent -run 'TestObservedProviderChatCreatesGeneration|TestBuildAgentWrapsProvider' -v`
 Expected: PASS
 
-- [ ] **Step 7: 提交 generation 装饰器**
+- [x] **Step 7: 提交 generation 装饰器**
 
 ```bash
 git add internal/observability/provider.go internal/observability/provider_test.go internal/agent/manager.go
@@ -479,14 +479,14 @@ git commit -m "feat: instrument provider generations"
 - Create: `internal/agent/tools/exec_observability_test.go`
 - Modify: `internal/agent/tools/load_skill_test.go`
 
-- [ ] **Step 1: 在 toolAdapter.Call 外围创建 generic `tool.<name>` span**
+- [x] **Step 1: 在 toolAdapter.Call 外围创建 generic `tool.<name>` span**
 
 ```go
 ctx, span := tracer.StartChild(ctx, "tool."+t.name, map[string]any{"tool_name": t.name})
 defer span.End(err)
 ```
 
-- [ ] **Step 2: 对 `load_skill` 增强 skill 元数据返回**
+- [x] **Step 2: 对 `load_skill` 增强 skill 元数据返回**
 
 ```go
 type LoadedSkillMeta struct {
@@ -497,7 +497,7 @@ type LoadedSkillMeta struct {
 }
 ```
 
-- [ ] **Step 3: 在 `exec` 中识别 `/skills/<name>/` 模式并补 `skill.exec` 标记**
+- [x] **Step 3: 在 `exec` 中识别 `/skills/<name>/` 模式并补 `skill.exec` 标记**
 
 ```go
 func detectSkillExec(command string) (string, bool) {
@@ -505,26 +505,26 @@ func detectSkillExec(command string) (string, bool) {
 }
 ```
 
-- [ ] **Step 4: 为 `tool.load_skill` 和 `tool.exec` 添加 skill-specific metadata**
+- [x] **Step 4: 为 `tool.load_skill` 和 `tool.exec` 添加 skill-specific metadata**
 
 ```go
 attrs["skill_name"] = skillName
 attrs["skill_mode"] = "on_demand"
 ```
 
-- [ ] **Step 5: 写 skill 相关窄测试**
+- [x] **Step 5: 写 skill 相关窄测试**
 
 ```go
 func TestLoadSkillEmitsSkillMetadata(t *testing.T) {}
 func TestDetectSkillExecParsesMountedSkillPath(t *testing.T) {}
 ```
 
-- [ ] **Step 6: 运行窄测试**
+- [x] **Step 6: 运行窄测试**
 
 Run: `go test ./internal/agent/tools ./internal/agent -run 'TestLoadSkillEmitsSkillMetadata|TestDetectSkillExecParsesMountedSkillPath|TestToolAdapter.*Observability' -v`
 Expected: PASS
 
-- [ ] **Step 7: 提交 tool/skill 观测**
+- [x] **Step 7: 提交 tool/skill 观测**
 
 ```bash
 git add internal/agent/sdkbridge.go internal/agent/tools/load_skill.go internal/agent/tools/exec.go internal/agent/tools/load_skill_test.go internal/agent/tools/exec_observability_test.go
@@ -539,7 +539,7 @@ git commit -m "feat: instrument tool and skill observations"
 - Modify: `internal/agent/bundled_skills.go`
 - Create: `internal/agent/skills_observability_test.go`
 
-- [ ] **Step 1: 为 skill 集合生成稳定摘要和 hash**
+- [x] **Step 1: 为 skill 集合生成稳定摘要和 hash**
 
 ```go
 func skillSetFingerprint(skills []Skill) string {
@@ -547,7 +547,7 @@ func skillSetFingerprint(skills []Skill) string {
 }
 ```
 
-- [ ] **Step 2: 在 `refreshSkillsFromStore` 中记录 `skill.catalog_refresh`**
+- [x] **Step 2: 在 `refreshSkillsFromStore` 中记录 `skill.catalog_refresh`**
 
 ```go
 attrs := map[string]any{
@@ -558,13 +558,13 @@ attrs := map[string]any{
 }
 ```
 
-- [ ] **Step 3: 在 `ReloadWorkspaceFiles` 中记录 `refresh_reason = reload_workspace`**
+- [x] **Step 3: 在 `ReloadWorkspaceFiles` 中记录 `refresh_reason = reload_workspace`**
 
 ```go
 attrs["refresh_reason"] = "reload_workspace"
 ```
 
-- [ ] **Step 4: 在 bundled install/upgrade/skip 路径增加 `skill.install_sync` 事件锚点**
+- [x] **Step 4: 在 bundled install/upgrade/skip 路径增加 `skill.install_sync` 事件锚点**
 
 ```go
 tracer.RecordEvent(ctx, "skill.install_sync", map[string]any{
@@ -574,19 +574,19 @@ tracer.RecordEvent(ctx, "skill.install_sync", map[string]any{
 })
 ```
 
-- [ ] **Step 5: 写窄测试**
+- [x] **Step 5: 写窄测试**
 
 ```go
 func TestSkillSetFingerprintStableAcrossOrder(t *testing.T) {}
 func TestRefreshSkillsFromStorePublishesCatalogRefresh(t *testing.T) {}
 ```
 
-- [ ] **Step 6: 运行窄测试**
+- [x] **Step 6: 运行窄测试**
 
 Run: `go test ./internal/agent -run 'TestSkillSetFingerprintStableAcrossOrder|TestRefreshSkillsFromStorePublishesCatalogRefresh|TestInstallBundledSkills.*' -v`
 Expected: PASS
 
-- [ ] **Step 7: 提交 skill catalog/install sync**
+- [x] **Step 7: 提交 skill catalog/install sync**
 
 ```bash
 git add internal/agent/skills.go internal/agent/loop.go internal/agent/bundled_skills.go internal/agent/skills_observability_test.go
@@ -601,27 +601,27 @@ git commit -m "feat: instrument skill catalog and install sync"
 - Create: `internal/observability/skill.go`
 - Create: `internal/agent/subagent_observability_test.go`
 
-- [ ] **Step 1: 在 `RunSubagent` 外围创建 `subagent.run`**
+- [x] **Step 1: 在 `RunSubagent` 外围创建 `subagent.run`**
 
 ```go
 ctx, span := tracer.StartChild(ctx, "subagent.run", map[string]any{"max_iterations": maxIterations})
 defer span.End(err)
 ```
 
-- [ ] **Step 2: 在每轮 subagent loop 创建 `subagent.iteration`**
+- [x] **Step 2: 在每轮 subagent loop 创建 `subagent.iteration`**
 
 ```go
 ctx, iter := tracer.StartChild(ctx, "subagent.iteration", map[string]any{"iteration": i + 1})
 defer iter.End(nil)
 ```
 
-- [ ] **Step 3: 增加 `trace_ref` 事件结构与投影 helper**
+- [x] **Step 3: 增加 `trace_ref` 事件结构与投影 helper**
 
 ```go
 emitEvent(ctx, ChatEvent{Type: "trace_ref", Data: map[string]any{"trace_id": traceID, "turn_id": turnID}})
 ```
 
-- [ ] **Step 4: 限定只把高价值 ChatEvent 投影到 tracer**
+- [x] **Step 4: 限定只把高价值 ChatEvent 投影到 tracer**
 
 ```go
 switch evt.Type {
@@ -630,19 +630,19 @@ case "error", "turn_pending", "subagent_progress", "trace_ref":
 }
 ```
 
-- [ ] **Step 5: 写窄测试**
+- [x] **Step 5: 写窄测试**
 
 ```go
 func TestRunSubagentCreatesNestedSpans(t *testing.T) {}
 func TestEmitEventProjectsHighValueEventsOnly(t *testing.T) {}
 ```
 
-- [ ] **Step 6: 运行窄测试**
+- [x] **Step 6: 运行窄测试**
 
 Run: `go test ./internal/agent ./internal/observability -run 'TestRunSubagentCreatesNestedSpans|TestEmitEventProjectsHighValueEventsOnly' -v`
 Expected: PASS
 
-- [ ] **Step 7: 提交 subagent 与 trace_ref**
+- [x] **Step 7: 提交 subagent 与 trace_ref**
 
 ```bash
 git add internal/agent/subagent.go internal/agent/events.go internal/observability/skill.go internal/agent/subagent_observability_test.go
@@ -655,17 +655,17 @@ git commit -m "feat: instrument subagent and trace ref events"
 - Modify: `docs/observability/2026-06-11-langfuse-agent-runtime-design.md`
 - Modify: `docs/observability/2026-06-11-langfuse-agent-runtime-implementation-plan.md`
 
-- [ ] **Step 1: 运行 observability 相关窄测试集合**
+- [x] **Step 1: 运行 observability 相关窄测试集合**
 
 Run: `go test ./internal/observability ./internal/agent ./internal/agent/tools ./internal/api ./internal/gateway ./internal/setup -run 'Observability|Skill|Subagent|LoadSkill' -v`
 Expected: PASS
 
-- [ ] **Step 2: 运行一次构建验证无编译回归**
+- [x] **Step 2: 运行一次构建验证无编译回归**
 
 Run: `make build`
 Expected: `0` exit code
 
-- [ ] **Step 3: 手工验证清单**
+- [x] **Step 3: 手工验证清单**
 
 ```text
 1. Web 对话产生 agent.turn + llm.generation
@@ -676,7 +676,7 @@ Expected: `0` exit code
 6. trace_ref 能从 session_events / SSE 看到
 ```
 
-- [ ] **Step 4: 收尾提交**
+- [x] **Step 4: 收尾提交**
 
 ```bash
 git add docs/observability/2026-06-11-langfuse-agent-runtime-design.md docs/observability/2026-06-11-langfuse-agent-runtime-implementation-plan.md

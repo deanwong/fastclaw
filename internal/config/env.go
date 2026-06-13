@@ -14,10 +14,11 @@ import (
 // the `env:` tag below) at the process / container level. systemd unit,
 // docker-compose, k8s deployment env are the canonical places.
 type EnvConfig struct {
-	Gateway EnvGateway
-	Storage EnvStorage
-	Sandbox EnvSandbox
-	Log     EnvLog
+	Gateway       EnvGateway
+	Storage       EnvStorage
+	Sandbox       EnvSandbox
+	Log           EnvLog
+	Observability EnvObservability
 }
 
 type EnvGateway struct {
@@ -44,6 +45,20 @@ type EnvSandbox struct {
 
 type EnvLog struct {
 	Level string // FASTCLAW_LOG_LEVEL — "debug" / "info" / "warn" / "error"
+}
+
+// EnvObservability holds Langfuse / OTel observability bootstrap settings.
+// Read from FASTCLAW_OBSERVABILITY_* and FASTCLAW_LANGFUSE_* env vars.
+type EnvObservability struct {
+	Enabled           bool    // FASTCLAW_OBSERVABILITY_ENABLED
+	Exporter          string  // FASTCLAW_OBSERVABILITY_EXPORTER — "langfuse_otlp_http" | "otlp_http"
+	OTLPEndpoint      string  // FASTCLAW_OBSERVABILITY_OTLP_ENDPOINT
+	Environment       string  // FASTCLAW_OBSERVABILITY_ENVIRONMENT
+	ServiceName       string  // FASTCLAW_OBSERVABILITY_SERVICE_NAME
+	SampleRatio       float64 // FASTCLAW_OBSERVABILITY_SAMPLE_RATIO — default 1.0
+	LangfuseBaseURL   string  // FASTCLAW_LANGFUSE_BASE_URL
+	LangfusePublicKey string  // FASTCLAW_LANGFUSE_PUBLIC_KEY (or LANGFUSE_PUBLIC_KEY)
+	LangfuseSecretKey string  // FASTCLAW_LANGFUSE_SECRET_KEY (or LANGFUSE_SECRET_KEY)
 }
 
 // LoadEnv reads the bootstrap configuration from FASTCLAW_* environment
@@ -106,6 +121,54 @@ func LoadEnv() *EnvConfig {
 	if v := os.Getenv("FASTCLAW_LOG_LEVEL"); v != "" {
 		cfg.Log.Level = v
 	}
+
+	// Observability / Langfuse
+	if v := os.Getenv("FASTCLAW_OBSERVABILITY_ENABLED"); v != "" {
+		cfg.Observability.Enabled = v == "true" || v == "1"
+	}
+	if v := os.Getenv("FASTCLAW_OBSERVABILITY_EXPORTER"); v != "" {
+		cfg.Observability.Exporter = v
+		// Setting an exporter implies the operator wants tracing on.
+		cfg.Observability.Enabled = true
+	}
+	if v := os.Getenv("FASTCLAW_OBSERVABILITY_OTLP_ENDPOINT"); v != "" {
+		cfg.Observability.OTLPEndpoint = v
+	}
+	if v := os.Getenv("FASTCLAW_OBSERVABILITY_ENVIRONMENT"); v != "" {
+		cfg.Observability.Environment = v
+	}
+	if v := os.Getenv("FASTCLAW_OBSERVABILITY_SERVICE_NAME"); v != "" {
+		cfg.Observability.ServiceName = v
+	}
+	if v := os.Getenv("FASTCLAW_OBSERVABILITY_SAMPLE_RATIO"); v != "" {
+		if r, err := strconv.ParseFloat(v, 64); err == nil {
+			cfg.Observability.SampleRatio = r
+		}
+	}
+	// Langfuse-specific vars (both long-form FASTCLAW_ and short LANGFUSE_ aliases).
+	if v := os.Getenv("FASTCLAW_LANGFUSE_BASE_URL"); v != "" {
+		cfg.Observability.LangfuseBaseURL = v
+		cfg.Observability.Enabled = true
+	} else if v := os.Getenv("LANGFUSE_BASE_URL"); v != "" {
+		cfg.Observability.LangfuseBaseURL = v
+		cfg.Observability.Enabled = true
+	}
+	if v := os.Getenv("FASTCLAW_LANGFUSE_PUBLIC_KEY"); v != "" {
+		cfg.Observability.LangfusePublicKey = v
+	} else if v := os.Getenv("LANGFUSE_PUBLIC_KEY"); v != "" {
+		cfg.Observability.LangfusePublicKey = v
+	}
+	if v := os.Getenv("FASTCLAW_LANGFUSE_SECRET_KEY"); v != "" {
+		cfg.Observability.LangfuseSecretKey = v
+	} else if v := os.Getenv("LANGFUSE_SECRET_KEY"); v != "" {
+		cfg.Observability.LangfuseSecretKey = v
+	}
+	// Auto-select the Langfuse exporter when credentials are set and no
+	// exporter was explicitly specified.
+	if cfg.Observability.LangfuseBaseURL != "" && cfg.Observability.Exporter == "" {
+		cfg.Observability.Exporter = "langfuse_otlp_http"
+	}
+
 	return cfg
 }
 
@@ -229,4 +292,40 @@ func (e *EnvConfig) ApplyToConfig(cfg *Config) {
 		}
 	}
 	applyObjectStoreEnv(cfg)
+	e.applyObservabilityEnv(cfg)
+}
+
+// applyObservabilityEnv overlays Observability env values onto cfg.
+func (e *EnvConfig) applyObservabilityEnv(cfg *Config) {
+	obs := &e.Observability
+	if obs.Enabled {
+		cfg.Observability.Enabled = true
+	}
+	if obs.Exporter != "" {
+		cfg.Observability.Exporter = obs.Exporter
+	}
+	if obs.OTLPEndpoint != "" {
+		cfg.Observability.OTLPEndpoint = obs.OTLPEndpoint
+	}
+	if obs.Environment != "" {
+		cfg.Observability.Environment = obs.Environment
+	}
+	if obs.ServiceName != "" {
+		cfg.Observability.ServiceName = obs.ServiceName
+	}
+	if obs.SampleRatio > 0 {
+		cfg.Observability.SampleRatio = obs.SampleRatio
+	}
+	if obs.LangfuseBaseURL != "" {
+		cfg.Observability.LangfuseBaseURL = obs.LangfuseBaseURL
+	}
+	if obs.LangfusePublicKey != "" {
+		cfg.Observability.LangfusePublicKey = obs.LangfusePublicKey
+	}
+	if obs.LangfuseSecretKey != "" {
+		cfg.Observability.LangfuseSecretKey = obs.LangfuseSecretKey
+	}
+	if cfg.Observability.LangfuseBaseURL != "" && cfg.Observability.Exporter == "" {
+		cfg.Observability.Exporter = "langfuse_otlp_http"
+	}
 }
