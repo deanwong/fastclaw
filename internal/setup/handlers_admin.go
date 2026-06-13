@@ -73,6 +73,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	managedByGateway := users.IsGatewayManagedAccount(acct)
 	// deployMode lets the frontend show or hide local-only conveniences
 	// (open-in-Finder for the workspace folder, future "edit SOUL.md in
 	// $EDITOR" hooks, etc). One source of truth here so we don't read
@@ -83,12 +84,14 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		deployMode = "hosted"
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{
-		"ok":          true,
-		"user":        acct,
-		"authMethod":  ident.AuthMethod,
-		"actAsUserId": ident.ActAsUserID,
-		"readOnly":    ident.ReadOnly(),
-		"deployMode":  deployMode,
+		"ok":               true,
+		"user":             acct,
+		"authMethod":       ident.AuthMethod,
+		"authSource":       acct.AuthSource,
+		"managedByGateway": managedByGateway,
+		"actAsUserId":      ident.ActAsUserID,
+		"readOnly":         ident.ReadOnly(),
+		"deployMode":       deployMode,
 	})
 }
 
@@ -115,6 +118,15 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": "read-only"})
 		return
 	}
+	acct, err := s.accounts.Get(r.Context(), ident.UserID)
+	if err != nil {
+		jsonResponse(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if users.IsGatewayManagedAccount(acct) {
+		jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": "gateway-managed user cannot update local profile"})
+		return
+	}
 	var req updateMeReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid request"})
@@ -130,7 +142,7 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	acct, err := s.accounts.UpdateProfile(r.Context(), ident.UserID, req.DisplayName, req.AvatarURL)
+	acct, err = s.accounts.UpdateProfile(r.Context(), ident.UserID, req.DisplayName, req.AvatarURL)
 	if err != nil {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -154,8 +166,17 @@ func (s *Server) handleChangeMyPassword(w http.ResponseWriter, r *http.Request) 
 		jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": "read-only"})
 		return
 	}
+	acct, err := s.accounts.Get(r.Context(), ident.UserID)
+	if err != nil {
+		jsonResponse(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	if ident.Role == users.RoleAppUser {
 		jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": "app_user has no password"})
+		return
+	}
+	if users.IsGatewayManagedAccount(acct) {
+		jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": "gateway-managed user cannot change local password"})
 		return
 	}
 	var req changePasswordReq
@@ -186,12 +207,12 @@ type onboardRequest struct {
 	Password    string `json:"password"`
 	DisplayName string `json:"displayName,omitempty"`
 
-	Provider  string `json:"provider"`
-	APIBase   string `json:"apiBase"`
-	APIKey    string `json:"apiKey"`
-	APIType   string `json:"apiType,omitempty"`
-	AuthType  string `json:"authType,omitempty"`
-	Model     string `json:"model"`
+	Provider string `json:"provider"`
+	APIBase  string `json:"apiBase"`
+	APIKey   string `json:"apiKey"`
+	APIType  string `json:"apiType,omitempty"`
+	AuthType string `json:"authType,omitempty"`
+	Model    string `json:"model"`
 
 	AgentName string `json:"agentName,omitempty"`
 

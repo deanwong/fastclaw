@@ -327,6 +327,7 @@ export interface MeResponse {
     username: string;
     email: string;
     role: string;
+    authSource?: string;
     displayName?: string;
     avatarUrl?: string;
     status: string;
@@ -334,6 +335,8 @@ export interface MeResponse {
     agentQuota?: number;
   };
   authMethod?: string;
+  authSource?: string;
+  managedByGateway?: boolean;
   actAsUserId?: string;
   readOnly?: boolean;
   // 'self-hosted' (default) or 'hosted' — driven by FASTCLAW_DEPLOY

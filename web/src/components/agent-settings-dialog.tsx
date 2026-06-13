@@ -33,6 +33,7 @@ import AccountSettingsPage from "@/app/settings/account/page";
 import GeneralSettingsPage from "@/app/settings/general/page";
 import UserModelsPage from "@/app/models/page";
 import AboutSettingsPage from "@/app/settings/about/page";
+import { useSettingsAccess } from "@/components/settings-access";
 
 export type AgentSettingsTab =
   | "profile"
@@ -113,7 +114,14 @@ export function AgentSettingsDialog({
     : role === "viewer"
       ? AGENT_TABS.filter((t) => t.id === "models" || t.id === "channels")
       : AGENT_TABS;
-  const userTabs = isAdmin ? USER_TABS : USER_TABS.filter((t) => t.id !== "about");
+  const { showAccountSettings } = useSettingsAccess();
+  const userTabs = React.useMemo(() => {
+    const base = isAdmin ? USER_TABS : USER_TABS.filter((t) => t.id !== "about");
+    if (!showAccountSettings) {
+      return base.filter((t) => t.id !== "account");
+    }
+    return base;
+  }, [isAdmin, showAccountSettings]);
   // Pick the landing tab: userOnly opens on General (User section);
   // viewers land on Models (the first Agent tab they have); owners on
   // Profile.
@@ -128,6 +136,12 @@ export function AgentSettingsDialog({
   React.useEffect(() => {
     if (open) setTab(initialTab);
   }, [open, initialTab]);
+
+  React.useEffect(() => {
+    if (!showAccountSettings && tab === "account") {
+      setTab("general");
+    }
+  }, [showAccountSettings, tab]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

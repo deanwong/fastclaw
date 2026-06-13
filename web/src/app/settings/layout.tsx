@@ -2,20 +2,13 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
-import { getMe } from "@/lib/api";
+import { useSettingsAccess } from "@/components/settings-access";
 import { useLocale } from "@/i18n";
 
 export default function SettingsLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { t } = useLocale();
-  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
-
-  useEffect(() => {
-    getMe()
-      .then((m) => setIsSuperAdmin(m?.user?.role === "super_admin"))
-      .catch(() => {});
-  }, []);
+  const { isSuperAdmin, showAccountSettings } = useSettingsAccess();
 
   const items = [
     { href: "/settings/general", label: t("settings.general.title"), adminOnly: false },
@@ -23,8 +16,12 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
     { href: "/settings/about", label: t("settings.about.title"), adminOnly: false },
     { href: "/settings/runtime", label: t("settings.runtime.title"), adminOnly: true },
   ];
-
-  const visible = items.filter((i) => !i.adminOnly || isSuperAdmin);
+  const visible = items.filter((i) => {
+    if (!showAccountSettings && i.href === "/settings/account") {
+      return false;
+    }
+    return !i.adminOnly || isSuperAdmin;
+  });
 
   return (
     <div className="flex flex-col md:flex-row md:gap-8 p-4 md:p-6 max-w-6xl mx-auto md:min-h-[calc(100vh-3.5rem)]">
