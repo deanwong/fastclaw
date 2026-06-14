@@ -1,6 +1,17 @@
 package setup
 
-import "testing"
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+
+	"github.com/fastclaw-ai/fastclaw/internal/auth"
+	"github.com/fastclaw-ai/fastclaw/internal/store"
+	"github.com/fastclaw-ai/fastclaw/internal/users"
+	"github.com/fastclaw-ai/fastclaw/internal/workspace"
+)
 
 func TestWorkspaceScopeFromAggregatePath(t *testing.T) {
 	tests := []struct {
@@ -45,4 +56,96 @@ func TestWorkspaceScopeFromAggregatePath(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWorkspaceViewForRequestAllowsOwnerDraftSession(t *testing.T) {
+	ctx := context.Background()
+	s, st := newWorkspaceScopeTestServer(t, ctx)
+
+	const (
+		ownerID  = "u-owner"
+		otherID  = "u-other"
+		agentID  = "agt-owner"
+		token    = "s-draft"
+		existing = "s-existing"
+		chatID   = "chat-existing"
+	)
+	saveWorkspaceScopeAgent(t, ctx, st, agentID, ownerID)
+	if err := st.SaveSession(ctx, ownerID, agentID, existing, &store.SessionRecord{
+		Channel:  "web",
+		ChatID:   chatID,
+		Messages: []store.SessionMessage{{Role: "user", Content: "hi"}},
+	}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	t.Run("existing session uses persisted chat id", func(t *testing.T) {
+		req := workspaceScopeRequest(existing, ownerID)
+		view, err := s.workspaceViewForRequest(req, agentID)
+		if err != nil {
+			t.Fatalf("workspaceViewForRequest: %v", err)
+		}
+		if view.Kind != workspace.ViewKindSession || view.SessionID != chatID {
+			t.Fatalf("view = %+v, want session %q", view, chatID)
+		}
+	})
+
+	t.Run("owner draft session uses raw token", func(t *testing.T) {
+		req := workspaceScopeRequest(token, ownerID)
+		view, err := s.workspaceViewForRequest(req, agentID)
+		if err != nil {
+			t.Fatalf("workspaceViewForRequest: %v", err)
+		}
+		if view.Kind != workspace.ViewKindSession || view.SessionID != token {
+			t.Fatalf("view = %+v, want draft session %q", view, token)
+		}
+	})
+
+	t.Run("non owner cannot use raw token fallback", func(t *testing.T) {
+		req := workspaceScopeRequest(token, otherID)
+		if _, err := s.workspaceViewForRequest(req, agentID); err == nil {
+			t.Fatal("workspaceViewForRequest succeeded for non-owner draft session")
+		}
+	})
+}
+
+func newWorkspaceScopeTestServer(t *testing.T, ctx context.Context) (*Server, store.Store) {
+	t.Helper()
+
+	dbPath := filepath.Join(t.TempDir(), "fastclaw.db")
+	st, err := store.NewDBStore("sqlite", "file:"+dbPath+"?cache=shared")
+	if err != nil {
+		t.Fatalf("NewDBStore: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = st.Close()
+	})
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	s := NewServer(0)
+	s.SetStore(st)
+	return s, st
+}
+
+func saveWorkspaceScopeAgent(t *testing.T, ctx context.Context, st store.Store, agentID, ownerID string) {
+	t.Helper()
+
+	if err := st.SaveAgent(ctx, &store.AgentRecord{
+		ID:     agentID,
+		UserID: ownerID,
+		Name:   "Owner Agent",
+	}); err != nil {
+		t.Fatalf("SaveAgent: %v", err)
+	}
+}
+
+func workspaceScopeRequest(sessionID, userID string) *http.Request {
+	req := httptest.NewRequest(http.MethodGet, "/api/agents/agt-owner/files?sessionId="+sessionID, nil)
+	ident := auth.Identity{
+		UserID:     userID,
+		Role:       users.RoleUser,
+		AuthMethod: "session",
+	}
+	return req.WithContext(auth.WithIdentity(req.Context(), ident))
 }

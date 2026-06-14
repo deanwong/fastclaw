@@ -907,6 +907,23 @@ func (s *Server) workspaceSessionScope(ctx context.Context, agentID, urlToken st
 	return chatID
 }
 
+func (s *Server) workspaceSessionScopeForOwnerDraft(ctx context.Context, r *http.Request, agentID, urlToken string) string {
+	if chatID := s.workspaceSessionScope(ctx, agentID, urlToken); chatID != "" {
+		return chatID
+	}
+	tok := strings.TrimSpace(urlToken)
+	if tok == "" || !s.callerOwnsAgent(r, agentID) {
+		return ""
+	}
+	// Brand-new web chats can upload and browse attachments before their
+	// session row exists. Agent.recoverWebTriple uses the raw token as chat_id
+	// in that case, so workspace HTTP handlers must use the same session scope
+	// or the first turn materializes an empty /workspace. Keep this owner-only:
+	// public-agent callers must not be able to read arbitrary chat_id scopes by
+	// guessing a token.
+	return tok
+}
+
 func (s *Server) handleAgentFileList(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if s.workspace == nil {
@@ -1034,7 +1051,7 @@ func (s *Server) workspaceViewForRequest(r *http.Request, agentID string) (works
 		return workspace.ViewRef{}, fmt.Errorf("session scope required")
 	}
 	if rawSession != "" {
-		chatID := s.workspaceSessionScope(r.Context(), agentID, rawSession)
+		chatID := s.workspaceSessionScopeForOwnerDraft(r.Context(), r, agentID, rawSession)
 		if chatID == "" {
 			return workspace.ViewRef{}, fmt.Errorf("invalid session scope")
 		}
@@ -1302,7 +1319,7 @@ func (s *Server) handleAgentFileUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionKey := r.URL.Query().Get("sessionId")
-	sessionID := s.workspaceSessionScope(r.Context(), id, sessionKey)
+	sessionID := s.workspaceSessionScopeForOwnerDraft(r.Context(), r, id, sessionKey)
 	projectID := s.resolveSessionProject(r.Context(), r, id, sessionKey)
 	scope := workspaceScopeForUpload(id, projectID, sessionID)
 	view := workspace.ViewRef{Kind: workspace.ViewKindAgentTree, AgentID: id}
@@ -1472,7 +1489,11 @@ func (s *Server) handleAgentWorkspaceReveal(w http.ResponseWriter, r *http.Reque
 	chatID := ""
 	projectID := rawProject
 	if rawSession != "" {
-		chatID = s.workspaceSessionScope(r.Context(), id, rawSession)
+		chatID = s.workspaceSessionScopeForOwnerDraft(r.Context(), r, id, rawSession)
+		if chatID == "" {
+			jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "invalid session scope"})
+			return
+		}
 		if pid := s.resolveSessionProject(r.Context(), r, id, rawSession); pid != "" {
 			projectID = pid
 		}
