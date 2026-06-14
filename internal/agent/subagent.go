@@ -229,7 +229,7 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 			"tools":     toolNames,
 		}})
 
-		results := a.engine.executeToolsConcurrently(ctx, a.registry, resp.ToolCalls, a.workspacePath, a.runtimeTracerOrNoop())
+		results := a.engine.executeToolsConcurrently(ctx, a.registry, resp.ToolCalls, a.workspacePath, a.runtimeTracerOrNoop(), a.obsCfg)
 		roundAllFailed := true
 		for idx, r := range results {
 			tc := resp.ToolCalls[idx]

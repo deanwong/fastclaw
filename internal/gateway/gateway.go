@@ -1227,6 +1227,20 @@ func buildObservabilityConfig(st store.Store, env *config.EnvConfig) observabili
 		cfg.Enabled = true
 	}
 
+	// When tracing is enabled but no capture flags were explicitly
+	// configured in the DB or env, default all payload capture to on.
+	// An operator who sets Langfuse credentials implicitly wants to see
+	// input / output / tool details in the UI — all-dark is worse UX
+	// than all-on, and they can opt individual fields out via the DB
+	// system settings page once they've seen what's captured.
+	if cfg.Enabled && !cfg.Capture.Input && !cfg.Capture.Output &&
+		!cfg.Capture.ToolArgs && !cfg.Capture.ToolResult {
+		cfg.Capture.Input = true
+		cfg.Capture.Output = true
+		cfg.Capture.ToolArgs = true
+		cfg.Capture.ToolResult = true
+	}
+
 	return cfg
 }
 
