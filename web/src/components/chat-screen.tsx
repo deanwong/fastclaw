@@ -184,11 +184,12 @@ function isSystemFile(path: string): boolean {
   return !path.includes("/") && SYSTEM_FILES.has(path);
 }
 
-function stripWorkspaceScopePrefix(path: string): string {
+function producedFileDedupeKey(path: string): string {
   if (path.startsWith("sessions/")) {
     const rest = path.slice("sessions/".length);
     const slash = rest.indexOf("/");
-    return slash >= 0 ? rest.slice(slash + 1) : "";
+    const trimmed = slash >= 0 ? rest.slice(slash + 1) : "";
+    return trimmed ? `session:${trimmed}` : "";
   }
   if (path.startsWith("projects/")) {
     const rest = path.slice("projects/".length);
@@ -200,11 +201,12 @@ function stripWorkspaceScopePrefix(path: string): string {
       const maybeSession = trimmed.slice(0, secondSlash);
       if (maybeSession.startsWith("s-")) {
         trimmed = trimmed.slice(secondSlash + 1);
+        return trimmed ? `session:${trimmed}` : "";
       }
     }
-    return trimmed;
+    return trimmed ? `project-root:${path}` : "";
   }
-  return path;
+  return `session:${path}`;
 }
 
 function hasWorkspaceScopePrefix(path: string): boolean {
@@ -214,7 +216,7 @@ function hasWorkspaceScopePrefix(path: string): boolean {
 function dedupeProducedFiles(files: ProducedFile[]): ProducedFile[] {
   const byKey = new Map<string, ProducedFile>();
   for (const file of files) {
-    const key = stripWorkspaceScopePrefix(file.path);
+    const key = producedFileDedupeKey(file.path);
     if (!key) continue;
     const prev = byKey.get(key);
     if (!prev) {

@@ -81,13 +81,7 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 	subCtx, cancel := context.WithTimeout(ctx, subagentDefaultTimeout)
 	defer cancel()
 	ctx = subCtx
-	subTurn := a.registry.NewTurnState()
-	if parentTurn := tools.TurnStateFromContext(ctx); parentTurn != nil {
-		subTurn.WorkingDir = parentTurn.WorkingDir
-		subTurn.SkillDirs = parentTurn.SkillDirs
-		subTurn.SkillsSummary = parentTurn.SkillsSummary
-		subTurn.Executor = parentTurn.Executor
-	}
+	subTurn := a.subagentTurnStateFromParent(tools.TurnStateFromContext(ctx))
 	ctx = tools.WithTurnState(ctx, subTurn)
 
 	systemPrompt := a.ctxBuilder.
@@ -257,6 +251,25 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 		return fmt.Sprintf("[subagent reached %d-iteration limit without producing a final answer]", maxIterations), nil
 	}
 	return finalResp.Content, nil
+}
+
+func (a *Agent) subagentTurnStateFromParent(parent *tools.TurnState) *tools.TurnState {
+	subTurn := a.registry.NewTurnState()
+	if parent == nil {
+		return subTurn
+	}
+	subTurn.SessionID = parent.SessionID
+	subTurn.ProjectID = parent.ProjectID
+	subTurn.MessageChannel = parent.MessageChannel
+	subTurn.MessageChatID = parent.MessageChatID
+	subTurn.GoalSessionKey = parent.GoalSessionKey
+	subTurn.ChatterUserID = parent.ChatterUserID
+	subTurn.CallerIsAdmin = parent.CallerIsAdmin
+	subTurn.WorkingDir = parent.WorkingDir
+	subTurn.Executor = parent.Executor
+	subTurn.SkillDirs = append([]string(nil), parent.SkillDirs...)
+	subTurn.SkillsSummary = parent.SkillsSummary
+	return subTurn
 }
 
 // subagentSystemSuffix is appended to the agent's normal system prompt
