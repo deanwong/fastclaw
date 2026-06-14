@@ -570,8 +570,12 @@ func (s *Server) invalidateScope(sc, scopeID string) {
 	type globalInvalidator interface{ ReloadAgents() error }
 	type userInvalidator interface{ InvalidateUser(string) }
 	type agentInvalidator interface{ InvalidateAgent(string) }
+	type gatewayConfigInvalidator interface{ InvalidateGatewayConfig() }
 	switch sc {
 	case scope.System:
+		if r, ok := s.userResolver.(gatewayConfigInvalidator); ok {
+			r.InvalidateGatewayConfig()
+		}
 		if r, ok := s.userResolver.(globalInvalidator); ok {
 			_ = r.ReloadAgents()
 		}

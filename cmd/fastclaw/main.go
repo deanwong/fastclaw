@@ -162,15 +162,9 @@ func runGateway(port int) error {
 	if err != nil {
 		return fmt.Errorf("create auth resolver: %w", err)
 	}
-	workcodeResolver, err := enterpriseauth.NewPlainHeaderResolver(enterpriseauth.DefaultWorkcodeHeader)
-	if err != nil {
-		return fmt.Errorf("create gateway workcode resolver: %w", err)
-	}
-	fallbackWorkcodeResolver, err := enterpriseauth.NewPlainHeaderResolver(enterpriseauth.DefaultFallbackHeader)
-	if err != nil {
-		return fmt.Errorf("create fallback gateway workcode resolver: %w", err)
-	}
-	authResolver.SetGatewayChain(enterpriseauth.NewResolverChain(workcodeResolver, fallbackWorkcodeResolver))
+	authResolver.SetGatewayOverrides(enterpriseauth.GatewayConfigOverrides{
+		SecretKey: strings.TrimSpace(env.EnterpriseAuth.GatewaySecretKey),
+	})
 
 	gwCfg := &config.GatewayCfg{
 		Port: port,
