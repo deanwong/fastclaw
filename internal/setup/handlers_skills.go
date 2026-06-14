@@ -22,17 +22,17 @@ func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
 	}
 
 	skillsDir := filepath.Join(homeDir, "skills")
-	// Hydrate from object store first so pods that didn't handle the
+	// Hydrate from the workspace store first so pods that didn't handle the
 	// original install still see the skill bundle. Pass the bundled skill
 	// names as the keep-local list so an empty OSS response never causes
-	// us to prune builtin skills. No-op when no object store is configured
+	// us to prune builtin skills. No-op when no workspace store is configured
 	// (local mode) or nothing is mirrored yet.
 	if s.workspaceStore != nil {
 		if err := skills.HydrateSkillsDown(
 			r.Context(), s.workspaceStore, skills.GlobalSkillOwner, skillsDir,
 			agent.BundledSkillNames()...,
 		); err != nil {
-			slog.Warn("failed to hydrate global skills from object store", "error", err)
+			slog.Warn("failed to hydrate global skills from workspace store", "error", err)
 		}
 	}
 	out := scanSkillsDir(skillsDir)
@@ -55,13 +55,13 @@ func (s *Server) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	// Also remove from the object store so other pods drop it on their
+	// Also remove from the workspace store so other pods drop it on their
 	// next hydrate. Failure here shouldn't fail the delete — the local
 	// copy is gone already and a stale remote copy will just re-appear
 	// next reload (annoying but not dangerous).
 	if s.workspaceStore != nil {
 		if derr := skills.DeleteSkillUp(r.Context(), s.workspaceStore, skills.GlobalSkillOwner, name); derr != nil {
-			slog.Warn("failed to remove global skill from object store", "skill", name, "error", derr)
+			slog.Warn("failed to remove global skill from workspace store", "skill", name, "error", derr)
 		}
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"ok": true})
@@ -92,14 +92,14 @@ func (s *Server) handleListAgentSkills(w http.ResponseWriter, r *http.Request) {
 	}
 	uid := s.effectiveUserID(r)
 
-	// Hydrate agent-scope from object store on demand so replica pods
+	// Hydrate agent-scope from the workspace store on demand so replica pods
 	// that haven't yet cached the bundle still list it in the UI.
 	agentSkillsDir := ""
 	if homePath, err := config.AgentHomeDir(id); err == nil {
 		agentSkillsDir = filepath.Join(homePath, "skills")
 		if s.workspaceStore != nil {
 			if err := skills.HydrateSkillsDown(r.Context(), s.workspaceStore, id, agentSkillsDir); err != nil {
-				slog.Warn("failed to hydrate agent skills from object store",
+				slog.Warn("failed to hydrate agent skills from workspace store",
 					"agent", id, "error", err)
 			}
 		}
@@ -227,10 +227,10 @@ func (s *Server) handleDeleteAgentSkill(w http.ResponseWriter, r *http.Request) 
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	// Delete from object store so other pods drop it on their next hydrate.
+	// Delete from the workspace store so other pods drop it on their next hydrate.
 	if s.workspaceStore != nil {
 		if derr := skills.DeleteSkillUp(r.Context(), s.workspaceStore, id, name); derr != nil {
-			slog.Warn("failed to remove agent skill from object store",
+			slog.Warn("failed to remove agent skill from workspace store",
 				"agent", id, "skill", name, "error", derr)
 		}
 	}

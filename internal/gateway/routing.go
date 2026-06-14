@@ -336,7 +336,7 @@ func (g *Gateway) ensureForeignAgent(ctx context.Context, space *UserSpace, agen
 	if space == nil || agentID == "" {
 		return nil
 	}
-	return space.EnsureAgent(ctx, g.store, g.bus, g.workspace, agentID)
+	return space.EnsureAgent(ctx, g.store, g.bus, g.workspace.Store, agentID)
 }
 
 func matchBinding(m config.Match, msg bus.InboundMessage) bool {

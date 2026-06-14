@@ -8,8 +8,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/fastclaw-ai/fastclaw/internal/provider"
 	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
+	"github.com/fastclaw-ai/fastclaw/internal/provider"
 )
 
 // subagentDefaultTimeout caps the wall time one subagent can spend on
@@ -83,13 +83,17 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 	ctx = subCtx
 	subTurn := a.registry.NewTurnState()
 	if parentTurn := tools.TurnStateFromContext(ctx); parentTurn != nil {
+		subTurn.WorkingDir = parentTurn.WorkingDir
 		subTurn.SkillDirs = parentTurn.SkillDirs
 		subTurn.SkillsSummary = parentTurn.SkillsSummary
 		subTurn.Executor = parentTurn.Executor
 	}
 	ctx = tools.WithTurnState(ctx, subTurn)
 
-	systemPrompt := a.ctxBuilder.WithSkillsSummary(subTurn.SkillsSummary).BuildSystemPrompt() + subagentSystemSuffix()
+	systemPrompt := a.ctxBuilder.
+		WithWorkspace(subTurn.WorkingDir).
+		WithSkillsSummary(subTurn.SkillsSummary).
+		BuildSystemPrompt() + subagentSystemSuffix()
 	messages := []provider.Message{
 		{Role: "system", Content: systemPrompt},
 		{Role: "user", Content: task},
@@ -213,7 +217,7 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 			"tools":     toolNames,
 		}})
 
-		results := a.engine.executeToolsConcurrently(ctx, a.registry, resp.ToolCalls, a.workspacePath)
+		results := a.engine.executeToolsConcurrently(ctx, a.registry, resp.ToolCalls, subTurn.WorkingDir)
 		roundAllFailed := true
 		for idx, r := range results {
 			tc := resp.ToolCalls[idx]

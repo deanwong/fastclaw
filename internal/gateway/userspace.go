@@ -92,7 +92,7 @@ func globalSkillsDirPath() (string, error) {
 // with sandbox Enabled but no executor and surfaced "sandbox required
 // but no executor available" to the user. Pulling the pool up to
 // gateway scope makes the borrow path the default for every UserSpace.
-func buildSystemSandboxPool(cfg config.SandboxCfg, ws workspace.Store) sandbox.ExecutorPool {
+func buildSystemSandboxPool(cfg config.SandboxCfg, ws *workspace.WorkspaceRuntime) sandbox.ExecutorPool {
 	if !cfg.Enabled {
 		return nil
 	}
@@ -143,7 +143,7 @@ func buildSystemSandboxPool(cfg config.SandboxCfg, ws workspace.Store) sandbox.E
 			image = cfg.Image
 		}
 		policy := &sandbox.Policy{NetMode: cfg.Network}
-		inner = sandbox.NewDockerExecutorPool(image, home, policy)
+		inner = sandbox.NewDockerExecutorPool(image, home, policy, ws)
 		slog.Info("system sandbox executor pool created",
 			"backend", "docker", "network", cfg.Network)
 	}
@@ -153,7 +153,7 @@ func buildSystemSandboxPool(cfg config.SandboxCfg, ws workspace.Store) sandbox.E
 	}
 	lp := sandbox.NewLifecyclePool(inner, idle, 30*time.Second)
 	if ws != nil {
-		lp.SetWorkspace(ws)
+		lp.SetWorkspace(ws.Store)
 	}
 	lp.Start()
 	slog.Info("system sandbox lifecycle pool enabled",

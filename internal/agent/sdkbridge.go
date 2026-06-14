@@ -34,7 +34,7 @@ type toolAdapter struct {
 }
 
 func (t *toolAdapter) Name() string        { return t.name }
-func (t *toolAdapter) Description() string  { return t.description }
+func (t *toolAdapter) Description() string { return t.description }
 
 func (t *toolAdapter) InputSchema() sdktypes.ToolInputSchema {
 	// Convert FastClaw params (interface{}) to SDK ToolInputSchema
@@ -131,10 +131,10 @@ type toolCallResult struct {
 }
 
 // executeToolsConcurrently runs tool calls using the SDK's concurrent executor.
-func (e *sdkEngine) executeToolsConcurrently(ctx context.Context, fcRegistry *tools.Registry, toolCalls []provider.ToolCall, workspace string) []toolCallResult {
+func (e *sdkEngine) executeToolsConcurrently(ctx context.Context, fcRegistry *tools.Registry, toolCalls []provider.ToolCall, workingDir string) []toolCallResult {
 	sdkReg := buildSDKRegistry(fcRegistry)
 	executor := sdktools.NewExecutor(sdkReg, nil, &sdktypes.ToolUseContext{
-		WorkingDir: workspace,
+		WorkingDir: workingDir,
 		AbortCtx:   ctx,
 	})
 

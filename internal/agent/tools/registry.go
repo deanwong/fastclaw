@@ -192,6 +192,7 @@ type TurnState struct {
 	GoalSessionKey string
 	ChatterUserID  string
 	CallerIsAdmin  bool
+	WorkingDir     string
 	Executor       sandbox.Executor
 	SkillDirs      []string
 	SkillsSummary  string

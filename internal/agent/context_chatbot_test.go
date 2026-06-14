@@ -162,6 +162,23 @@ func TestAgentMode_NoChatbotPersistenceInstructions(t *testing.T) {
 	mustNotContain(t, prompt, "You CAN remember chatters across sessions")
 }
 
+func TestContextBuilder_WithWorkspaceOverridesPromptWorkingDirectory(t *testing.T) {
+	store := newFakeMemoryStore()
+	mem := NewMemoryWithStoreForUser("", store, ownerUID, testAgentID)
+	cb := NewContextBuilder("", mem, "")
+	cb.store = store
+	cb.agentID = testAgentID
+	cb.userID = ownerUID
+	cb.SetWorkspace("/workspace/default")
+
+	overridePrompt := cb.WithWorkspace("/workspace/project-chat").BuildSystemPromptAs(chatterUID, mem.WithUserID(chatterUID))
+	basePrompt := cb.BuildSystemPromptAs(chatterUID, mem.WithUserID(chatterUID))
+
+	mustContain(t, overridePrompt, "Working Directory: /workspace/project-chat")
+	mustNotContain(t, overridePrompt, "Working Directory: /workspace/default")
+	mustContain(t, basePrompt, "Working Directory: /workspace/default")
+}
+
 func mustContain(t *testing.T, haystack, needle string) {
 	t.Helper()
 	if !strings.Contains(haystack, needle) {

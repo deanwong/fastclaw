@@ -7,8 +7,6 @@ import (
 	"os/exec"
 	"strings"
 	"time"
-
-	"github.com/fastclaw-ai/fastclaw/internal/sandbox"
 )
 
 type execArgs struct {
@@ -35,16 +33,20 @@ var dangerousCommands = []string{
 
 // SandboxConfig holds sandbox settings passed to the exec tool registration.
 type SandboxConfig struct {
-	Enabled   bool
-	Image     string
-	Pool      *sandbox.SandboxPool
-	Workspace string
-	AgentID   string
-	Policy    *sandbox.Policy
+	Enabled bool
 }
 
 // SkillEnvProvider returns environment variables for a skill by name.
 type SkillEnvProvider func(skillName string) map[string]string
+
+func workingDirForExec(r *Registry, ctx context.Context) string {
+	if r != nil {
+		if ts := r.turnState(ctx); ts != nil && ts.WorkingDir != "" {
+			return ts.WorkingDir
+		}
+	}
+	return ""
+}
 
 func registerExec(r *Registry) {
 	registerExecWithSandbox(r, nil)
@@ -170,18 +172,19 @@ func makeExecToolFull(r *Registry, sbCfg *SandboxConfig, envProvider SkillEnvPro
 				skillEnv = resolveSkillEnv(args.Command, envProvider, skillDirs)
 			}
 			sessEnv := buildSubprocessEnv(skillEnv)
-			s, err := r.shellMgr.Start(command, sessEnv)
+			s, err := r.shellMgr.Start(
+				command,
+				sessEnv,
+				workingDirForExec(r, ctx),
+				r.projectIDFor(ctx),
+				r.sessionIDFor(ctx),
+			)
 			if err != nil {
 				return "", err
 			}
 			return fmt.Sprintf("Started background shell %s for command: %s\nUse bash_output(bash_id=%q) to read output, kill_shell(bash_id=%q) to terminate.", s.id, args.Command, s.id, s.id), nil
 		}
 
-		if useSandbox && sbCfg != nil && sbCfg.Pool != nil {
-			sb := sbCfg.Pool.Get(sbCfg.AgentID, sbCfg.Image, sbCfg.Workspace, sbCfg.Policy)
-			out, err := sb.Exec(execCtx, command, "/workspace")
-			return MetaSandboxPrefix + out, err
-		}
 		if useSandbox && r != nil {
 			if exec := r.executorFor(ctx); exec != nil {
 				out, err := exec.Exec(execCtx, command, 0)
@@ -195,7 +198,7 @@ func makeExecToolFull(r *Registry, sbCfg *SandboxConfig, envProvider SkillEnvPro
 		// to surface it instead of the user seeing host-shell `command
 		// not found` mysteries.
 		if useSandbox {
-			return "", fmt.Errorf("sandbox required but no executor available — check that the sandbox backend (docker / e2b) is reachable and the configured image (%q) can start", sbCfgImage(sbCfg))
+			return "", fmt.Errorf("sandbox required but no executor available — check that the sandbox backend (docker / e2b / boxlite) is reachable and can start executors")
 		}
 
 		cmd := exec.CommandContext(execCtx, "sh", "-c", command)
@@ -209,8 +212,14 @@ func makeExecToolFull(r *Registry, sbCfg *SandboxConfig, envProvider SkillEnvPro
 			skillEnv = resolveSkillEnv(args.Command, envProvider, skillDirs)
 		}
 		cmd.Env = buildSubprocessEnv(skillEnv)
+		if wd := workingDirForExec(r, ctx); wd != "" {
+			cmd.Dir = wd
+		}
 
 		output, err := cmd.CombinedOutput()
+		if r != nil {
+			r.syncWorkingDirToWorkspaceStore(ctx, workingDirForExec(r, ctx), r.projectIDFor(ctx), r.sessionIDFor(ctx))
+		}
 
 		result := string(output)
 		if err != nil {
@@ -219,16 +228,6 @@ func makeExecToolFull(r *Registry, sbCfg *SandboxConfig, envProvider SkillEnvPro
 
 		return result, nil
 	}
-}
-
-// sbCfgImage returns the sandbox image name for diagnostic error messages.
-// Returns "<unset>" so the user immediately sees that no image was even
-// configured (vs. configured-but-unreachable).
-func sbCfgImage(sbCfg *SandboxConfig) string {
-	if sbCfg == nil || sbCfg.Image == "" {
-		return "<unset>"
-	}
-	return sbCfg.Image
 }
 
 // resolveSkillEnv checks if the command path references a skill directory

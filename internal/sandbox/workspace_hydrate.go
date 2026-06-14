@@ -63,8 +63,8 @@ func hydrateWorkspace(ctx context.Context, ws workspace.Store, ex Executor, agen
 const defaultSandboxRoot = "/workspace"
 
 // sanitizeSandboxPath strips leading slashes / `..` segments so hydrated
-// keys can't escape /workspace even if the store somehow holds a malicious
-// path. Mirror of internal/workspace.LocalFS.resolvePath's logic.
+// keys can't escape /workspace even if the catalog view somehow contains a
+// malicious path.
 func sanitizeSandboxPath(p string) string {
 	clean := path.Clean("/" + p)
 	return strings.TrimPrefix(clean, "/")

@@ -60,18 +60,18 @@ type Attachment struct {
 //
 // Why three writes:
 //
-//   - Host workspace dir: covers the no-sandbox case (host exec uses this
-//     dir as cwd) AND the docker case (a.workspacePath is bind-mounted at
-//     /workspace inside the container).
+//   - Local materialized dir: covers the no-sandbox case (host exec uses
+//     the current scope's materialized dir as cwd) AND the docker case
+//     (that same dir is bind-mounted at /workspace inside the container).
 //   - workspace.Store.Put: durable handoff for E2B / multi-pod — the
 //     LifecyclePool's hydrate-on-create copies it into /workspace on the
 //     next sandbox spin-up.
 //   - sandbox executor.WriteFile: covers the E2B mid-session case where
 //     the sandbox is already hydrated and won't re-pull from the Store.
 //
-// Docker doesn't need the third write (bind mount makes host writes show
-// up instantly), but calling it is harmless. The host write is also
-// harmless for E2B (gateway-local bytes nobody reads).
+// Docker doesn't need the third write (bind mount makes local materialized
+// writes show up instantly), but calling it is harmless. The local write is
+// also harmless for E2B (gateway-local cache bytes nobody reads directly).
 func (a *Agent) WriteSessionAttachments(ctx context.Context, sessionID, projectID string, atts []Attachment) []string {
 	if len(atts) == 0 {
 		return nil
@@ -103,10 +103,10 @@ func (a *Agent) WriteSessionAttachments(ctx context.Context, sessionID, projectI
 		name := buildAttachmentName(att.Name, token, i, ext, used)
 		used[name] = struct{}{}
 
-		// 1. Host workspace dir (covers no-sandbox + docker via bind mount)
-		if a.workspacePath != "" {
-			full := filepath.Join(a.workspacePath, name)
-			if mkErr := os.MkdirAll(a.workspacePath, 0o755); mkErr == nil {
+		// 1. Local materialized dir (covers no-sandbox + docker via bind mount)
+		if dir := a.scopeWorkingDir(ctx, projectID, sessionID); dir != "" {
+			full := filepath.Join(dir, name)
+			if mkErr := os.MkdirAll(dir, 0o755); mkErr == nil {
 				if wErr := os.WriteFile(full, data, 0o644); wErr != nil {
 					slog.Warn("attachment host write failed", "agent", a.name, "session", sessionID, "path", full, "error", wErr)
 				}

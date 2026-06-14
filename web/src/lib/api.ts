@@ -686,7 +686,12 @@ export async function updateConfig(config: Record<string, unknown>) {
 // Workspace files listing — used to diff a turn's outputs so the chat
 // UI can surface produced files under the final reply.
 export interface WorkspaceFile {
+  id: string;
   path: string;
+  logicalPath?: string;
+  displayName?: string;
+  scopeKind?: string;
+  contentType?: string;
   size: number;
   modTime: number;
 }
@@ -1135,6 +1140,7 @@ export async function sendChatStream(
 }
 
 export interface UploadedFile {
+  id: string;
   path: string;
   size: number;
 }
@@ -1865,8 +1871,8 @@ export async function getAgentTokenUsage(
 // cookie, so <img src>, <a href>, and direct downloads authenticate by cookie
 // like every other API call. (Putting `?token=<bearer>` in a URL leaked a full
 // API credential via Referer, browser history, and reverse-proxy access logs.)
-export function fileUrl(agentId: string, path: string, download = false): string {
-  const encoded = path.split("/").map(encodeURIComponent).join("/");
+export function fileUrl(agentId: string, fileId: string, download = false): string {
+  const encoded = encodeURIComponent(fileId);
   const params = new URLSearchParams();
   if (download) params.set("download", "1");
   const qs = params.toString();

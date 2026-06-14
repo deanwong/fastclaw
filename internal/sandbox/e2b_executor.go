@@ -216,39 +216,11 @@ func (e *E2BExecutor) Hydrate(ctx context.Context) error {
 
 	workspaceCount := 0
 	if e.workspace != nil {
-		// For project chats, hydrate the whole project (List with
-		// session=""), so the chat sees sibling chats' files at
-		// /workspace/<other-sid>/... — same visibility docker gets
-		// from mounting projects/<pid>/ as the bind root. Loose chats
-		// stay scoped to their own session subtree.
-		listProject := e.projectID
-		listSession := e.sessionID
-		if e.projectID != "" {
-			listSession = ""
-		}
-		objs, err := e.workspace.List(ctx, e.agentID, listProject, listSession)
+		n, err := addMaterializedWorkspaceToBundle(ctx, bundle, e.workspace, e.agentID, e.projectID, e.sessionID)
 		if err != nil {
-			slog.Warn("e2b hydrate: workspace list", "agent", e.agentID, "project", e.projectID, "session", e.sessionID, "error", err)
+			slog.Warn("e2b hydrate: materialized workspace tar", "agent", e.agentID, "project", e.projectID, "session", e.sessionID, "error", err)
 		} else {
-			for _, obj := range objs {
-				rc, err := e.workspace.Get(ctx, e.agentID, listProject, listSession, obj.Path)
-				if err != nil {
-					slog.Warn("e2b hydrate: workspace get", "path", obj.Path, "error", err)
-					continue
-				}
-				data, rerr := io.ReadAll(rc)
-				rc.Close()
-				if rerr != nil {
-					slog.Warn("e2b hydrate: workspace read", "path", obj.Path, "error", rerr)
-					continue
-				}
-				rel := strings.TrimPrefix(obj.Path, "/")
-				if err := bundle.addBytes("workspace/"+rel, data, 0o644, obj.ModTime); err != nil {
-					slog.Warn("e2b hydrate: workspace tar", "path", obj.Path, "error", err)
-					continue
-				}
-				workspaceCount++
-			}
+			workspaceCount = n
 		}
 	}
 

@@ -258,34 +258,11 @@ func (e *BoxliteExecutor) Hydrate(ctx context.Context) error {
 
 	workspaceCount := 0
 	if e.workspace != nil {
-		listProject := e.projectID
-		listSession := e.sessionID
-		if e.projectID != "" {
-			listSession = ""
-		}
-		objs, err := e.workspace.List(ctx, e.agentID, listProject, listSession)
+		n, err := addMaterializedWorkspaceToBundle(ctx, bundle, e.workspace, e.agentID, e.projectID, e.sessionID)
 		if err != nil {
-			slog.Warn("boxlite hydrate: workspace list", "agent", e.agentID, "error", err)
+			slog.Warn("boxlite hydrate: materialized workspace tar", "agent", e.agentID, "project", e.projectID, "session", e.sessionID, "error", err)
 		} else {
-			for _, obj := range objs {
-				rc, err := e.workspace.Get(ctx, e.agentID, listProject, listSession, obj.Path)
-				if err != nil {
-					slog.Warn("boxlite hydrate: workspace get", "path", obj.Path, "error", err)
-					continue
-				}
-				data, rerr := io.ReadAll(rc)
-				rc.Close()
-				if rerr != nil {
-					slog.Warn("boxlite hydrate: workspace read", "path", obj.Path, "error", rerr)
-					continue
-				}
-				rel := strings.TrimPrefix(obj.Path, "/")
-				if err := bundle.addBytes("workspace/"+rel, data, 0o644, obj.ModTime); err != nil {
-					slog.Warn("boxlite hydrate: workspace tar", "path", obj.Path, "error", err)
-					continue
-				}
-				workspaceCount++
-			}
+			workspaceCount = n
 		}
 	}
 

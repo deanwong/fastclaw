@@ -1,12 +1,10 @@
-// Package workspace is the durable blob store for agent-generated artifacts
-// (generated PDFs/images/audio, downloaded files, intermediate data, ...).
+// Package workspace implements the catalog-backed workspace runtime used for
+// agent-generated artifacts (generated PDFs/images/audio, downloaded files,
+// intermediate data, ...).
 //
-// The two implementations currently shipped are:
-//   - LocalFS: writes under ~/.fastclaw/workspaces/<agent>/. Default; used by
-//     single-host deployments and keeps existing filesystem semantics intact.
-//   - S3: writes to any S3-compatible bucket (AWS S3, MinIO, R2, B2, ...).
-//     Required for stateless multi-pod deployments — any pod can read/write
-//     the same object even though the filesystem is pod-local.
+// Metadata lives in SQL via the catalog; file bytes live in a BlobStore
+// backend (local disk or S3-compatible object storage); runtime-visible trees
+// are materialized from catalog state.
 //
 // Keep this package free of runtime deps on tools/handlers so sandbox code
 // and agent code can share the same Store without pulling each other in.
@@ -19,25 +17,13 @@ import (
 	"time"
 )
 
-// Store is the durable artifact store. Implementations MUST be concurrency-
-// safe — two pods may hit the same key at once.
+// Store is the catalog-backed workspace facade used by the rest of the
+// application. Implementations MUST be concurrency-safe — two pods may hit the
+// same key at once.
 //
-// Paths are agent-relative (e.g. "report.pdf", "images/cover.png"). Absolute
-// paths are never passed in. Implementations are free to add their own
-// namespacing (bucket prefix, directory tree, ...) below the agent scope.
-//
-// projectID and sessionID together name the workspace folder for one
-// chat. projectID wins when both are set: every session inside a
-// project shares the same folder, which is the whole value of project
-// (notes/files persist across the project's chats). On disk:
-//
-//	projectID="", sessionID=""   → <root>/<agentID>/<path>
-//	projectID="", sessionID="x"  → <root>/<agentID>/sessions/x/<path>
-//	projectID="p", *             → <root>/<agentID>/projects/p/<path>
-//
-// List with both empty returns EVERY object under the agent regardless
-// of project/session — used by the admin file browser. List with a
-// specific scope returns only that subtree.
+// Paths are agent-relative logical or materialized paths (e.g. "report.pdf",
+// "images/cover.png", or for project chat views "session-id/report.pdf").
+// Absolute paths are never passed in.
 type Store interface {
 	Put(ctx context.Context, agentID, projectID, sessionID, path string, r io.Reader, size int64, contentType string) error
 
@@ -64,6 +50,12 @@ type Store interface {
 	SignedURL(ctx context.Context, agentID, projectID, sessionID, path string, ttl time.Duration) (string, error)
 }
 
+// MaterializedStore is implemented by stores that can provide a fully
+// materialized local workspace tree for a runtime view.
+type MaterializedStore interface {
+	MaterializeScope(ctx context.Context, agentID, projectID, sessionID string) (root string, revision int64, err error)
+}
+
 // ObjectInfo describes one stored object. Fields not known by a particular
 // backend are zero.
 type ObjectInfo struct {
@@ -76,7 +68,7 @@ type ObjectInfo struct {
 // Common errors. Implementations should wrap these with fmt.Errorf("%w: ...")
 // when adding context, so callers can still errors.Is() match.
 var (
-	ErrNotFound                = errors.New("workspace: object not found")
-	ErrSignedURLUnsupported    = errors.New("workspace: signed URLs not supported by this backend")
-	ErrMoveDestinationExists   = errors.New("workspace: move destination already exists")
+	ErrNotFound              = errors.New("workspace: object not found")
+	ErrSignedURLUnsupported  = errors.New("workspace: signed URLs not supported by this backend")
+	ErrMoveDestinationExists = errors.New("workspace: move destination already exists")
 )

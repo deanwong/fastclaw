@@ -170,7 +170,7 @@ type Gateway struct {
 	taskQueue   *taskqueue.Queue
 	store       store.Store
 	accounts    *users.Accounts
-	workspace   workspace.Store
+	workspace   *workspace.WorkspaceRuntime
 	sandboxPool sandbox.ExecutorPool
 	usage       usage.Meter
 	envCfg      *config.EnvConfig
@@ -194,8 +194,8 @@ func (g *Gateway) SetChatEvents(h *agent.EventHub) { g.chatEvents = h }
 // fired (and other async) outbound messages reach live dashboard tabs.
 func (g *Gateway) WebChannel() *channels.WebChannel { return g.webChan }
 
-// Workspace returns the durable artifact store.
-func (g *Gateway) Workspace() workspace.Store { return g.workspace }
+// Workspace returns the chat workspace runtime.
+func (g *Gateway) Workspace() *workspace.WorkspaceRuntime { return g.workspace }
 
 // Usage returns the per-tenant resource meter.
 func (g *Gateway) Usage() usage.Meter { return g.usage }
@@ -231,29 +231,10 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 	// Wire layer-3 agent config (per-agent overrides) to read from the DB.
 	config.AgentFileConfigLoader = makeStoreFirstAgentFileLoader(st)
 
-	// Object store for agent-produced artifacts. Object store config lives
-	// in system_settings for runtime-edited fields and FASTCLAW_OBJECT_STORE_*
-	// env vars for ops-managed overrides.
+	// Blob backend for workspace content. Catalog metadata lives in SQL;
+	// this config only selects where immutable bytes are stored.
 	osCfg := readObjectStoreCfg(st)
-	wsInner, err := workspace.Factory{
-		Type:         osCfg.Type,
-		LocalDir:     osCfg.Local.Root,
-		AccountID:    osCfg.AccountID,
-		AliyunIntern: osCfg.AliyunIntern,
-		S3: workspace.S3Config{
-			Endpoint:  osCfg.S3.Endpoint,
-			Region:    osCfg.S3.Region,
-			Bucket:    osCfg.S3.Bucket,
-			Prefix:    osCfg.S3.Prefix,
-			AccessKey: osCfg.S3.AccessKey,
-			SecretKey: osCfg.S3.SecretKey,
-			UseSSL:    osCfg.S3.UseSSL,
-		},
-	}.New(filepath.Join(homeDir, "workspaces"))
-	if err != nil {
-		return nil, fmt.Errorf("open object store: %w", err)
-	}
-	slog.Info("object store", "type", defaultStr(osCfg.Type, "local"))
+	slog.Info("workspace blob backend", "type", defaultStr(osCfg.Type, "local"))
 
 	// LLM token metering: SQLMeter UPSERTs into token_usage_daily on the
 	// same DB the Store opened, so admin reports survive restart. Falls
@@ -263,7 +244,14 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 	if dbs, ok := st.(*store.DBStore); ok {
 		meter = usage.NewSQLMeter(dbs.DB(), dbs.Dialect())
 	}
-	ws := wsInner
+	blobStore, err := workspace.NewConfiguredBlobStore(osCfg, filepath.Join(homeDir, "blobs"))
+	if err != nil {
+		return nil, fmt.Errorf("open workspace blob store: %w", err)
+	}
+	wsRuntime, err := workspace.NewRuntime(st, blobStore, filepath.Join(homeDir, "workspace-materialized"))
+	if err != nil {
+		return nil, fmt.Errorf("open workspace runtime: %w", err)
+	}
 
 	// holderID is the per-process identifier stamped into
 	// channel_leases.holder_id. Stable for the lifetime of this
@@ -334,7 +322,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 	// its own) need this — without a system-level pool, the per-user
 	// builder produced nil for those spaces and the agent's exec tool
 	// refused to run with "sandbox required but no executor available".
-	systemSandboxPool := buildSystemSandboxPool(readSystemSandboxCfg(st), ws)
+	systemSandboxPool := buildSystemSandboxPool(readSystemSandboxCfg(st), wsRuntime)
 
 	// Accounts service is used by the inbound routing loop to lazy-mint
 	// per-(channel, IM-sender) app_user rows so each chatter on an IM
@@ -349,10 +337,10 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		bus:         mb,
 		store:       st,
 		accounts:    accts,
-		workspace:   ws,
+		workspace:   wsRuntime,
 		usage:       meter,
 		sandboxPool: systemSandboxPool,
-		users:       newUserSpaceRegistry(mb, st, ws, meter, systemSandboxPool, pluginMgr),
+		users:       newUserSpaceRegistry(mb, st, wsRuntime.Store, meter, systemSandboxPool, pluginMgr),
 		chanMgr:     chanMgr,
 		webChan:     webChan,
 		scheduler:   scheduler,
@@ -425,7 +413,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		// workspace.Store, and ship them as MediaItems so IM channels
 		// can upload as photos. The textual placeholders are stripped
 		// from the body so users don't see the raw `![](...)` syntax.
-		text, items := splitMediaFromReply(ctx, g.workspace, task.AgentID, task.Message.ProjectID, task.Message.ChatID, reply)
+		text, items := splitMediaFromReply(ctx, g.workspace.Store, task.AgentID, task.Message.ProjectID, task.Message.ChatID, reply)
 		// Workspace fallback: list the session's files and attach
 		// every image whose mtime falls in this turn's window. Catches
 		// the case where the LLM emits a broken data URL (with
@@ -433,7 +421,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		// image-tool already saved the real file to /workspace. Dedupe
 		// by filename so we don't double-send anything
 		// splitMediaFromReply already resolved.
-		items = appendRecentWorkspaceMedia(ctx, g.workspace, task.AgentID, task.Message.ProjectID, task.Message.ChatID, turnStart, items)
+		items = appendRecentWorkspaceMedia(ctx, g.workspace.Store, task.AgentID, task.Message.ProjectID, task.Message.ChatID, turnStart, items)
 		// Web-streamed turns already delivered the reply via the hub.
 		// Skip the outbound push entirely when there's no media; with
 		// media, push with empty text so attachments still flow but
@@ -511,7 +499,7 @@ func (g *Gateway) EnsureAgent(ctx context.Context, userID, agentID string) error
 	if err != nil {
 		return err
 	}
-	return sp.EnsureAgent(ctx, g.store, g.bus, g.workspace, agentID)
+	return sp.EnsureAgent(ctx, g.store, g.bus, g.workspace.Store, agentID)
 }
 
 // IsCloudMode is retained for a few callers that still branch on it but
@@ -732,7 +720,7 @@ func registerChannelsFromStore(st store.Store, mb *bus.MessageBus, chanMgr *chan
 }
 
 // allChannelRows returns every channel row regardless of ownership —
-// system rows ('','') plus per-user, per-agent, and per-(user, agent)
+// system rows (”,”) plus per-user, per-agent, and per-(user, agent)
 // rows. The boot path needs the union so each owner's adapter is
 // hot-started; per-row routing is decided later at message-receipt
 // time via LookupChannelByCredential.

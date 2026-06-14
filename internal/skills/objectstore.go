@@ -16,10 +16,10 @@ import (
 // Skill bundles are static file trees that need to live on the local disk
 // for SkillsLoader to discover them, but in multi-pod deployments the
 // disk is pod-local. To make installs consistent across replicas we mirror
-// every installed skill into the shared object store and hydrate it back
+// every installed skill into the shared workspace store and hydrate it back
 // onto each pod's disk on startup / reload.
 //
-// Key layout under the workspace bucket:
+// Key layout under the workspace store:
 //
 //	<owner>/skills/<skillName>/<relFile>
 //
@@ -27,7 +27,7 @@ import (
 // platform-wide directory (`~/.fastclaw/skills/`).
 const (
 	// GlobalSkillOwner is the synthetic "agent ID" used as the prefix for
-	// globally-installed skills in the object store. A real agent can
+	// globally-installed skills in the workspace store. A real agent can
 	// never collide with it because agent names are validated to be lower
 	// alphanumeric + hyphens (see setup/handlers_agents.go:agentNameRE),
 	// so the leading underscore keeps this namespace separate.
@@ -61,12 +61,12 @@ func buildKey(skillName, relPath string) string {
 }
 
 // SyncSkillUp uploads every file under <rootDir>/<skillName>/ to the
-// object store under <owner>/skills/<skillName>/. Symlinks are followed
+// workspace store under <owner>/skills/<skillName>/. Symlinks are followed
 // (os.Lstat filter excludes them to avoid duplicating targets). Safe to
 // call after each install; existing keys are overwritten.
 func SyncSkillUp(ctx context.Context, ws workspace.Store, owner, skillName, rootDir string) error {
 	if ws == nil {
-		return nil // no object store configured — nothing to mirror
+		return nil // no workspace store configured — nothing to mirror
 	}
 	skillDir := filepath.Join(rootDir, skillName)
 	info, err := os.Stat(skillDir)
@@ -111,13 +111,13 @@ func SyncSkillUp(ctx context.Context, ws workspace.Store, owner, skillName, root
 	if walkErr != nil {
 		return walkErr
 	}
-	slog.Info("skill mirrored to object store",
+	slog.Info("skill mirrored to workspace store",
 		"owner", owner, "skill", skillName, "files", uploaded)
 	return nil
 }
 
 // MirrorSkillsUp uploads any local skill subdir under rootDir whose name
-// is absent from the object store under owner. Pairs with
+// is absent from the workspace store under owner. Pairs with
 // HydrateSkillsDown: hydrate-down brings remote→local at LoadSkills
 // entry, mirror-up catches anything the agent just wrote locally
 // (typically `npx skills add -g -y` into the per-user bind-mount) and
@@ -133,7 +133,7 @@ func MirrorSkillsUp(ctx context.Context, ws workspace.Store, owner, rootDir stri
 	}
 	objs, err := ws.List(ctx, owner, "", "")
 	if err != nil {
-		return fmt.Errorf("list object store skills for %s: %w", owner, err)
+		return fmt.Errorf("list workspace skills for %s: %w", owner, err)
 	}
 	prefix := skillsKeyPrefix + "/"
 	remoteSkills := make(map[string]bool)
@@ -168,7 +168,7 @@ func MirrorSkillsUp(ctx context.Context, ws workspace.Store, owner, rootDir stri
 		uploaded++
 	}
 	if uploaded > 0 {
-		slog.Info("mirrored new local skills to object store", "owner", owner, "count", uploaded)
+		slog.Info("mirrored new local skills to workspace store", "owner", owner, "count", uploaded)
 	}
 	return nil
 }
@@ -197,14 +197,14 @@ func DeleteSkillUp(ctx context.Context, ws workspace.Store, owner, skillName str
 		}
 		removed++
 	}
-	slog.Info("skill removed from object store",
+	slog.Info("skill removed from workspace store",
 		"owner", owner, "skill", skillName, "files", removed)
 	return nil
 }
 
-// HydrateSkillsDown mirrors every skill object under <owner>/skills/
+// HydrateSkillsDown mirrors every skill file under <owner>/skills/
 // into <rootDir>/ so SkillsLoader (filesystem scanner) sees the same set
-// of skills the object store has.
+// of skills the workspace store has.
 //
 // Two-way reconciliation:
 //  1. For every remote key, create/overwrite the local file (skipped when
@@ -215,7 +215,7 @@ func DeleteSkillUp(ctx context.Context, ws workspace.Store, owner, skillName str
 // `keepLocal` is an allow-list of skill folder names that must never be
 // pruned regardless of the remote state. The global-skills dir uses this
 // to protect bundled skills (installed from the embedded FS at startup,
-// never uploaded to the object store). Pass nil for per-agent dirs.
+// never uploaded to the workspace store). Pass nil for per-agent dirs.
 //
 // File-level divergence inside a surviving skill (remote dropped one file
 // from the bundle) is not reconciled; skills are replaced wholesale at
@@ -226,7 +226,7 @@ func HydrateSkillsDown(ctx context.Context, ws workspace.Store, owner, rootDir s
 	}
 	objs, err := ws.List(ctx, owner, "", "")
 	if err != nil {
-		return fmt.Errorf("list object store skills for %s: %w", owner, err)
+		return fmt.Errorf("list workspace skills for %s: %w", owner, err)
 	}
 	prefix := skillsKeyPrefix + "/"
 
@@ -315,14 +315,14 @@ func HydrateSkillsDown(ctx context.Context, ws workspace.Store, owner, rootDir s
 	}
 
 	if fetched > 0 || removed > 0 {
-		slog.Info("skills reconciled with object store",
+		slog.Info("skills reconciled with workspace store",
 			"owner", owner, "dir", rootDir, "fetched", fetched, "pruned", removed)
 	}
 	return nil
 }
 
 // ListRemoteSkillNames returns the unique skill folder names present in
-// the object store under <owner>/skills/. Used so the admin UI can show
+// the workspace store under <owner>/skills/. Used so the admin UI can show
 // all skills the agent owns even if this pod hasn't hydrated them yet.
 func ListRemoteSkillNames(ctx context.Context, ws workspace.Store, owner string) ([]string, error) {
 	if ws == nil {

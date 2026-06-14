@@ -107,8 +107,10 @@ func registerBashOutput(r *Registry) {
 		}
 		switch status {
 		case statusRunning:
+			r.syncWorkingDirToWorkspaceStore(ctx, s.workDir, s.projectID, s.sessionID)
 			sb.WriteString("[status] running")
 		case statusExited:
+			r.syncWorkingDirToWorkspaceStore(ctx, s.workDir, s.projectID, s.sessionID)
 			fmt.Fprintf(&sb, "[status] exited (code=%d)", code)
 			if exitErr != nil && code == -1 {
 				// abnormal: killed, IO error, etc.
@@ -149,6 +151,7 @@ func registerKillShell(r *Registry) {
 			return fmt.Sprintf("Already exited (code=%d).", code), nil
 		}
 		_ = s.kill()
+		r.syncWorkingDirToWorkspaceStore(ctx, s.workDir, s.projectID, s.sessionID)
 		return fmt.Sprintf("Sent kill to %s.", s.id), nil
 	})
 }

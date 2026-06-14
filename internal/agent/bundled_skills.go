@@ -25,9 +25,9 @@ const bundledHashFile = ".bundled-hash"
 
 // BundledSkillNames returns the folder names of every skill embedded in the
 // binary. Exposed so startup/reload code can protect these entries from
-// the object-store hydrator's "prune local-only dirs" step (bundled skills
-// aren't stored in the object store; they're always regenerated on startup
-// by InstallBundledSkills).
+// the shared-workspace skill hydrator's "prune local-only dirs" step
+// (bundled skills aren't stored there; they're always regenerated on
+// startup by InstallBundledSkills).
 func BundledSkillNames() []string {
 	entries, err := fs.ReadDir(bundledSkillsFS, "bundled_skills")
 	if err != nil {

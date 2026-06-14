@@ -1,0 +1,98 @@
+package workspace
+
+import (
+	"path"
+	"path/filepath"
+	"strings"
+)
+
+func scopeForIDs(agentID, projectID, sessionID string) ScopeRef {
+	switch {
+	case projectID != "" && sessionID != "":
+		return ScopeRef{Kind: ScopeKindProjectSession, AgentID: agentID, ProjectID: projectID, SessionID: sessionID}
+	case projectID != "":
+		return ScopeRef{Kind: ScopeKindProjectRoot, AgentID: agentID, ProjectID: projectID}
+	case sessionID != "":
+		return ScopeRef{Kind: ScopeKindSession, AgentID: agentID, SessionID: sessionID}
+	default:
+		return ScopeRef{Kind: ScopeKindAgentRoot, AgentID: agentID}
+	}
+}
+
+func viewForIDs(agentID, projectID, sessionID string) ViewRef {
+	switch {
+	case projectID != "" && sessionID != "":
+		return ViewRef{Kind: ViewKindProjectTree, AgentID: agentID, ProjectID: projectID, SessionID: sessionID}
+	case projectID != "":
+		return ViewRef{Kind: ViewKindProjectTree, AgentID: agentID, ProjectID: projectID}
+	case sessionID != "":
+		return ViewRef{Kind: ViewKindSession, AgentID: agentID, SessionID: sessionID}
+	default:
+		return ViewRef{Kind: ViewKindAgentTree, AgentID: agentID, ProjectID: projectID}
+	}
+}
+
+func aggregateScopesFor(scope ScopeRef) []ScopeRef {
+	out := []ScopeRef{{Kind: ScopeKindAgentTree, AgentID: scope.AgentID}}
+	if scope.ProjectID != "" {
+		out = append(out, ScopeRef{
+			Kind:      ScopeKindProjectTree,
+			AgentID:   scope.AgentID,
+			ProjectID: scope.ProjectID,
+		})
+	}
+	return out
+}
+
+func normalizeLogicalPath(p string) string {
+	clean := path.Clean("/" + strings.TrimSpace(p))
+	return strings.TrimPrefix(clean, "/")
+}
+
+func displayNameForPath(p string) string {
+	p = normalizeLogicalPath(p)
+	if p == "" {
+		return ""
+	}
+	return path.Base(p)
+}
+
+func materializedPathForFile(file *FileRecord, view ViewRef) string {
+	if file == nil {
+		return ""
+	}
+	switch {
+	case view.Kind == ViewKindAgentTree:
+		switch file.ScopeKind {
+		case ScopeKindProjectSession:
+			return path.Join("projects", file.ProjectID, file.SessionID, file.LogicalPath)
+		case ScopeKindProjectRoot:
+			return path.Join("projects", file.ProjectID, file.LogicalPath)
+		case ScopeKindSession:
+			return path.Join("sessions", file.SessionID, file.LogicalPath)
+		default:
+			return file.LogicalPath
+		}
+	case view.Kind == ViewKindProjectTree && file.ScopeKind == ScopeKindProjectSession:
+		return path.Join(file.SessionID, file.LogicalPath)
+	default:
+		return file.LogicalPath
+	}
+}
+
+func logicalPathFromLegacyPath(projectID, sessionID, p string) string {
+	p = filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(p), "/"))
+	if projectID != "" && sessionID != "" {
+		if strings.HasPrefix(p, sessionID+"/") {
+			return strings.TrimPrefix(p, sessionID+"/")
+		}
+	}
+	return p
+}
+
+func legacyPathForFile(file *FileRecord, view ViewRef) string {
+	if file == nil {
+		return ""
+	}
+	return materializedPathForFile(file, view)
+}

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	workspace2 "github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
 // DockerExecutor wraps DockerSandbox to implement Executor. The container
@@ -196,6 +198,7 @@ type DockerExecutorPool struct {
 	// workspaceRoot is FASTCLAW_HOME — each session gets a private mount
 	// rooted at workspaceRoot/workspaces/<agentID>/sessions/<sessionID>/.
 	workspaceRoot string
+	workspace     *workspace2.WorkspaceRuntime
 }
 
 // poolKey is the composite map key used by the executor pools. Every
@@ -225,7 +228,7 @@ func poolKey(agentID, projectID, sessionID string) string {
 func (p *DockerExecutorPool) Backend() string { return "docker" }
 
 // NewDockerExecutorPool creates a pool of Docker-backed executors.
-func NewDockerExecutorPool(image, workspaceRoot string, policy *Policy) *DockerExecutorPool {
+func NewDockerExecutorPool(image, workspaceRoot string, policy *Policy, ws *workspace2.WorkspaceRuntime) *DockerExecutorPool {
 	if image == "" {
 		image = "thinkany/fastclaw-sandbox:latest"
 	}
@@ -234,6 +237,7 @@ func NewDockerExecutorPool(image, workspaceRoot string, policy *Policy) *DockerE
 		image:         image,
 		policy:        policy,
 		workspaceRoot: workspaceRoot,
+		workspace:     ws,
 	}
 }
 
@@ -246,10 +250,11 @@ func (p *DockerExecutorPool) Get(ctx context.Context, agentID, projectID, sessio
 		return ex, nil
 	}
 
-	// Bind-mount layout. Project chats mount the project ROOT (so
-	// siblings show up under /workspace) and cwd into their own
-	// subdir, so relative writes default to the chat's files but
-	// reads/walks see the whole project. Mirrors workspace.LocalFS:
+	// Bind-mount layout. Project chats mount the materialized project
+	// root (so siblings show up under /workspace) and cwd into their
+	// own subdir, so relative writes default to the chat's files but
+	// reads/walks see the whole project. Mirrors the workspace
+	// materializer's project/session view semantics:
 	//
 	//   pid="p", sid="s" → mount projects/p/, workdir /workspace/s/
 	//   pid="",  sid="s" → mount sessions/s/,  workdir /workspace
@@ -261,20 +266,30 @@ func (p *DockerExecutorPool) Get(ctx context.Context, agentID, projectID, sessio
 	// FS mount, not the container.
 	workspace := filepath.Join(p.workspaceRoot, "workspaces", agentID)
 	var workdir string
+	if p.workspace != nil {
+		view := workspace2.ViewRef{Kind: workspace2.ViewKindAgentTree, AgentID: agentID, ProjectID: projectID, SessionID: sessionID}
+		switch {
+		case projectID != "" && sessionID != "":
+			view.Kind = workspace2.ViewKindProjectTree
+		case sessionID != "":
+			view.Kind = workspace2.ViewKindSession
+		}
+		root, _, err := p.workspace.Materializer.Materialize(ctx, view)
+		if err != nil {
+			return nil, fmt.Errorf("materialize workspace: %w", err)
+		}
+		workspace = root
+	}
 	switch {
 	case projectID != "" && sessionID != "":
-		workspace = filepath.Join(workspace, "projects", projectID)
 		workdir = "/workspace/" + sessionID
-		// Pre-create the per-chat subdir on disk so docker's `-w` lands
-		// in an existing path; Docker creates missing workdirs but
-		// only as root, leaving the agent unable to write later.
+	case projectID != "":
+	case sessionID != "":
+	}
+	if projectID != "" && sessionID != "" {
 		if err := os.MkdirAll(filepath.Join(workspace, sessionID), 0o755); err != nil {
 			return nil, fmt.Errorf("create chat workspace subdir: %w", err)
 		}
-	case projectID != "":
-		workspace = filepath.Join(workspace, "projects", projectID)
-	case sessionID != "":
-		workspace = filepath.Join(workspace, "sessions", sessionID)
 	}
 	if err := os.MkdirAll(workspace, 0o755); err != nil {
 		return nil, fmt.Errorf("create workspace dir %s: %w", workspace, err)
