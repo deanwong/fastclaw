@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"log/slog"
+
+	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
 // syncWorkingDirToWorkspaceStore upserts files from the current materialized
@@ -31,7 +33,7 @@ func (r *Registry) syncWorkingDirToWorkspaceStore(ctx context.Context, workDir, 
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if rel == ".fastclaw-materialized-ready" {
+		if workspace.IsMaterializedInternalFile(rel) {
 			return nil
 		}
 		data, err := os.ReadFile(path)

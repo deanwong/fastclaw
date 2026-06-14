@@ -150,6 +150,24 @@ func TestWorkspaceSyncUpsertsMaterializedFiles(t *testing.T) {
 	}
 }
 
+func TestWorkspaceSyncSkipsMaterializedInternalFiles(t *testing.T) {
+	ctx := context.Background()
+	store := newMemoryWorkspaceStore()
+	reg := NewRegistry(t.TempDir(), t.TempDir())
+	reg.SetWorkspaceStore(store, "agent-1")
+	workDir := t.TempDir()
+	// Simulate a stale marker from the older in-tree ready-file layout.
+	if err := os.WriteFile(filepath.Join(workDir, ".fastclaw-materialized-ready"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reg.syncWorkingDirToWorkspaceStore(ctx, workDir, "", "session-1")
+
+	if _, err := store.Get(ctx, "agent-1", "", "session-1", ".fastclaw-materialized-ready"); err == nil {
+		t.Fatalf("internal materialized marker was synced into workspace store")
+	}
+}
+
 type memoryWorkspaceObject struct {
 	path        string
 	content     []byte

@@ -13,9 +13,8 @@ import (
 )
 
 const (
-	retainSnapshotsPerView       = 3
-	materializedReadyFile        = ".fastclaw-materialized-ready"
-	materializedReadySidecarFile = ".fastclaw-materialized-ready"
+	retainSnapshotsPerView = 3
+	materializedReadyFile  = ".fastclaw-materialized-ready"
 )
 
 type Materializer struct {
@@ -154,7 +153,14 @@ func (m *Materializer) markMaterializedReady(root string) error {
 }
 
 func materializedReadyPath(root string) string {
-	return root + materializedReadySidecarFile
+	return root + materializedReadyFile
+}
+
+// IsMaterializedInternalFile reports whether rel is an implementation marker
+// from a materialized workspace cache. These files are never user workspace
+// content and must not be archived or synced back into the catalog.
+func IsMaterializedInternalFile(rel string) bool {
+	return filepath.ToSlash(rel) == materializedReadyFile
 }
 
 func (m *Materializer) writeSnapshot(ctx context.Context, view ViewRef, revision int64, root string) error {
@@ -209,7 +215,7 @@ func tarGzipDir(root string) ([]byte, error) {
 		if rel == "." {
 			return nil
 		}
-		if rel == materializedReadyFile {
+		if IsMaterializedInternalFile(rel) {
 			return nil
 		}
 		name := filepath.ToSlash(rel)
