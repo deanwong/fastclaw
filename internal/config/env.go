@@ -173,6 +173,8 @@ func LoadEnv() *EnvConfig {
 }
 
 // applyObjectStoreEnv reads FASTCLAW_OBJECT_STORE_* env vars into cfg.
+// FASTCLAW_OBJECT_STORE_LOCAL_ROOT is the local blob-store root, not the
+// runtime-visible workspace materialization directory.
 func applyObjectStoreEnv(cfg *Config) {
 	read := func(key string) string { return os.Getenv("FASTCLAW_OBJECT_STORE_" + key) }
 	if v := read("TYPE"); v != "" {

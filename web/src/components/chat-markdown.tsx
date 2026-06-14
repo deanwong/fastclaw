@@ -91,8 +91,7 @@ export function ChatMarkdown({
         if (url.startsWith("/workspace/")) rel = url.slice("/workspace/".length);
         else if (url.startsWith("workspace/")) rel = url.slice("workspace/".length);
         if (rel !== null) {
-          const scoped = sessionId ? `sessions/${sessionId}/${rel}` : rel;
-          return fileUrl(agentId, scoped, key === "href");
+          return fileUrl(agentId, rel, key === "href", sessionId ? { sessionId } : undefined);
         }
       }
       return defaultUrlTransform(url, key, node);

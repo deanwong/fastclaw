@@ -38,8 +38,6 @@ func (s *FileService) Upload(ctx context.Context, scope ScopeRef, logicalPath st
 	now := nowUTC()
 	fileID := nextID("wf")
 	blobID := nextID("wb")
-	versionID := nextID("wv")
-	storageKey := blobStorageKey(blobID)
 
 	tx, err := s.catalog.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -53,42 +51,51 @@ func (s *FileService) Upload(ctx context.Context, scope ScopeRef, logicalPath st
 	}
 	if existing != nil {
 		fileID = existing.ID
+		blobID = existing.CurrentBlobID
 	}
-	if err := s.blobs.PutBlob(ctx, storageKey, bytes.NewReader(data), int64(len(data)), contentType); err != nil {
-		return nil, err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO workspace_blobs (id, storage_key, size_bytes, sha256, etag, created_at)
-		 VALUES (`+s.catalog.ph(1)+`, `+s.catalog.ph(2)+`, `+s.catalog.ph(3)+`, `+s.catalog.ph(4)+`, `+s.catalog.ph(5)+`, `+s.catalog.ph(6)+`)`,
-		blobID, storageKey, int64(len(data)), sha, "", now); err != nil {
-		return nil, err
-	}
-	versionNo := int64(1)
-	if existing != nil && existing.CurrentVersionID != "" {
-		prev, err := s.catalog.getVersionByIDTx(ctx, tx, existing.CurrentVersionID)
-		if err == nil {
-			versionNo = prev.VersionNo + 1
+	storageKey := blobStorageKey(scope, logicalPath, fileID)
+	if existing != nil {
+		blob, err := s.catalog.getBlobByIDTx(ctx, tx, blobID)
+		if err != nil {
+			return nil, fmt.Errorf("workspace: get current blob %s: %w", blobID, err)
+		}
+		if blob.StorageKey != "" {
+			storageKey = blob.StorageKey
 		}
 	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO workspace_file_versions (id, file_id, version_no, blob_id, size_bytes, content_type, sha256, etag, created_at)
-		 VALUES (`+s.catalog.ph(1)+`, `+s.catalog.ph(2)+`, `+s.catalog.ph(3)+`, `+s.catalog.ph(4)+`, `+s.catalog.ph(5)+`, `+s.catalog.ph(6)+`, `+s.catalog.ph(7)+`, `+s.catalog.ph(8)+`, `+s.catalog.ph(9)+`)`,
-		versionID, fileID, versionNo, blobID, int64(len(data)), contentType, sha, "", now); err != nil {
+	writeInfo, err := s.blobs.PutBlob(ctx, storageKey, bytes.NewReader(data), int64(len(data)), contentType)
+	if err != nil {
 		return nil, err
 	}
+	etag := blobWriteETag(writeInfo)
+	backendVersionID := blobWriteBackendVersionID(writeInfo)
 	if existing == nil {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO workspace_files (id, agent_id, scope_kind, project_id, session_id, logical_path, display_name, current_version_id, created_at, updated_at, deleted_at)
+			`INSERT INTO workspace_blobs (id, storage_key, size_bytes, content_type, sha256, etag, backend_version_id, created_at, updated_at)
+			 VALUES (`+s.catalog.ph(1)+`, `+s.catalog.ph(2)+`, `+s.catalog.ph(3)+`, `+s.catalog.ph(4)+`, `+s.catalog.ph(5)+`, `+s.catalog.ph(6)+`, `+s.catalog.ph(7)+`, `+s.catalog.ph(8)+`, `+s.catalog.ph(9)+`)`,
+			blobID, storageKey, int64(len(data)), contentType, sha, etag, backendVersionID, now, now); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO workspace_files (id, agent_id, scope_kind, project_id, session_id, logical_path, display_name, current_blob_id, created_at, updated_at, deleted_at)
 			 VALUES (`+s.catalog.ph(1)+`, `+s.catalog.ph(2)+`, `+s.catalog.ph(3)+`, `+s.catalog.ph(4)+`, `+s.catalog.ph(5)+`, `+s.catalog.ph(6)+`, `+s.catalog.ph(7)+`, `+s.catalog.ph(8)+`, `+s.catalog.ph(9)+`, `+s.catalog.ph(10)+`, NULL)`,
-			fileID, scope.AgentID, string(scope.Kind), scope.ProjectID, scope.SessionID, logicalPath, displayNameForPath(logicalPath), versionID, now, now); err != nil {
+			fileID, scope.AgentID, string(scope.Kind), scope.ProjectID, scope.SessionID, logicalPath, displayNameForPath(logicalPath), blobID, now, now); err != nil {
 			return nil, err
 		}
 	} else {
 		if _, err := tx.ExecContext(ctx,
+			`UPDATE workspace_blobs
+			 SET size_bytes = `+s.catalog.ph(1)+`, content_type = `+s.catalog.ph(2)+`, sha256 = `+s.catalog.ph(3)+`,
+			     etag = `+s.catalog.ph(4)+`, backend_version_id = `+s.catalog.ph(5)+`, updated_at = `+s.catalog.ph(6)+`
+			 WHERE id = `+s.catalog.ph(7),
+			int64(len(data)), contentType, sha, etag, backendVersionID, now, blobID); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx,
 			`UPDATE workspace_files
-			 SET current_version_id = `+s.catalog.ph(1)+`, display_name = `+s.catalog.ph(2)+`, updated_at = `+s.catalog.ph(3)+`, deleted_at = NULL
+			 SET current_blob_id = `+s.catalog.ph(1)+`, display_name = `+s.catalog.ph(2)+`, updated_at = `+s.catalog.ph(3)+`, deleted_at = NULL
 			 WHERE id = `+s.catalog.ph(4),
-			versionID, displayNameForPath(logicalPath), now, existing.ID); err != nil {
+			blobID, displayNameForPath(logicalPath), now, existing.ID); err != nil {
 			return nil, err
 		}
 	}
@@ -115,6 +122,20 @@ func (s *FileService) Upload(ctx context.Context, scope ScopeRef, logicalPath st
 	return s.catalog.getFileByID(ctx, fileID)
 }
 
+func blobWriteETag(info *BlobWriteInfo) string {
+	if info == nil {
+		return ""
+	}
+	return info.ETag
+}
+
+func blobWriteBackendVersionID(info *BlobWriteInfo) string {
+	if info == nil {
+		return ""
+	}
+	return info.VersionID
+}
+
 func (s *FileService) ListView(ctx context.Context, view ViewRef) (int64, []FileRecord, error) {
 	headScope := ScopeRef{Kind: ScopeKindAgentTree, AgentID: view.AgentID, ProjectID: view.ProjectID, SessionID: view.SessionID}
 	switch view.Kind {
@@ -134,28 +155,24 @@ func (s *FileService) ListView(ctx context.Context, view ViewRef) (int64, []File
 	return head.Revision, files, nil
 }
 
-func (s *FileService) GetFile(ctx context.Context, fileID string) (*FileRecord, *FileVersionRecord, *BlobRecord, error) {
+func (s *FileService) GetFile(ctx context.Context, fileID string) (*FileRecord, *BlobRecord, error) {
 	file, err := s.catalog.getFileByID(ctx, fileID)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	version, err := s.catalog.getVersionByID(ctx, file.CurrentVersionID)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	blob, err := s.catalog.getBlobByID(ctx, version.BlobID)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	return file, version, blob, nil
-}
-
-func (s *FileService) OpenFile(ctx context.Context, fileID string) (*FileRecord, io.ReadCloser, error) {
-	file, _, blob, err := s.GetFile(ctx, fileID)
 	if err != nil {
 		return nil, nil, err
 	}
-	rc, err := s.blobs.GetBlob(ctx, blob.StorageKey)
+	blob, err := s.catalog.getBlobByID(ctx, file.CurrentBlobID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return file, blob, nil
+}
+
+func (s *FileService) OpenFile(ctx context.Context, fileID string) (*FileRecord, io.ReadCloser, error) {
+	file, blob, err := s.GetFile(ctx, fileID)
+	if err != nil {
+		return nil, nil, err
+	}
+	rc, err := s.blobs.GetBlob(ctx, blob.StorageKey, blob.BackendVersionID)
 	if err != nil {
 		return nil, nil, err
 	}

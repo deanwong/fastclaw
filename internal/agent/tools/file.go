@@ -194,7 +194,7 @@ func hostHomePath(path string) (string, bool) {
 		// so the read/write falls through to the sandbox executor instead
 		// of trying (and failing) on host disk where the path doesn't
 		// exist. Symmetric to the absolute-path guard below.
-		//   ~/.fastclaw/... — runtime internals (db, workspaces, …)
+		//   ~/.fastclaw/... — runtime internals (db, blobs, caches, …)
 		//   ~/.agents/...   — sandbox bind-mount target for npx skills.
 		//                     Host has these at <FASTCLAW_HOME>/users/<uid>/skills/,
 		//                     not under ~. After `ls ~/.agents/skills/<x>/` runs

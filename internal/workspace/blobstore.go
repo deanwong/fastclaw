@@ -3,10 +3,12 @@ package workspace
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base32"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -17,10 +19,16 @@ import (
 )
 
 type BlobStore interface {
-	PutBlob(ctx context.Context, key string, r io.Reader, size int64, contentType string) error
-	GetBlob(ctx context.Context, key string) (io.ReadCloser, error)
+	PutBlob(ctx context.Context, key string, r io.Reader, size int64, contentType string) (*BlobWriteInfo, error)
+	GetBlob(ctx context.Context, key, versionID string) (io.ReadCloser, error)
 	StatBlob(ctx context.Context, key string) (*ObjectInfo, error)
 	DeleteBlob(ctx context.Context, key string) error
+}
+
+type BlobWriteInfo struct {
+	ETag      string
+	VersionID string
+	Size      int64
 }
 
 func NewConfiguredBlobStore(cfg config.ObjectStoreCfg, localRoot string) (BlobStore, error) {
@@ -100,24 +108,27 @@ func NewLocalBlobStore(root string) *LocalBlobStore {
 	return &LocalBlobStore{root: root}
 }
 
-func (b *LocalBlobStore) PutBlob(ctx context.Context, key string, r io.Reader, _ int64, _ string) error {
+func (b *LocalBlobStore) PutBlob(ctx context.Context, key string, r io.Reader, _ int64, _ string) (*BlobWriteInfo, error) {
 	full, err := b.resolve(key)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		return err
+		return nil, err
 	}
 	f, err := os.OpenFile(full, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer f.Close()
-	_, err = io.Copy(f, r)
-	return err
+	written, err := io.Copy(f, r)
+	if err != nil {
+		return nil, err
+	}
+	return &BlobWriteInfo{Size: written}, nil
 }
 
-func (b *LocalBlobStore) GetBlob(ctx context.Context, key string) (io.ReadCloser, error) {
+func (b *LocalBlobStore) GetBlob(ctx context.Context, key, versionID string) (io.ReadCloser, error) {
 	full, err := b.resolve(key)
 	if err != nil {
 		return nil, err
@@ -181,15 +192,23 @@ func NewS3BlobStore(inner *S3) *S3BlobStore {
 	return &S3BlobStore{inner: inner}
 }
 
-func (b *S3BlobStore) PutBlob(ctx context.Context, key string, r io.Reader, size int64, contentType string) error {
-	_, err := b.inner.client.PutObject(ctx, b.inner.bucket, b.inner.withPrefix(key), r, size, minio.PutObjectOptions{
+func (b *S3BlobStore) PutBlob(ctx context.Context, key string, r io.Reader, size int64, contentType string) (*BlobWriteInfo, error) {
+	info, err := b.inner.client.PutObject(ctx, b.inner.bucket, b.inner.withPrefix(key), r, size, minio.PutObjectOptions{
 		ContentType: contentType,
 	})
-	return err
+	if err != nil {
+		return nil, err
+	}
+	return &BlobWriteInfo{
+		ETag:      info.ETag,
+		VersionID: info.VersionID,
+		Size:      info.Size,
+	}, nil
 }
 
-func (b *S3BlobStore) GetBlob(ctx context.Context, key string) (io.ReadCloser, error) {
-	obj, err := b.inner.client.GetObject(ctx, b.inner.bucket, b.inner.withPrefix(key), minio.GetObjectOptions{})
+func (b *S3BlobStore) GetBlob(ctx context.Context, key, versionID string) (io.ReadCloser, error) {
+	opts := minio.GetObjectOptions{VersionID: versionID}
+	obj, err := b.inner.client.GetObject(ctx, b.inner.bucket, b.inner.withPrefix(key), opts)
 	if err != nil {
 		return nil, mapS3Err(err)
 	}
@@ -221,20 +240,131 @@ func hashBytes(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func blobStorageKey(blobID string) string {
-	return "ws/blob/" + blobID
+func blobStorageKey(scope ScopeRef, logicalPath, fileID string) string {
+	parts := workspaceRelativeBlobPathParts(scope, logicalPath)
+	parts = append(parts, objectKeySegment(fileID))
+	return strings.Join(parts, "/")
 }
 
 func snapshotStorageKey(view ViewRef, revision int64) string {
-	parts := []string{"ws", "snapshot", string(view.Kind), view.AgentID}
-	if view.ProjectID != "" {
-		parts = append(parts, view.ProjectID)
-	}
-	if view.SessionID != "" {
-		parts = append(parts, view.SessionID)
-	}
-	parts = append(parts, fmt.Sprintf("%d", revision))
+	parts := []string{"workspace-snapshots", objectKeyViewKind(view.Kind)}
+	parts = append(parts, workspaceRelativeViewPathParts(view)...)
+	parts = append(parts, "revision", fmt.Sprintf("%d", revision), "snapshot")
 	return strings.Join(parts, "/")
+}
+
+func workspaceRelativeBlobPathParts(scope ScopeRef, logicalPath string) []string {
+	logicalPath = normalizeLogicalPath(logicalPath)
+	if scope.Kind == ScopeKindAgentRoot && strings.HasPrefix(logicalPath, "skills/") {
+		return skillWorkspaceRelativePathParts(scope.AgentID, strings.TrimPrefix(logicalPath, "skills/"))
+	}
+	return append(workspaceRelativeScopePathParts(scope), objectKeyDirSegments(path.Dir(logicalPath))...)
+}
+
+func workspaceRelativeScopePathParts(scope ScopeRef) []string {
+	parts := []string{objectKeySegment(scope.AgentID)}
+	switch scope.Kind {
+	case ScopeKindSession:
+		if scope.SessionID != "" {
+			parts = append(parts, "sessions", objectKeySegment(scope.SessionID))
+		}
+	case ScopeKindProjectRoot:
+		if scope.ProjectID != "" {
+			parts = append(parts, "projects", objectKeySegment(scope.ProjectID))
+		}
+	case ScopeKindProjectSession:
+		if scope.ProjectID != "" {
+			parts = append(parts, "projects", objectKeySegment(scope.ProjectID))
+		}
+		if scope.SessionID != "" {
+			parts = append(parts, objectKeySegment(scope.SessionID))
+		}
+	}
+	return parts
+}
+
+func workspaceRelativeViewPathParts(view ViewRef) []string {
+	parts := []string{objectKeySegment(view.AgentID)}
+	switch view.Kind {
+	case ViewKindSession:
+		if view.SessionID != "" {
+			parts = append(parts, "sessions", objectKeySegment(view.SessionID))
+		}
+	case ViewKindProjectTree:
+		if view.ProjectID != "" {
+			parts = append(parts, "projects", objectKeySegment(view.ProjectID))
+		}
+		if view.SessionID != "" {
+			parts = append(parts, "sessions", objectKeySegment(view.SessionID))
+		}
+	}
+	return parts
+}
+
+func skillWorkspaceRelativePathParts(owner, skillRelPath string) []string {
+	parts := []string{objectKeySegment(owner), "skills"}
+	return append(parts, objectKeyDirSegments(path.Dir(normalizeLogicalPath(skillRelPath)))...)
+}
+
+func objectKeyDirSegments(dir string) []string {
+	dir = normalizeLogicalPath(dir)
+	if dir == "" || dir == "." {
+		return nil
+	}
+	parts := strings.Split(dir, "/")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		out = append(out, objectKeySegment(part))
+	}
+	return out
+}
+
+func objectKeyViewKind(kind ViewKind) string {
+	return objectKeySegment(strings.ReplaceAll(string(kind), "_", "-"))
+}
+
+func objectKeySegment(segment string) string {
+	segment = strings.TrimSpace(segment)
+	if segment == "" {
+		return "empty"
+	}
+	for _, r := range segment {
+		if r > 127 {
+			return encodedObjectKeySegment(segment)
+		}
+	}
+	var b strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(segment) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+			lastDash = false
+		case r == '-':
+			if !lastDash {
+				b.WriteByte('-')
+				lastDash = true
+			}
+		default:
+			if !lastDash {
+				b.WriteByte('-')
+				lastDash = true
+			}
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		return encodedObjectKeySegment(segment)
+	}
+	return out
+}
+
+func encodedObjectKeySegment(segment string) string {
+	encoded := base32.HexEncoding.WithPadding(base32.NoPadding).EncodeToString([]byte(segment))
+	return "u-" + strings.ToLower(encoded)
 }
 
 func materializedRoot(base string, view ViewRef, revision int64) string {

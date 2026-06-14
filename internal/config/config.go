@@ -87,7 +87,8 @@ type StorageCfg struct {
 	AutoMigrate bool   `json:"autoMigrate,omitempty"`
 }
 
-// ObjectStoreCfg controls the object-storage backend.
+// ObjectStoreCfg controls where authoritative workspace blob bytes are stored.
+// It does not configure the runtime-visible materialized workspace tree.
 type ObjectStoreCfg struct {
 	Type         string              `json:"type,omitempty"`
 	Local        ObjectStoreLocalCfg `json:"local,omitempty"`
@@ -97,6 +98,9 @@ type ObjectStoreCfg struct {
 }
 
 type ObjectStoreLocalCfg struct {
+	// Root is the local-disk equivalent of an S3 bucket/prefix.
+	// Use a blob directory such as $FASTCLAW_HOME/blobs, not a workspace
+	// materialization/cache directory.
 	Root string `json:"root,omitempty"`
 }
 
@@ -698,19 +702,19 @@ func AgentHomeDir(agentID string) (string, error) {
 	return filepath.Join(home, "agents", agentID, "agent"), nil
 }
 
-// AgentWorkspaceDir returns the host-side working directory used by
-// no-sandbox exec mode and other local runtime conveniences:
-// ~/.fastclaw/workspaces/<agent_id>/. It is no longer the source of truth
-// for workspace metadata; catalog + blob + materializer own that.
-func AgentWorkspaceDir(agentID string) (string, error) {
+// AgentMaterializedWorkspaceDir returns the host-side working directory used
+// by no-sandbox exec mode and other local runtime conveniences. Workspace
+// source data lives in the catalog + blob store; this directory is a local,
+// rebuildable materialized view.
+func AgentMaterializedWorkspaceDir(agentID string) (string, error) {
 	if agentID == "" {
-		return "", errors.New("config.AgentWorkspaceDir: agentID is required")
+		return "", errors.New("config.AgentMaterializedWorkspaceDir: agentID is required")
 	}
 	home, err := HomeDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, "workspaces", agentID), nil
+	return filepath.Join(home, "workspace-materialized", "agents", agentID), nil
 }
 
 func expandPath(path string) string {
@@ -743,7 +747,7 @@ func (cfg *Config) MergedAgentConfig(entry AgentEntry) ResolvedAgent {
 	home, _ := AgentHomeDir(entry.ID)
 	workspace := expandPath(entry.Workspace)
 	if workspace == "" {
-		workspace, _ = AgentWorkspaceDir(entry.ID)
+		workspace, _ = AgentMaterializedWorkspaceDir(entry.ID)
 	}
 
 	resolved := ResolvedAgent{

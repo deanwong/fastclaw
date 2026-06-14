@@ -195,8 +195,8 @@ type DockerExecutorPool struct {
 	executors map[string]*DockerExecutor // key = poolKey(agentID, sessionID)
 	image     string
 	policy    *Policy
-	// workspaceRoot is FASTCLAW_HOME — each session gets a private mount
-	// rooted at workspaceRoot/workspaces/<agentID>/sessions/<sessionID>/.
+	// workspaceRoot is FASTCLAW_HOME. It is used for skill directories;
+	// workspace content is mounted from the catalog materializer.
 	workspaceRoot string
 	workspace     *workspace2.WorkspaceRuntime
 }
@@ -264,22 +264,23 @@ func (p *DockerExecutorPool) Get(ctx context.Context, agentID, projectID, sessio
 	// Per-chat per-container — even within the same project — so
 	// concurrent chats don't share shell state. The shared part is the
 	// FS mount, not the container.
-	workspace := filepath.Join(p.workspaceRoot, "workspaces", agentID)
-	var workdir string
-	if p.workspace != nil {
-		view := workspace2.ViewRef{Kind: workspace2.ViewKindAgentTree, AgentID: agentID, ProjectID: projectID, SessionID: sessionID}
-		switch {
-		case projectID != "" && sessionID != "":
-			view.Kind = workspace2.ViewKindProjectTree
-		case sessionID != "":
-			view.Kind = workspace2.ViewKindSession
-		}
-		root, _, err := p.workspace.Materializer.Materialize(ctx, view)
-		if err != nil {
-			return nil, fmt.Errorf("materialize workspace: %w", err)
-		}
-		workspace = root
+	if p.workspace == nil {
+		return nil, errors.New("docker sandbox requires workspace runtime")
 	}
+	workspace := ""
+	var workdir string
+	view := workspace2.ViewRef{Kind: workspace2.ViewKindAgentTree, AgentID: agentID, ProjectID: projectID, SessionID: sessionID}
+	switch {
+	case projectID != "" && sessionID != "":
+		view.Kind = workspace2.ViewKindProjectTree
+	case sessionID != "":
+		view.Kind = workspace2.ViewKindSession
+	}
+	root, _, err := p.workspace.Materializer.Materialize(ctx, view)
+	if err != nil {
+		return nil, fmt.Errorf("materialize workspace: %w", err)
+	}
+	workspace = root
 	switch {
 	case projectID != "" && sessionID != "":
 		workdir = "/workspace/" + sessionID

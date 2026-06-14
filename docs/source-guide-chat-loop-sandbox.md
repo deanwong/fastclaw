@@ -704,9 +704,9 @@ sequenceDiagram
 最关键的逻辑是：
 
 - 普通 session chat:
-  - 挂载 `workspaces/<agent>/sessions/<session>/`
+  - 挂载 catalog materializer 生成的 `workspace-materialized/session_view/.../<revision>/`
 - project chat:
-  - 挂载 `workspaces/<agent>/projects/<project>/`
+  - 挂载 catalog materializer 生成的 `workspace-materialized/project_tree_view/.../<revision>/`
   - `cwd` 设到 `/workspace/<session>`
 
 这样就能同时满足：

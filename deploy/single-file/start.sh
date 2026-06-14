@@ -18,7 +18,11 @@ FASTCLAW_DUMP_LLM_BODY=1
 # FASTCLAW_STORAGE_AUTO_MIGRATE=true
 
 FASTCLAW_OBJECT_STORE_TYPE=local
-FASTCLAW_OBJECT_STORE_LOCAL_ROOT=/app/fastclaw/workspaces
+
+# Local object store root for authoritative workspace blob bytes.
+# This is the local-disk equivalent of an S3 bucket/prefix, not the
+# runtime-visible workspace tree.
+FASTCLAW_OBJECT_STORE_LOCAL_ROOT=/app/fastclaw/blobs
 
 export FASTCLAW_HOME
 export FASTCLAW_PORT
@@ -41,6 +45,6 @@ export FASTCLAW_OBJECT_STORE_LOCAL_ROOT
 # export FASTCLAW_OBJECT_STORE_SECRETKEY=replace-me
 # export FASTCLAW_OBJECT_STORE_USESSL=true
 
-mkdir -p "${FASTCLAW_HOME}/skills" "${FASTCLAW_OBJECT_STORE_LOCAL_ROOT}"
+mkdir -p "${FASTCLAW_HOME}/skills" "${FASTCLAW_HOME}/workspace-materialized" "${FASTCLAW_OBJECT_STORE_LOCAL_ROOT}"
 
 exec fastclaw gateway "$@"

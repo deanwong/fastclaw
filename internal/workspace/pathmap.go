@@ -90,6 +90,33 @@ func logicalPathFromLegacyPath(projectID, sessionID, p string) string {
 	return p
 }
 
+func scopeAndLogicalPathFromStorePath(projectID, sessionID, p string) (string, string, string) {
+	p = filepath.ToSlash(strings.Trim(strings.TrimSpace(p), "/"))
+	if projectID != "" || sessionID != "" {
+		return projectID, sessionID, logicalPathFromLegacyPath(projectID, sessionID, p)
+	}
+	if strings.HasPrefix(p, "sessions/") {
+		rest := strings.TrimPrefix(p, "sessions/")
+		if sid, logicalPath, ok := strings.Cut(rest, "/"); ok {
+			return "", sid, logicalPath
+		}
+		return "", rest, ""
+	}
+	if strings.HasPrefix(p, "projects/") {
+		rest := strings.TrimPrefix(p, "projects/")
+		pid, afterProject, ok := strings.Cut(rest, "/")
+		if !ok {
+			return pid, "", ""
+		}
+		sid, logicalPath, hasSessionPath := strings.Cut(afterProject, "/")
+		if hasSessionPath && strings.HasPrefix(sid, "s-") {
+			return pid, sid, logicalPath
+		}
+		return pid, "", afterProject
+	}
+	return "", "", p
+}
+
 func legacyPathForFile(file *FileRecord, view ViewRef) string {
 	if file == nil {
 		return ""

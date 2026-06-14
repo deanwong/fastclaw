@@ -814,14 +814,14 @@ func (d *DBStore) migrateUsersAddAuthSource(ctx context.Context) error {
 	return nil
 }
 
-// migrateAgentFilesDropTemplate clears the legacy user_id='' template
+// migrateAgentFilesDropTemplate clears the legacy user_id=” template
 // rows from agent_files. Each row is reparented to the agent's owner
 // when no per-user row already exists for that (agent_id, filename) —
 // preserves existing content as the owner's personal copy. After this
 // pass the table holds (agent_id, real_user_id, filename) tuples only;
 // any "shared SOUL.md across all users" use case should live in a local
 // FS file at <agent_home>/<name>, which the runtime falls back to.
-// Idempotent: re-runs find no user_id='' rows and exit clean.
+// Idempotent: re-runs find no user_id=” rows and exit clean.
 func (d *DBStore) migrateAgentFilesDropTemplate(ctx context.Context) error {
 	rows, err := d.db.QueryContext(ctx,
 		`SELECT agent_files.agent_id, agent_files.filename, agent_files.content, agents.user_id
@@ -1531,33 +1531,23 @@ func (d *DBStore) migrationSQL() []string {
 			session_id TEXT NOT NULL DEFAULT '',
 			logical_path TEXT NOT NULL,
 			display_name TEXT NOT NULL,
-			current_version_id TEXT NOT NULL,
+			current_blob_id TEXT NOT NULL,
 			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			deleted_at TIMESTAMP NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_workspace_files_scope_path ON workspace_files (agent_id, scope_kind, project_id, session_id, logical_path)`,
 		`CREATE INDEX IF NOT EXISTS idx_workspace_files_scope_updated ON workspace_files (agent_id, scope_kind, project_id, session_id, updated_at)`,
-		`CREATE TABLE IF NOT EXISTS workspace_file_versions (
-			id TEXT PRIMARY KEY,
-			file_id TEXT NOT NULL,
-			version_no INTEGER NOT NULL,
-			blob_id TEXT NOT NULL,
-			size_bytes BIGINT NOT NULL DEFAULT 0,
-			content_type TEXT NOT NULL DEFAULT '',
-			sha256 TEXT NOT NULL DEFAULT '',
-			etag TEXT NOT NULL DEFAULT '',
-			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-		)`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_file_versions_no ON workspace_file_versions (file_id, version_no)`,
-		`CREATE INDEX IF NOT EXISTS idx_workspace_file_versions_blob ON workspace_file_versions (blob_id)`,
 		`CREATE TABLE IF NOT EXISTS workspace_blobs (
 			id TEXT PRIMARY KEY,
 			storage_key TEXT NOT NULL,
 			size_bytes BIGINT NOT NULL DEFAULT 0,
+			content_type TEXT NOT NULL DEFAULT '',
 			sha256 TEXT NOT NULL DEFAULT '',
 			etag TEXT NOT NULL DEFAULT '',
-			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+			backend_version_id TEXT NOT NULL DEFAULT '',
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_workspace_blobs_sha ON workspace_blobs (sha256)`,
 		`CREATE TABLE IF NOT EXISTS workspace_scope_heads (

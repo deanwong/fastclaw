@@ -96,11 +96,11 @@ func (m *Metered) LocalScopeDir(agentID, projectID, sessionID string) (string, b
 	return "", false
 }
 
-// LocalScoper is implemented by stores whose materialized view lives on the
-// local filesystem. A store that returns ok=true
-// commits to: "this path is on the same disk as the daemon and
-// safe to hand to `open`/`xdg-open`/`explorer`". Cloud stores
-// (S3, R2) return ok=false — there's no host-side path to reveal.
+// LocalScoper is implemented by stores that can expose a materialized
+// workspace view on the local filesystem. A store that returns ok=true
+// commits to: "this path is on the same disk as the daemon and safe to hand to
+// `open`/`xdg-open`/`explorer`". The blob backend may still be S3/R2; this is
+// only about the local cache/materialized tree.
 type LocalScoper interface {
 	LocalScopeDir(agentID, projectID, sessionID string) (string, bool)
 }

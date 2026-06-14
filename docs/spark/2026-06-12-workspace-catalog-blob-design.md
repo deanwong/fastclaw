@@ -170,7 +170,7 @@ Columns:
 - `session_id TEXT NOT NULL DEFAULT ''`
 - `logical_path TEXT NOT NULL`
 - `display_name TEXT NOT NULL`
-- `current_version_id TEXT NOT NULL`
+- `current_blob_id TEXT NOT NULL`
 - `created_at INTEGER/TIMESTAMP NOT NULL`
 - `updated_at INTEGER/TIMESTAMP NOT NULL`
 - `deleted_at INTEGER/TIMESTAMP NULL`
@@ -179,45 +179,31 @@ Notes:
 
 - `display_name` is typically the basename users see in UI.
 - `logical_path` is the full runtime path relative to scope.
+- `current_blob_id` points to the current catalog blob row. Historical content versions are owned by the blob backend, for example S3 object versioning.
 - `project_id` and `session_id` remain explicit columns rather than collapsing into a single scope key. This keeps the model aligned with current behavior and simplifies routing and aggregation.
-
-### Table: `workspace_file_versions`
-
-Represents content versions for a file.
-
-Columns:
-
-- `id TEXT PRIMARY KEY`
-- `file_id TEXT NOT NULL`
-- `version_no INTEGER NOT NULL`
-- `blob_id TEXT NOT NULL`
-- `size_bytes INTEGER NOT NULL`
-- `content_type TEXT NOT NULL`
-- `sha256 TEXT NOT NULL`
-- `etag TEXT NOT NULL DEFAULT ''`
-- `created_at INTEGER/TIMESTAMP NOT NULL`
-
-Notes:
-
-- Every overwrite creates a new version row.
-- Current file content is pointed to by `workspace_files.current_version_id`.
 
 ### Table: `workspace_blobs`
 
-Represents immutable stored objects.
+Represents the current backend object metadata for a catalog file.
 
 Columns:
 
 - `id TEXT PRIMARY KEY`
 - `storage_key TEXT NOT NULL`
 - `size_bytes INTEGER NOT NULL`
+- `content_type TEXT NOT NULL`
 - `sha256 TEXT NOT NULL`
 - `etag TEXT NOT NULL DEFAULT ''`
+- `backend_version_id TEXT NOT NULL DEFAULT ''`
 - `created_at INTEGER/TIMESTAMP NOT NULL`
+- `updated_at INTEGER/TIMESTAMP NOT NULL`
 
 Notes:
 
-- Multiple file versions may reference the same blob if dedup is enabled.
+- `storage_key` preserves the path structure under the conceptual workspace root. Non-ASCII path segments are encoded into an ASCII-safe segment, while the user-facing filename remains in the catalog.
+- The final object segment is the file id, so object keys remain ASCII-safe and stable across overwrites.
+- Every overwrite writes the same `storage_key`. If the backend returns a version id, it is stored in `backend_version_id` and used for reads.
+- The application does not maintain a separate version-history table. S3-compatible version history remains in S3.
 - Blob bytes live only in object storage.
 - In local mode, blob bytes live only in the managed local blob root.
 
@@ -300,10 +286,9 @@ Recommended indexes:
 - index on `(agent_id, project_id, session_id, updated_at)`
 - index on `(agent_id, project_id, session_id, logical_path)`
 
-### `workspace_file_versions`
+### `workspace_blobs`
 
-- unique index on `(file_id, version_no)`
-- index on `(blob_id)`
+- index on `(sha256)`
 
 ### `workspace_scope_events`
 
@@ -367,7 +352,7 @@ Each event includes:
 
 - `GET /api/agents/{agentId}/files/{fileId}`
 
-Server resolves `file_id` to the current version, then streams the corresponding blob.
+Server resolves `file_id` to the current blob row, then streams `storage_key` at the recorded backend version id when the backend supports versioned reads.
 
 ### Upload
 
@@ -437,13 +422,13 @@ Local mode is not a special-case legacy path. It must implement the same archite
 
 Suggested filesystem layout under `FASTCLAW_HOME`:
 
-- `blobs/<blob_id-or-sha>/...`
+- `<agent-or-owner>/<scope-path>/<logical-dir>/<file-id>`
 - `workspace-snapshots/<view>/<scope>/<revision>.tar.zst`
 - `workspace-materialized/<view>/<scope>/<revision>/...`
 
 The exact filenames may differ, but the key properties must hold:
 
-1. blob storage is opaque and separate from logical workspace paths
+1. blob storage object keys preserve the workspace-relative scope/path hierarchy where possible
 2. snapshot storage is separate from live materialized trees
 3. materialized workspace trees are disposable caches
 4. runtime-visible workspace paths are generated from catalog state, not reused as blob storage layout
@@ -452,10 +437,10 @@ The exact filenames may differ, but the key properties must hold:
 
 S3-compatible mode uses the same catalog and materializer logic, but stores:
 
-- blobs as immutable objects
+- blobs at stable object keys, overwritten in place so S3-compatible object versioning owns content history
 - snapshots as immutable objects
 
-It must not use object-store prefix layout as the source of truth for runtime file semantics.
+It must not use object-store prefix layout as the source of truth for runtime file semantics. Catalog remains authoritative for display names, logical paths, and the current backend version id.
 
 ## Revision Model
 

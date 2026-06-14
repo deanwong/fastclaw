@@ -10,6 +10,8 @@ type snapshotWorker struct {
 	materializer *Materializer
 	ch           chan ViewRef
 	stop         chan struct{}
+	done         chan struct{}
+	closeOnce    sync.Once
 	mu           sync.Mutex
 	pending      map[ViewRef]bool
 }
@@ -22,6 +24,7 @@ func newSnapshotWorker(materializer *Materializer) *snapshotWorker {
 		materializer: materializer,
 		ch:           make(chan ViewRef, 128),
 		stop:         make(chan struct{}),
+		done:         make(chan struct{}),
 		pending:      make(map[ViewRef]bool),
 	}
 	go w.loop()
@@ -33,6 +36,12 @@ func (w *snapshotWorker) Enqueue(view ViewRef) {
 		return
 	}
 	w.mu.Lock()
+	select {
+	case <-w.stop:
+		w.mu.Unlock()
+		return
+	default:
+	}
 	if w.pending[view] {
 		w.mu.Unlock()
 		return
@@ -41,12 +50,15 @@ func (w *snapshotWorker) Enqueue(view ViewRef) {
 	w.mu.Unlock()
 	select {
 	case w.ch <- view:
+	case <-w.stop:
+		w.clearPending(view)
 	default:
-		go func() { w.ch <- view }()
+		go w.enqueueWhenReady(view)
 	}
 }
 
 func (w *snapshotWorker) loop() {
+	defer close(w.done)
 	for {
 		var view ViewRef
 		select {
@@ -79,12 +91,24 @@ func (w *snapshotWorker) Close() {
 	if w == nil {
 		return
 	}
-	select {
-	case <-w.stop:
-		return
-	default:
+	w.closeOnce.Do(func() {
 		close(w.stop)
+	})
+	<-w.done
+}
+
+func (w *snapshotWorker) enqueueWhenReady(view ViewRef) {
+	select {
+	case w.ch <- view:
+	case <-w.stop:
+		w.clearPending(view)
 	}
+}
+
+func (w *snapshotWorker) clearPending(view ViewRef) {
+	w.mu.Lock()
+	delete(w.pending, view)
+	w.mu.Unlock()
 }
 
 func affectedViewsForScope(scope ScopeRef) []ViewRef {

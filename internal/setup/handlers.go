@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -1400,20 +1401,44 @@ func (s *Server) handleChatTodo(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// readWorkspaceFileBytes reads a single agent-relative file via the
-// catalog-backed workspace store. Bare path-string interface used only by the
-// todo endpoint — workspaceStore.Get expects (projectID, chatID) but here we
-// already baked them into the path, so pass empties.
+// readWorkspaceFileBytes reads a single agent-tree-relative file via the
+// catalog-backed workspace store. The catalog store expects scope columns
+// separately, so decode the legacy aggregate path before calling Get.
 func (s *Server) readWorkspaceFileBytes(ctx context.Context, agentID, relPath string) ([]byte, error) {
 	if s.workspaceStore == nil {
 		return nil, fmt.Errorf("no workspace store configured")
 	}
-	rc, err := s.workspaceStore.Get(ctx, agentID, "", "", relPath)
+	projectID, sessionID, logicalPath := workspaceScopeFromAggregatePath(relPath)
+	rc, err := s.workspaceStore.Get(ctx, agentID, projectID, sessionID, logicalPath)
 	if err != nil {
 		return nil, err
 	}
 	defer rc.Close()
 	return io.ReadAll(rc)
+}
+
+func workspaceScopeFromAggregatePath(relPath string) (projectID, sessionID, logicalPath string) {
+	clean := strings.Trim(strings.TrimSpace(filepath.ToSlash(relPath)), "/")
+	if strings.HasPrefix(clean, "sessions/") {
+		rest := strings.TrimPrefix(clean, "sessions/")
+		if session, path, ok := strings.Cut(rest, "/"); ok {
+			return "", session, path
+		}
+		return "", rest, ""
+	}
+	if strings.HasPrefix(clean, "projects/") {
+		rest := strings.TrimPrefix(clean, "projects/")
+		project, afterProject, ok := strings.Cut(rest, "/")
+		if !ok {
+			return project, "", ""
+		}
+		session, path, hasSessionPath := strings.Cut(afterProject, "/")
+		if hasSessionPath && strings.HasPrefix(session, "s-") {
+			return project, session, path
+		}
+		return project, "", afterProject
+	}
+	return "", "", clean
 }
 
 // parseTodoMarkdown extracts checkbox lines from a todo.md body and

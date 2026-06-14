@@ -96,6 +96,11 @@ interface ProducedFile {
   size?: number;
 }
 
+interface FileScope {
+  sessionId?: string;
+  projectId?: string;
+}
+
 interface UserAttachment {
   name: string;
   isImage: boolean;
@@ -271,6 +276,26 @@ function dedupeProducedFiles(files: ProducedFile[]): ProducedFile[] {
     }
   }
   return Array.from(byKey.values());
+}
+
+function findWorkspaceFileByProducedPath(files: WorkspaceFile[], path: string): WorkspaceFile | undefined {
+  const key = producedFileDedupeKey(path);
+  if (!key) return undefined;
+  return files.find((file) => producedFileDedupeKey(file.path) === key);
+}
+
+function hydrateProducedFileIDs(files: ProducedFile[], workspaceFiles: WorkspaceFile[]): ProducedFile[] {
+  return files.map((file) => {
+    if (file.id) return file;
+    const match = findWorkspaceFileByProducedPath(workspaceFiles, file.path);
+    if (!match) return file;
+    return {
+      ...file,
+      id: match.id,
+      path: match.path,
+      size: file.size ?? match.size,
+    };
+  });
 }
 
 function parseWrittenSize(result: string): number | undefined {
@@ -1665,10 +1690,9 @@ export function ChatScreen() {
         if (!shouldSurfaceWorkspaceFile(f.path)) continue;
         const key = `${f.size}|${f.modTime}`;
         if (preSnap.get(f.path) === key) continue; // unchanged
-        if (seenPaths.has(f.path)) continue;
         diffFiles.push({ id: f.id, path: f.path, size: f.size });
       }
-      const allFiles = dedupeProducedFiles([...turnFiles, ...diffFiles]);
+      const allFiles = dedupeProducedFiles(hydrateProducedFileIDs([...turnFiles, ...diffFiles], postTurnFiles));
       // Diagnostic: when sandbox-exec produces a file but the Files
       // panel doesn't show, we need to know whether the API returned
       // the file at all and where the diff dropped it. Cheap to keep.
@@ -2058,6 +2082,7 @@ export function ChatScreen() {
                         key={`files-${r.id}`}
                         agentId={selectedAgent}
                         files={r.files!}
+                        scope={{ sessionId, projectId: urlProjectId }}
                       />
                     ));
                   if (rounds.length === 1) {
@@ -2260,7 +2285,7 @@ export function ChatScreen() {
                       )}
                     </div>
                     {msg.files && msg.files.length > 0 && (
-                      <FilesPanel agentId={selectedAgent} files={msg.files} />
+                      <FilesPanel agentId={selectedAgent} files={msg.files} scope={{ sessionId, projectId: urlProjectId }} />
                     )}
                     <div
                       className={`flex items-center gap-1.5 mt-1 ${
@@ -3006,7 +3031,11 @@ function zipUrl(agentId: string, sessionId: string, projectId?: string): string 
   return `/api/agents/${agentId}/files.zip${qs ? "?" + qs : ""}`;
 }
 
-function FilesPanel({ agentId, files }: { agentId: string; files: ProducedFile[] }) {
+function producedFileURL(agentId: string, file: ProducedFile, download: boolean, scope?: FileScope): string {
+  return fileUrl(agentId, file.id || file.path, download, file.id ? undefined : scope);
+}
+
+function FilesPanel({ agentId, files, scope }: { agentId: string; files: ProducedFile[]; scope?: FileScope }) {
   const [previewing, setPreviewing] = useState<ProducedFile | null>(null);
   const uniqueFiles = useMemo(
     () => dedupeProducedFiles(files).filter((f) => shouldSurfaceWorkspaceFile(f.path)),
@@ -3023,7 +3052,7 @@ function FilesPanel({ agentId, files }: { agentId: string; files: ProducedFile[]
           {uniqueFiles.map((f) => {
             const { icon: Icon } = fileKind(f.path);
             const basename = f.path.split("/").pop() || f.path;
-            const downloadUrl = fileUrl(agentId, f.id, true);
+            const downloadUrl = producedFileURL(agentId, f, true, scope);
             return (
               <div
                 key={f.path}
@@ -3057,6 +3086,7 @@ function FilesPanel({ agentId, files }: { agentId: string; files: ProducedFile[]
         <FilePreview
           agentId={agentId}
           file={previewing}
+          scope={scope}
           onClose={() => setPreviewing(null)}
         />
       )}
@@ -3319,6 +3349,7 @@ function WorkspacePanel({
         <FilePreview
           agentId={agentId}
           file={previewing}
+          scope={{ sessionId, projectId }}
           onClose={() => setPreviewing(null)}
         />
       )}
@@ -3338,10 +3369,10 @@ function formatRelativeTime(ts?: number): string {
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-function FilePreview({ agentId, file, onClose }: { agentId: string; file: ProducedFile; onClose: () => void }) {
+function FilePreview({ agentId, file, scope, onClose }: { agentId: string; file: ProducedFile; scope?: FileScope; onClose: () => void }) {
   const { preview } = fileKind(file.path);
-  const src = fileUrl(agentId, file.id, false);
-  const downloadUrl = fileUrl(agentId, file.id, true);
+  const src = producedFileURL(agentId, file, false, scope);
+  const downloadUrl = producedFileURL(agentId, file, true, scope);
   const basename = file.path.split("/").pop() || file.path;
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);

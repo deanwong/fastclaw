@@ -140,9 +140,8 @@ type Agent struct {
 // Without this, an agent whose rc.Sandbox.Enabled=false but who got a
 // pool reference (attachSandboxToAgents wires the pool to ALL agents
 // once any one of them wants sandbox) ends up with exec routed through
-// the container while the prompt still advertises host paths — model
-// dutifully writes `/Users/.../workspaces/<id>/foo` which 404s inside
-// the container. The two states must agree.
+// the container while the prompt still advertises host paths. The two
+// states must agree.
 func (a *Agent) SetSandboxPool(p sandbox.ExecutorPool) {
 	a.sandboxPool = p
 	if a.ctxBuilder != nil {

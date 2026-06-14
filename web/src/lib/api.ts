@@ -1874,10 +1874,17 @@ export async function getAgentTokenUsage(
 // cookie, so <img src>, <a href>, and direct downloads authenticate by cookie
 // like every other API call. (Putting `?token=<bearer>` in a URL leaked a full
 // API credential via Referer, browser history, and reverse-proxy access logs.)
-export function fileUrl(agentId: string, fileId: string, download = false): string {
-  const encoded = encodeURIComponent(fileId);
+export function fileUrl(
+  agentId: string,
+  fileIdOrPath: string,
+  download = false,
+  opts?: { sessionId?: string; projectId?: string },
+): string {
+  const encoded = encodeURIComponent(fileIdOrPath);
   const params = new URLSearchParams();
   if (download) params.set("download", "1");
+  if (opts?.sessionId) params.set("sessionId", opts.sessionId);
+  if (opts?.projectId) params.set("projectId", opts.projectId);
   const qs = params.toString();
   return `/api/agents/${agentId}/files/${encoded}${qs ? "?" + qs : ""}`;
 }

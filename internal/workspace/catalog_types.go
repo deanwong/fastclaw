@@ -5,12 +5,12 @@ import "time"
 type ScopeKind string
 
 const (
-	ScopeKindAgentRoot    ScopeKind = "agent_root"
-	ScopeKindSession      ScopeKind = "session"
-	ScopeKindProjectRoot  ScopeKind = "project_root"
+	ScopeKindAgentRoot      ScopeKind = "agent_root"
+	ScopeKindSession        ScopeKind = "session"
+	ScopeKindProjectRoot    ScopeKind = "project_root"
 	ScopeKindProjectSession ScopeKind = "project_session"
-	ScopeKindProjectTree  ScopeKind = "project_tree"
-	ScopeKindAgentTree    ScopeKind = "agent_tree"
+	ScopeKindProjectTree    ScopeKind = "project_tree"
+	ScopeKindAgentTree      ScopeKind = "agent_tree"
 )
 
 type ViewKind string
@@ -45,41 +45,32 @@ type ViewRef struct {
 }
 
 type FileRecord struct {
-	ID               string
-	AgentID          string
-	ScopeKind        ScopeKind
-	ProjectID        string
-	SessionID        string
-	LogicalPath      string
-	DisplayName      string
-	CurrentVersionID string
-	SizeBytes        int64
-	ContentType      string
-	SHA256           string
-	UpdatedAt        time.Time
-	CreatedAt        time.Time
-	DeletedAt        *time.Time
-}
-
-type FileVersionRecord struct {
-	ID          string
-	FileID      string
-	VersionNo   int64
-	BlobID      string
-	SizeBytes   int64
-	ContentType string
-	SHA256      string
-	ETag        string
-	CreatedAt   time.Time
+	ID            string
+	AgentID       string
+	ScopeKind     ScopeKind
+	ProjectID     string
+	SessionID     string
+	LogicalPath   string
+	DisplayName   string
+	CurrentBlobID string
+	SizeBytes     int64
+	ContentType   string
+	SHA256        string
+	UpdatedAt     time.Time
+	CreatedAt     time.Time
+	DeletedAt     *time.Time
 }
 
 type BlobRecord struct {
-	ID         string
-	StorageKey string
-	SizeBytes  int64
-	SHA256     string
-	ETag       string
-	CreatedAt  time.Time
+	ID               string
+	StorageKey       string
+	SizeBytes        int64
+	ContentType      string
+	SHA256           string
+	ETag             string
+	BackendVersionID string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 type HeadRecord struct {

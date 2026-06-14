@@ -24,11 +24,13 @@ func (s *CatalogBackedStore) Put(ctx context.Context, agentID, projectID, sessio
 	if err != nil {
 		return err
 	}
-	_, err = s.service.Upload(ctx, scopeForIDs(agentID, projectID, sessionID), logicalPathFromLegacyPath(projectID, sessionID, p), data, contentType)
+	projectID, sessionID, logicalPath := scopeAndLogicalPathFromStorePath(projectID, sessionID, p)
+	_, err = s.service.Upload(ctx, scopeForIDs(agentID, projectID, sessionID), logicalPath, data, contentType)
 	return err
 }
 
 func (s *CatalogBackedStore) Get(ctx context.Context, agentID, projectID, sessionID, p string) (io.ReadCloser, error) {
+	projectID, sessionID, p = scopeAndLogicalPathFromStorePath(projectID, sessionID, p)
 	view := viewForIDs(agentID, projectID, sessionID)
 	file, err := s.service.ResolveByLogicalPath(ctx, view, p)
 	if err != nil {
@@ -39,6 +41,7 @@ func (s *CatalogBackedStore) Get(ctx context.Context, agentID, projectID, sessio
 }
 
 func (s *CatalogBackedStore) Stat(ctx context.Context, agentID, projectID, sessionID, p string) (*ObjectInfo, error) {
+	projectID, sessionID, p = scopeAndLogicalPathFromStorePath(projectID, sessionID, p)
 	view := viewForIDs(agentID, projectID, sessionID)
 	file, err := s.service.ResolveByLogicalPath(ctx, view, p)
 	if err != nil {
@@ -71,6 +74,7 @@ func (s *CatalogBackedStore) List(ctx context.Context, agentID, projectID, sessi
 }
 
 func (s *CatalogBackedStore) Delete(ctx context.Context, agentID, projectID, sessionID, p string) error {
+	projectID, sessionID, p = scopeAndLogicalPathFromStorePath(projectID, sessionID, p)
 	view := viewForIDs(agentID, projectID, sessionID)
 	file, err := s.service.ResolveByLogicalPath(ctx, view, p)
 	if err != nil {

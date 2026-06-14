@@ -91,10 +91,10 @@ func (c *CatalogStore) appendEvent(ctx context.Context, tx *sql.Tx, scope ScopeR
 
 func (c *CatalogStore) findFileByScopePath(ctx context.Context, tx *sql.Tx, scope ScopeRef, logicalPath string) (*FileRecord, error) {
 	q := `SELECT f.id, f.agent_id, f.scope_kind, f.project_id, f.session_id, f.logical_path, f.display_name,
-			f.current_version_id, COALESCE(v.size_bytes, 0), COALESCE(v.content_type, ''), COALESCE(v.sha256, ''),
+			f.current_blob_id, b.size_bytes, b.content_type, b.sha256,
 			f.updated_at, f.created_at, f.deleted_at
 		FROM workspace_files f
-		LEFT JOIN workspace_file_versions v ON v.id = f.current_version_id
+		JOIN workspace_blobs b ON b.id = f.current_blob_id
 		WHERE f.agent_id = ` + c.ph(1) + ` AND f.scope_kind = ` + c.ph(2) + `
 		  AND f.project_id = ` + c.ph(3) + ` AND f.session_id = ` + c.ph(4) + `
 		  AND f.logical_path = ` + c.ph(5) + ` AND f.deleted_at IS NULL`
@@ -104,10 +104,10 @@ func (c *CatalogStore) findFileByScopePath(ctx context.Context, tx *sql.Tx, scop
 
 func (c *CatalogStore) getFileByID(ctx context.Context, fileID string) (*FileRecord, error) {
 	q := `SELECT f.id, f.agent_id, f.scope_kind, f.project_id, f.session_id, f.logical_path, f.display_name,
-			f.current_version_id, COALESCE(v.size_bytes, 0), COALESCE(v.content_type, ''), COALESCE(v.sha256, ''),
+			f.current_blob_id, b.size_bytes, b.content_type, b.sha256,
 			f.updated_at, f.created_at, f.deleted_at
 		FROM workspace_files f
-		LEFT JOIN workspace_file_versions v ON v.id = f.current_version_id
+		JOIN workspace_blobs b ON b.id = f.current_blob_id
 		WHERE f.id = ` + c.ph(1)
 	row := c.db.QueryRowContext(ctx, q, fileID)
 	return scanFileRecord(row)
@@ -125,7 +125,7 @@ func scanFileRecord(scanner interface{ Scan(dest ...any) error }) (*FileRecord, 
 		&rec.SessionID,
 		&rec.LogicalPath,
 		&rec.DisplayName,
-		&rec.CurrentVersionID,
+		&rec.CurrentBlobID,
 		&rec.SizeBytes,
 		&rec.ContentType,
 		&rec.SHA256,
@@ -144,34 +144,33 @@ func scanFileRecord(scanner interface{ Scan(dest ...any) error }) (*FileRecord, 
 	return &rec, nil
 }
 
-func (c *CatalogStore) getVersionByID(ctx context.Context, versionID string) (*FileVersionRecord, error) {
-	row := c.db.QueryRowContext(ctx,
-		`SELECT id, file_id, version_no, blob_id, size_bytes, content_type, sha256, etag, created_at
-		 FROM workspace_file_versions WHERE id = `+c.ph(1), versionID)
-	return scanVersionRecord(row)
-}
-
-func (c *CatalogStore) getVersionByIDTx(ctx context.Context, tx *sql.Tx, versionID string) (*FileVersionRecord, error) {
-	row := tx.QueryRowContext(ctx,
-		`SELECT id, file_id, version_no, blob_id, size_bytes, content_type, sha256, etag, created_at
-		 FROM workspace_file_versions WHERE id = `+c.ph(1), versionID)
-	return scanVersionRecord(row)
-}
-
-func scanVersionRecord(scanner interface{ Scan(dest ...any) error }) (*FileVersionRecord, error) {
-	var rec FileVersionRecord
-	err := scanner.Scan(&rec.ID, &rec.FileID, &rec.VersionNo, &rec.BlobID, &rec.SizeBytes, &rec.ContentType, &rec.SHA256, &rec.ETag, &rec.CreatedAt)
-	if err != nil {
-		return nil, err
-	}
-	return &rec, nil
-}
-
 func (c *CatalogStore) getBlobByID(ctx context.Context, blobID string) (*BlobRecord, error) {
 	row := c.db.QueryRowContext(ctx,
-		`SELECT id, storage_key, size_bytes, sha256, etag, created_at FROM workspace_blobs WHERE id = `+c.ph(1), blobID)
+		`SELECT id, storage_key, size_bytes, content_type, sha256, etag, backend_version_id, created_at, updated_at
+		 FROM workspace_blobs WHERE id = `+c.ph(1), blobID)
+	return scanBlobRecord(row)
+}
+
+func (c *CatalogStore) getBlobByIDTx(ctx context.Context, tx *sql.Tx, blobID string) (*BlobRecord, error) {
+	row := tx.QueryRowContext(ctx,
+		`SELECT id, storage_key, size_bytes, content_type, sha256, etag, backend_version_id, created_at, updated_at
+		 FROM workspace_blobs WHERE id = `+c.ph(1), blobID)
+	return scanBlobRecord(row)
+}
+
+func scanBlobRecord(scanner interface{ Scan(dest ...any) error }) (*BlobRecord, error) {
 	var rec BlobRecord
-	err := row.Scan(&rec.ID, &rec.StorageKey, &rec.SizeBytes, &rec.SHA256, &rec.ETag, &rec.CreatedAt)
+	err := scanner.Scan(
+		&rec.ID,
+		&rec.StorageKey,
+		&rec.SizeBytes,
+		&rec.ContentType,
+		&rec.SHA256,
+		&rec.ETag,
+		&rec.BackendVersionID,
+		&rec.CreatedAt,
+		&rec.UpdatedAt,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -186,10 +185,10 @@ func (c *CatalogStore) listFilesForView(ctx context.Context, view ViewRef) ([]Fi
 	switch view.Kind {
 	case ViewKindProjectTree:
 		q = `SELECT f.id, f.agent_id, f.scope_kind, f.project_id, f.session_id, f.logical_path, f.display_name,
-				f.current_version_id, COALESCE(v.size_bytes, 0), COALESCE(v.content_type, ''), COALESCE(v.sha256, ''),
+				f.current_blob_id, b.size_bytes, b.content_type, b.sha256,
 				f.updated_at, f.created_at, f.deleted_at
 			FROM workspace_files f
-			LEFT JOIN workspace_file_versions v ON v.id = f.current_version_id
+			JOIN workspace_blobs b ON b.id = f.current_blob_id
 			WHERE f.agent_id = ` + c.ph(1) + ` AND f.project_id = ` + c.ph(2) + `
 			  AND f.deleted_at IS NULL
 			  AND (
@@ -200,20 +199,20 @@ func (c *CatalogStore) listFilesForView(ctx context.Context, view ViewRef) ([]Fi
 		args = []any{view.AgentID, view.ProjectID, string(ScopeKindProjectRoot), string(ScopeKindProjectSession), view.SessionID, view.SessionID}
 	case ViewKindSession:
 		q = `SELECT f.id, f.agent_id, f.scope_kind, f.project_id, f.session_id, f.logical_path, f.display_name,
-				f.current_version_id, COALESCE(v.size_bytes, 0), COALESCE(v.content_type, ''), COALESCE(v.sha256, ''),
+				f.current_blob_id, b.size_bytes, b.content_type, b.sha256,
 				f.updated_at, f.created_at, f.deleted_at
 			FROM workspace_files f
-			LEFT JOIN workspace_file_versions v ON v.id = f.current_version_id
+			JOIN workspace_blobs b ON b.id = f.current_blob_id
 			WHERE f.agent_id = ` + c.ph(1) + ` AND f.session_id = ` + c.ph(2) + `
 			  AND f.scope_kind = ` + c.ph(3) + ` AND f.deleted_at IS NULL
 			ORDER BY f.logical_path`
 		args = []any{view.AgentID, view.SessionID, string(ScopeKindSession)}
 	default:
 		q = `SELECT f.id, f.agent_id, f.scope_kind, f.project_id, f.session_id, f.logical_path, f.display_name,
-				f.current_version_id, COALESCE(v.size_bytes, 0), COALESCE(v.content_type, ''), COALESCE(v.sha256, ''),
+				f.current_blob_id, b.size_bytes, b.content_type, b.sha256,
 				f.updated_at, f.created_at, f.deleted_at
 			FROM workspace_files f
-			LEFT JOIN workspace_file_versions v ON v.id = f.current_version_id
+			JOIN workspace_blobs b ON b.id = f.current_blob_id
 			WHERE f.agent_id = ` + c.ph(1) + ` AND f.deleted_at IS NULL
 			ORDER BY f.project_id, f.session_id, f.logical_path`
 		args = []any{view.AgentID}

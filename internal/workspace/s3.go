@@ -10,9 +10,8 @@ import (
 )
 
 // S3 is the low-level S3-compatible blob backend used by the workspace
-// catalog runtime. Logical workspace paths do NOT map onto object keys:
-// higher layers generate opaque blob/snapshot keys and pass them through
-// withPrefix.
+// catalog runtime. Higher layers generate workspace-relative, ASCII-safe
+// object keys and pass them through withPrefix.
 type S3 struct {
 	client *minio.Client
 	bucket string

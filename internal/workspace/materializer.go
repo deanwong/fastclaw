@@ -113,7 +113,7 @@ func (m *Materializer) hydrateFromSnapshot(ctx context.Context, view ViewRef, re
 	if snap.Revision != revision {
 		return ErrNotFound
 	}
-	rc, err := m.service.blobs.GetBlob(ctx, snap.StorageKey)
+	rc, err := m.service.blobs.GetBlob(ctx, snap.StorageKey, "")
 	if err != nil {
 		return err
 	}
@@ -138,7 +138,7 @@ func (m *Materializer) writeSnapshot(ctx context.Context, view ViewRef, revision
 	if err != nil {
 		return err
 	}
-	if err := m.service.blobs.PutBlob(ctx, key, bytes.NewReader(data), int64(len(data)), "application/gzip"); err != nil {
+	if _, err := m.service.blobs.PutBlob(ctx, key, bytes.NewReader(data), int64(len(data)), "application/gzip"); err != nil {
 		return err
 	}
 	return m.service.catalog.upsertSnapshot(ctx, view, revision, key, int64(len(data)))
@@ -279,10 +279,9 @@ func untarGzipToDir(r io.Reader, root string) error {
 }
 
 func (m *Materializer) openByRecord(ctx context.Context, file *FileRecord) (io.ReadCloser, error) {
-	_, version, blob, err := m.service.GetFile(ctx, file.ID)
+	_, blob, err := m.service.GetFile(ctx, file.ID)
 	if err != nil {
 		return nil, err
 	}
-	_ = version
-	return m.service.blobs.GetBlob(ctx, blob.StorageKey)
+	return m.service.blobs.GetBlob(ctx, blob.StorageKey, blob.BackendVersionID)
 }

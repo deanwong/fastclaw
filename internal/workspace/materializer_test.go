@@ -40,7 +40,7 @@ func TestMaterializer_RehydratesFromSnapshotWhenLocalTreeMissing(t *testing.T) {
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.RemoveAll(filepath.Join(blobRoot, "ws", "blob")); err != nil {
+	if err := os.RemoveAll(filepath.Join(blobRoot, "agt")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -101,7 +101,7 @@ func TestMaterializer_PrunesOldSnapshots(t *testing.T) {
 	view := ViewRef{Kind: ViewKindSession, AgentID: "agt", SessionID: "sess"}
 	for i := int64(1); i <= int64(retainSnapshotsPerView+2); i++ {
 		key := snapshotStorageKey(view, i)
-		if err := blobStore.PutBlob(ctx, key, bytes.NewReader([]byte{byte('a' + i)}), 1, "application/gzip"); err != nil {
+		if _, err := blobStore.PutBlob(ctx, key, bytes.NewReader([]byte{byte('a' + i)}), 1, "application/gzip"); err != nil {
 			t.Fatal(err)
 		}
 		if err := st.upsertSnapshot(ctx, view, i, key, 1); err != nil {

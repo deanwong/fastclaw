@@ -241,7 +241,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 	config.AgentFileConfigLoader = makeStoreFirstAgentFileLoader(st)
 
 	// Blob backend for workspace content. Catalog metadata lives in SQL;
-	// this config only selects where immutable bytes are stored.
+	// this config only selects where authoritative file bytes are stored.
 	osCfg := readObjectStoreCfg(st)
 	slog.Info("workspace blob backend", "type", defaultStr(osCfg.Type, "local"))
 
