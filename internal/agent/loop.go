@@ -752,13 +752,15 @@ func (a *Agent) streamChatToResponse(ctx context.Context, messages []provider.Me
 			rawAssistant = raw
 		}
 	}
-	return &provider.Response{
+	resp := &provider.Response{
 		Content:      contentBuilder.String(),
 		ToolCalls:    toolCalls,
 		Thinking:     thinking,
 		Usage:        streamUsage,
 		RawAssistant: rawAssistant,
-	}, nil
+	}
+	a.maybeRecoverToolCalls(resp)
+	return resp, nil
 }
 
 // HookRegistry returns the agent's hook registry for external hook registration.
@@ -2757,15 +2759,23 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 					}
 				}
 				a.meterTokens(ctx, sess.Key(), streamUsage)
-				msg := provider.Message{Role: "assistant", Content: full.String(), Thinking: thinking}
+				resp := &provider.Response{
+					Content:      full.String(),
+					Thinking:     thinking,
+					Usage:        streamUsage,
+					RawAssistant: rawAssistant,
+				}
+				a.maybeRecoverToolCalls(resp)
+				emitEvent(ctx, ChatEvent{Type: "content", Data: map[string]any{"content": resp.Content}})
+				msg := provider.Message{Role: "assistant", Content: resp.Content, Thinking: resp.Thinking}
 				switch {
-				case len(rawAssistant) > 0:
+				case len(resp.RawAssistant) > 0:
 					// Provider already serialized the assistant message
 					// in its wire format (e.g. OpenAI/DeepSeek with
 					// reasoning_content). Persist verbatim so the next
 					// turn replays it byte-identically — required for
 					// DeepSeek thinking mode.
-					msg.RawAssistant = rawAssistant
+					msg.RawAssistant = resp.RawAssistant
 				case thinking != "":
 					// Anthropic extended thinking: pack {thinking, signature}
 					// as a content-block so the next turn can echo it back.
@@ -2916,20 +2926,27 @@ func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.
 			}
 		}
 		a.meterTokens(ctx, sess.Key(), streamUsage)
-		content := full.String()
+		resp := &provider.Response{
+			Content:      full.String(),
+			Thinking:     thinking,
+			Usage:        streamUsage,
+			RawAssistant: rawAssistant,
+		}
+		a.maybeRecoverToolCalls(resp)
+		content := resp.Content
 		if content == "" {
 			content = fmt.Sprintf("I've reached the maximum number of tool iterations (%d) and couldn't synthesize a final response. The work above represents what I gathered before hitting the limit.", a.maxToolIterations)
 		}
 		finalMsg := provider.Message{
 			Role:      "assistant",
 			Content:   content,
-			Thinking:  thinking,
+			Thinking:  resp.Thinking,
 			Metadata:  capMeta,
 			Timestamp: time.Now().UnixMilli(),
 		}
 		switch {
-		case len(rawAssistant) > 0:
-			finalMsg.RawAssistant = rawAssistant
+		case len(resp.RawAssistant) > 0:
+			finalMsg.RawAssistant = resp.RawAssistant
 		case thinking != "":
 			if raw, err := json.Marshal(map[string]string{
 				"type":      "thinking",

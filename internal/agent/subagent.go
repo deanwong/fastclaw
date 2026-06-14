@@ -8,9 +8,9 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
 	"github.com/fastclaw-ai/fastclaw/internal/observability"
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
-	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
 )
 
 // subagentDefaultTimeout caps the wall time one subagent can spend on
@@ -92,11 +92,7 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 	defer cancel()
 	ctx = subCtx
 	subTurn := a.registry.NewTurnState()
-	if parentTurn := tools.TurnStateFromContext(ctx); parentTurn != nil {
-		subTurn.SkillDirs = parentTurn.SkillDirs
-		subTurn.SkillsSummary = parentTurn.SkillsSummary
-		subTurn.Executor = parentTurn.Executor
-	}
+	inheritSubagentTurnState(subTurn, tools.TurnStateFromContext(ctx))
 	ctx = tools.WithTurnState(ctx, subTurn)
 
 	systemPrompt := a.ctxBuilder.WithSkillsSummary(subTurn.SkillsSummary).BuildSystemPrompt() + subagentSystemSuffix()
@@ -274,6 +270,22 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 		return fmt.Sprintf("[subagent reached %d-iteration limit without producing a final answer]", maxIterations), nil
 	}
 	return finalResp.Content, nil
+}
+
+func inheritSubagentTurnState(dst, src *tools.TurnState) {
+	if dst == nil || src == nil {
+		return
+	}
+	dst.SessionID = src.SessionID
+	dst.ProjectID = src.ProjectID
+	dst.MessageChannel = src.MessageChannel
+	dst.MessageChatID = src.MessageChatID
+	dst.GoalSessionKey = src.GoalSessionKey
+	dst.ChatterUserID = src.ChatterUserID
+	dst.CallerIsAdmin = src.CallerIsAdmin
+	dst.Executor = src.Executor
+	dst.SkillDirs = append([]string(nil), src.SkillDirs...)
+	dst.SkillsSummary = src.SkillsSummary
 }
 
 // subagentSystemSuffix is appended to the agent's normal system prompt
