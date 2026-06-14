@@ -295,6 +295,31 @@ type Config struct {
 	Memory        MemoryCfg                  `json:"memory,omitempty"`
 	Privacy       PrivacyCfg                 `json:"privacy,omitempty"`
 	SkillsLearner SkillsLearnerCfg           `json:"skillsLearner,omitempty"`
+	Observability ObservabilityCfg           `json:"observability,omitempty"`
+}
+
+// ObservabilityCfg holds Langfuse / OTel observability settings.
+// Can be set via system_settings in the DB or overridden by
+// FASTCLAW_OBSERVABILITY_* / FASTCLAW_LANGFUSE_* environment variables.
+type ObservabilityCfg struct {
+	Enabled      bool    `json:"enabled,omitempty"`
+	Exporter     string  `json:"exporter,omitempty"`
+	OTLPEndpoint string  `json:"otlpEndpoint,omitempty"`
+	Environment  string  `json:"environment,omitempty"`
+	ServiceName  string  `json:"serviceName,omitempty"`
+	SampleRatio  float64 `json:"sampleRatio,omitempty"`
+	TraceLink    bool    `json:"traceLink,omitempty"`
+	// Langfuse-specific fields.
+	LangfuseBaseURL   string `json:"langfuseBaseUrl,omitempty"`
+	LangfusePublicKey string `json:"langfusePublicKey,omitempty"`
+	LangfuseSecretKey string `json:"langfuseSecretKey,omitempty"`
+	// Capture options.
+	CaptureInput    bool `json:"captureInput,omitempty"`
+	CaptureOutput   bool `json:"captureOutput,omitempty"`
+	CaptureToolArgs bool `json:"captureToolArgs,omitempty"`
+	// Redaction options.
+	RedactionMode   string `json:"redactionMode,omitempty"`
+	MaxCaptureBytes int    `json:"maxCaptureBytes,omitempty"`
 }
 
 // ModelCost holds pricing info for a model.

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/config"
+	"github.com/fastclaw-ai/fastclaw/internal/enterpriseauth"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 	"github.com/fastclaw-ai/fastclaw/internal/users"
 )
@@ -35,7 +36,7 @@ type Identity struct {
 	UserID string
 	Role   string
 
-	// AuthMethod is "session" or "apikey".
+	// AuthMethod is "session", "apikey", or "gateway".
 	AuthMethod string
 
 	// APIKeyID is set when AuthMethod=="apikey". APIKeyType is one of
@@ -150,9 +151,11 @@ func FromContext(ctx context.Context) (Identity, bool) {
 
 // Resolver loads accounts, apikeys, and web sessions from the store.
 type Resolver struct {
-	store    store.Store
-	apikeys  *users.APIKeys
-	accounts *users.Accounts
+	store               store.Store
+	apikeys             *users.APIKeys
+	accounts            *users.Accounts
+	gatewayChain        *enterpriseauth.ResolverChain
+	gatewayUserResolver *enterpriseauth.UserResolver
 }
 
 // NewResolver returns a resolver bound to the platform store.
@@ -168,7 +171,15 @@ func NewResolver(st store.Store) (*Resolver, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Resolver{store: st, apikeys: ak, accounts: ac}, nil
+	eur, err := enterpriseauth.NewUserResolver(st)
+	if err != nil {
+		return nil, err
+	}
+	return &Resolver{store: st, apikeys: ak, accounts: ac, gatewayUserResolver: eur}, nil
+}
+
+func (r *Resolver) SetGatewayChain(chain *enterpriseauth.ResolverChain) {
+	r.gatewayChain = chain
 }
 
 // IssueSession creates a web session for userID and returns the cookie.
@@ -284,6 +295,7 @@ const EndUserHeader = "X-Fastclaw-End-User"
 
 // ErrUnauthorized is returned when no valid credential is present.
 var ErrUnauthorized = errors.New("unauthorized")
+var ErrUserNotFound = errors.New("user not found")
 
 // extract returns the bearer token (if any) and session cookie SID (if
 // any) from a request. A `?token=` query param is also accepted, but
@@ -348,6 +360,10 @@ func (r *Resolver) Middleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		ident, err := r.resolve(req)
 		if err != nil {
+			if errors.Is(err, ErrUserNotFound) {
+				writeUserNotFound(w)
+				return
+			}
 			writeUnauthorized(w)
 			return
 		}
@@ -370,6 +386,13 @@ func (r *Resolver) Optional(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (r *Resolver) resolve(req *http.Request) (Identity, error) {
+	if ident, matched, err := r.resolveGateway(req); matched {
+		if err != nil {
+			return Identity{}, err
+		}
+		return r.finishIdentity(req, ident), nil
+	}
+
 	bearer, sid := extract(req)
 
 	var ident Identity
@@ -389,6 +412,38 @@ func (r *Resolver) resolve(req *http.Request) (Identity, error) {
 	return Identity{}, ErrUnauthorized
 
 done:
+	return r.finishIdentity(req, ident), nil
+}
+
+func (r *Resolver) resolveGateway(req *http.Request) (Identity, bool, error) {
+	if r == nil || r.gatewayChain == nil || r.gatewayUserResolver == nil {
+		return Identity{}, false, nil
+	}
+	workcode, matched, err := r.gatewayChain.Resolve(req)
+	if !matched {
+		return Identity{}, false, nil
+	}
+	if err != nil {
+		return Identity{}, true, ErrUnauthorized
+	}
+	account, err := r.gatewayUserResolver.Resolve(req.Context(), workcode)
+	if err != nil {
+		if errors.Is(err, enterpriseauth.ErrUserNotFound) || errors.Is(err, store.ErrNotFound) {
+			return Identity{}, true, ErrUserNotFound
+		}
+		if errors.Is(err, enterpriseauth.ErrUserDisabled) {
+			return Identity{}, true, ErrUnauthorized
+		}
+		return Identity{}, true, err
+	}
+	return Identity{
+		UserID:     account.ID,
+		Role:       account.Role,
+		AuthMethod: "gateway",
+	}, true, nil
+}
+
+func (r *Resolver) finishIdentity(req *http.Request, ident Identity) Identity {
 	// actAs is reserved for super_admin and only applies to session
 	// callers (apikey impersonation would defeat the apikey ACL).
 	if act := req.URL.Query().Get("actAs"); act != "" {
@@ -408,7 +463,7 @@ done:
 			ident = next
 		}
 	}
-	return ident, nil
+	return ident
 }
 
 // RequireSuperAdmin returns a middleware that 403s any non-super-admin
@@ -473,6 +528,12 @@ func writeUnauthorized(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusUnauthorized)
 	w.Write([]byte(`{"ok":false,"error":"unauthorized"}`))
+}
+
+func writeUserNotFound(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusUnauthorized)
+	w.Write([]byte(`{"ok":false,"error":"user not found"}`))
 }
 
 func writeForbidden(w http.ResponseWriter, msg string) {

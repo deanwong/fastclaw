@@ -10,6 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiFetch, getAgent, updateAgent, type AgentDetail } from "@/lib/api";
 import { useAgentIdFromURL } from "@/hooks/use-agent-id";
+import { useLocale } from "@/i18n";
 
 // AgentProfilePanel is the "Profile" tab inside the Settings dialog —
 // the same fields the admin Edit Agent dialog at /agents/page.tsx
@@ -21,6 +22,7 @@ import { useAgentIdFromURL } from "@/hooks/use-agent-id";
 
 export default function AgentProfilePanel() {
   const agentId = useAgentIdFromURL();
+  const { t } = useLocale();
   const [agent, setAgent] = React.useState<AgentDetail | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
@@ -144,7 +146,7 @@ export default function AgentProfilePanel() {
   if (!agent) {
     return (
       <div className="p-6 max-w-3xl">
-        <p className="text-sm text-muted-foreground">Agent not found.</p>
+    <p className="text-sm text-muted-foreground">{t("agent.profile.notFound")}</p>
       </div>
     );
   }
@@ -160,11 +162,11 @@ export default function AgentProfilePanel() {
     <div className="p-6 max-w-3xl space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-2xl font-semibold tracking-tight">Profile</h2>
+          <h2 className="text-2xl font-semibold tracking-tight">{t("agent.profile.title")}</h2>
           <p className="text-sm text-muted-foreground mt-1">
             {isOwner
-              ? "Update your agent's name, description, and avatar."
-              : "Read-only — only the agent owner can edit these fields."}
+              ? t("agent.profile.subtitle")
+              : t("agent.profile.subtitleReadOnly")}
           </p>
         </div>
         {isOwner && (
@@ -175,11 +177,11 @@ export default function AgentProfilePanel() {
             className={saved ? "border-emerald-500/30 text-emerald-600" : ""}
           >
             {saved ? (
-              <><Check className="h-4 w-4 mr-2" /> Saved</>
+              <><Check className="h-4 w-4 mr-2" /> {t("agent.profile.saved")}</>
             ) : saving ? (
-              <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> Saving...</>
+              <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> {t("agent.profile.saving")}</>
             ) : (
-              <><Save className="h-4 w-4 mr-2" /> Save</>
+              <><Save className="h-4 w-4 mr-2" /> {t("agent.profile.save")}</>
             )}
           </Button>
         )}
@@ -199,7 +201,7 @@ export default function AgentProfilePanel() {
             onClick={() => isOwner && fileInputRef.current?.click()}
             disabled={!isOwner}
             className="group relative flex size-20 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-dashed bg-muted/40 transition hover:bg-muted disabled:cursor-not-allowed"
-            aria-label="Upload avatar"
+            aria-label={t("agent.profile.uploadAvatar")}
           >
             <AgentAvatarImg src={avatarSrc} />
             <input
@@ -212,7 +214,7 @@ export default function AgentProfilePanel() {
             />
           </button>
           <div className="flex-1 space-y-2">
-            <Label htmlFor="agent-profile-name">Name</Label>
+            <Label htmlFor="agent-profile-name">{t("agent.profile.nameLabel")}</Label>
             <Input
               id="agent-profile-name"
               value={name}
@@ -220,7 +222,7 @@ export default function AgentProfilePanel() {
                 setName(e.target.value);
                 setError(null);
               }}
-              placeholder="My Helper"
+              placeholder={t("agent.profile.namePlaceholder")}
               disabled={!isOwner}
             />
             <p className="text-xs text-muted-foreground">
@@ -233,12 +235,12 @@ export default function AgentProfilePanel() {
         </div>
 
         <div className="space-y-2">
-          <Label htmlFor="agent-profile-desc">Description</Label>
+          <Label htmlFor="agent-profile-desc">{t("agent.profile.descriptionLabel")}</Label>
           <Textarea
             id="agent-profile-desc"
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            placeholder="What's this agent for?"
+            placeholder={t("agent.profile.descriptionPlaceholder")}
             rows={3}
             disabled={!isOwner}
           />
@@ -249,12 +251,12 @@ export default function AgentProfilePanel() {
         <div className="flex items-start justify-between gap-4">
           <div className="space-y-1">
             <Label htmlFor="agent-profile-public" className="text-sm font-medium">
-              Public access
+              {t("agents.publicAccess")}
             </Label>
             <p className="text-xs text-muted-foreground">
               {isPublic
-                ? "Anyone with the link can chat. Their history stays private to them."
-                : "Only you can use this agent."}
+                ? t("agents.publicAccessOn")
+                : t("agents.publicAccessOff")}
             </p>
           </div>
           <Switch
@@ -297,12 +299,12 @@ export default function AgentProfilePanel() {
               {linkCopied ? (
                 <>
                   <Check className="h-4 w-4 mr-1.5" />
-                  Copied
+                  {t("agents.copied")}
                 </>
               ) : (
                 <>
                   <Copy className="h-4 w-4 mr-1.5" />
-                  Copy
+                  {t("agents.copyLink")}
                 </>
               )}
             </Button>

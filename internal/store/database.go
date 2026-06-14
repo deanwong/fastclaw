@@ -102,6 +102,9 @@ func (d *DBStore) Migrate(ctx context.Context) error {
 	if err := d.migrateUsersAppUserCols(ctx); err != nil {
 		return fmt.Errorf("migrate users app_user cols: %w", err)
 	}
+	if err := d.migrateUsersAddAuthSource(ctx); err != nil {
+		return fmt.Errorf("migrate users.auth_source: %w", err)
+	}
 	if err := d.migrateAPIKeysAddType(ctx); err != nil {
 		return fmt.Errorf("migrate apikeys.type: %w", err)
 	}
@@ -796,14 +799,29 @@ func (d *DBStore) migrateUsersAppUserCols(ctx context.Context) error {
 	return nil
 }
 
-// migrateAgentFilesDropTemplate clears the legacy user_id=” template
+func (d *DBStore) migrateUsersAddAuthSource(ctx context.Context) error {
+	has, err := d.tableHasColumn(ctx, "users", "auth_source")
+	if err != nil {
+		return err
+	}
+	if has {
+		return nil
+	}
+	if _, err := d.db.ExecContext(ctx,
+		`ALTER TABLE users ADD COLUMN auth_source TEXT NOT NULL DEFAULT 'local'`); err != nil {
+		return fmt.Errorf("add auth_source: %w", err)
+	}
+	return nil
+}
+
+// migrateAgentFilesDropTemplate clears the legacy user_id='' template
 // rows from agent_files. Each row is reparented to the agent's owner
 // when no per-user row already exists for that (agent_id, filename) —
 // preserves existing content as the owner's personal copy. After this
 // pass the table holds (agent_id, real_user_id, filename) tuples only;
 // any "shared SOUL.md across all users" use case should live in a local
 // FS file at <agent_home>/<name>, which the runtime falls back to.
-// Idempotent: re-runs find no user_id=” rows and exit clean.
+// Idempotent: re-runs find no user_id='' rows and exit clean.
 func (d *DBStore) migrateAgentFilesDropTemplate(ctx context.Context) error {
 	rows, err := d.db.QueryContext(ctx,
 		`SELECT agent_files.agent_id, agent_files.filename, agent_files.content, agents.user_id
@@ -1165,6 +1183,7 @@ func (d *DBStore) migrationSQL() []string {
 			display_name TEXT NOT NULL DEFAULT '',
 			role TEXT NOT NULL DEFAULT 'user',
 			status TEXT NOT NULL DEFAULT 'active',
+			auth_source TEXT NOT NULL DEFAULT 'local',
 			apikey_id TEXT NOT NULL DEFAULT '',
 			external_id TEXT NOT NULL DEFAULT '',
 			avatar_url TEXT NOT NULL DEFAULT '',
@@ -1201,6 +1220,19 @@ func (d *DBStore) migrationSQL() []string {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_apikeys_user ON apikeys (user_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_apikeys_key_hash ON apikeys (key_hash)`,
+		`CREATE TABLE IF NOT EXISTS external_identities (
+			provider TEXT NOT NULL,
+			external_id TEXT NOT NULL,
+			user_id TEXT NOT NULL,
+			status TEXT NOT NULL DEFAULT '',
+			profile_json TEXT NOT NULL DEFAULT '',
+			last_synced_at TIMESTAMP,
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (provider, external_id)
+		)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_external_identities_user ON external_identities (provider, user_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_external_identities_lookup ON external_identities (user_id)`,
 		`CREATE TABLE IF NOT EXISTS apikey_agents (
 			apikey_id TEXT NOT NULL,
 			agent_id TEXT NOT NULL,
@@ -1587,14 +1619,28 @@ func scanErr(err error) error {
 
 // userColumns is the canonical select list — keep ordering aligned with
 // the Scan calls below so adding a column means editing both lines.
-const userColumns = `id, username, email, password_hash, display_name, role, status, apikey_id, external_id, avatar_url, agent_quota, created_at, updated_at`
+const userColumns = `id, username, email, password_hash, display_name, role, status, auth_source, apikey_id, external_id, avatar_url, agent_quota, created_at, updated_at`
+
+const externalIdentityColumns = `provider, external_id, user_id, status, profile_json, last_synced_at, created_at, updated_at`
 
 func scanUser(scanner interface{ Scan(dest ...any) error }) (*UserRecord, error) {
 	var u UserRecord
-	if err := scanner.Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &u.DisplayName, &u.Role, &u.Status, &u.APIKeyID, &u.ExternalID, &u.AvatarURL, &u.AgentQuota, &u.CreatedAt, &u.UpdatedAt); err != nil {
+	if err := scanner.Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &u.DisplayName, &u.Role, &u.Status, &u.AuthSource, &u.APIKeyID, &u.ExternalID, &u.AvatarURL, &u.AgentQuota, &u.CreatedAt, &u.UpdatedAt); err != nil {
 		return nil, err
 	}
 	return &u, nil
+}
+
+func scanExternalIdentity(scanner interface{ Scan(dest ...any) error }) (*ExternalIdentityRecord, error) {
+	var rec ExternalIdentityRecord
+	var lastSynced sql.NullTime
+	if err := scanner.Scan(&rec.Provider, &rec.ExternalID, &rec.UserID, &rec.Status, &rec.ProfileJSON, &lastSynced, &rec.CreatedAt, &rec.UpdatedAt); err != nil {
+		return nil, err
+	}
+	if lastSynced.Valid {
+		rec.LastSyncedAt = lastSynced.Time
+	}
+	return &rec, nil
 }
 
 func (d *DBStore) CreateUser(ctx context.Context, u *UserRecord) error {
@@ -1603,11 +1649,14 @@ func (d *DBStore) CreateUser(ctx context.Context, u *UserRecord) error {
 		u.CreatedAt = now
 	}
 	u.UpdatedAt = now
+	if u.AuthSource == "" {
+		u.AuthSource = "local"
+	}
 	_, err := d.db.ExecContext(ctx,
-		fmt.Sprintf(`INSERT INTO users (id, username, email, password_hash, display_name, role, status, apikey_id, external_id, avatar_url, agent_quota, created_at, updated_at)
-			VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)`,
-			d.ph(1), d.ph(2), d.ph(3), d.ph(4), d.ph(5), d.ph(6), d.ph(7), d.ph(8), d.ph(9), d.ph(10), d.ph(11), d.ph(12), d.ph(13)),
-		u.ID, u.Username, u.Email, u.PasswordHash, u.DisplayName, u.Role, u.Status, u.APIKeyID, u.ExternalID, u.AvatarURL, u.AgentQuota, u.CreatedAt, u.UpdatedAt)
+		fmt.Sprintf(`INSERT INTO users (id, username, email, password_hash, display_name, role, status, auth_source, apikey_id, external_id, avatar_url, agent_quota, created_at, updated_at)
+			VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)`,
+			d.ph(1), d.ph(2), d.ph(3), d.ph(4), d.ph(5), d.ph(6), d.ph(7), d.ph(8), d.ph(9), d.ph(10), d.ph(11), d.ph(12), d.ph(13), d.ph(14)),
+		u.ID, u.Username, u.Email, u.PasswordHash, u.DisplayName, u.Role, u.Status, u.AuthSource, u.APIKeyID, u.ExternalID, u.AvatarURL, u.AgentQuota, u.CreatedAt, u.UpdatedAt)
 	return err
 }
 
@@ -1651,6 +1700,62 @@ func (d *DBStore) GetUserByExternal(ctx context.Context, apikeyID, externalID st
 	return u, nil
 }
 
+func (d *DBStore) GetExternalIdentity(ctx context.Context, provider, externalID string) (*ExternalIdentityRecord, error) {
+	if provider == "" || externalID == "" {
+		return nil, ErrNotFound
+	}
+	row := d.db.QueryRowContext(ctx,
+		fmt.Sprintf(`SELECT `+externalIdentityColumns+` FROM external_identities WHERE provider = %s AND external_id = %s LIMIT 1`,
+			d.ph(1), d.ph(2)),
+		provider, externalID)
+	rec, err := scanExternalIdentity(row)
+	if err != nil {
+		return nil, scanErr(err)
+	}
+	return rec, nil
+}
+
+func (d *DBStore) UpsertExternalIdentity(ctx context.Context, rec *ExternalIdentityRecord) error {
+	if rec == nil {
+		return errors.New("store.UpsertExternalIdentity: record is required")
+	}
+	now := time.Now().UTC()
+	if rec.CreatedAt.IsZero() {
+		rec.CreatedAt = now
+	}
+	rec.UpdatedAt = now
+	var lastSynced any
+	if rec.LastSyncedAt.IsZero() {
+		lastSynced = nil
+	} else {
+		lastSynced = rec.LastSyncedAt
+	}
+	if d.dialect == "postgres" {
+		_, err := d.db.ExecContext(ctx,
+			`INSERT INTO external_identities (provider, external_id, user_id, status, profile_json, last_synced_at, created_at, updated_at)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			 ON CONFLICT (provider, external_id) DO UPDATE SET
+				user_id = EXCLUDED.user_id,
+				status = EXCLUDED.status,
+				profile_json = EXCLUDED.profile_json,
+				last_synced_at = EXCLUDED.last_synced_at,
+				updated_at = EXCLUDED.updated_at`,
+			rec.Provider, rec.ExternalID, rec.UserID, rec.Status, rec.ProfileJSON, lastSynced, rec.CreatedAt, rec.UpdatedAt)
+		return err
+	}
+	_, err := d.db.ExecContext(ctx,
+		`INSERT INTO external_identities (provider, external_id, user_id, status, profile_json, last_synced_at, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(provider, external_id) DO UPDATE SET
+			user_id = excluded.user_id,
+			status = excluded.status,
+			profile_json = excluded.profile_json,
+			last_synced_at = excluded.last_synced_at,
+			updated_at = excluded.updated_at`,
+		rec.Provider, rec.ExternalID, rec.UserID, rec.Status, rec.ProfileJSON, lastSynced, rec.CreatedAt, rec.UpdatedAt)
+	return err
+}
+
 func (d *DBStore) ListUsers(ctx context.Context) ([]UserRecord, error) {
 	rows, err := d.db.QueryContext(ctx,
 		`SELECT `+userColumns+` FROM users ORDER BY created_at`)
@@ -1671,11 +1776,14 @@ func (d *DBStore) ListUsers(ctx context.Context) ([]UserRecord, error) {
 
 func (d *DBStore) UpdateUser(ctx context.Context, u *UserRecord) error {
 	u.UpdatedAt = time.Now().UTC()
+	if u.AuthSource == "" {
+		u.AuthSource = "local"
+	}
 	_, err := d.db.ExecContext(ctx,
 		fmt.Sprintf(`UPDATE users SET username = %s, email = %s, password_hash = %s, display_name = %s,
-			role = %s, status = %s, avatar_url = %s, agent_quota = %s, updated_at = %s WHERE id = %s`,
-			d.ph(1), d.ph(2), d.ph(3), d.ph(4), d.ph(5), d.ph(6), d.ph(7), d.ph(8), d.ph(9), d.ph(10)),
-		u.Username, u.Email, u.PasswordHash, u.DisplayName, u.Role, u.Status, u.AvatarURL, u.AgentQuota, u.UpdatedAt, u.ID)
+			role = %s, status = %s, auth_source = %s, avatar_url = %s, agent_quota = %s, updated_at = %s WHERE id = %s`,
+			d.ph(1), d.ph(2), d.ph(3), d.ph(4), d.ph(5), d.ph(6), d.ph(7), d.ph(8), d.ph(9), d.ph(10), d.ph(11)),
+		u.Username, u.Email, u.PasswordHash, u.DisplayName, u.Role, u.Status, u.AuthSource, u.AvatarURL, u.AgentQuota, u.UpdatedAt, u.ID)
 	return err
 }
 

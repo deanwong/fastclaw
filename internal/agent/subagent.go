@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
+	"github.com/fastclaw-ai/fastclaw/internal/observability"
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
 )
 
@@ -36,6 +37,15 @@ func (a *Agent) RunSubagent(ctx context.Context, task string, maxIterations int)
 			"phase": "done",
 		}})
 	}()
+
+	// Observability: subagent.run span.
+	tracer := a.runtimeTracerOrNoop()
+	ctx, subSpan := tracer.StartChild(ctx, observability.SpanSubagentRun, map[string]any{
+		observability.AttrFCSubagentMaxIter: maxIterations,
+		observability.AttrFCAgentID:         a.agentID,
+	})
+	defer subSpan.End(err)
+
 	return a.runSubagentLoop(ctx, task, maxIterations)
 }
 
@@ -81,7 +91,8 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 	subCtx, cancel := context.WithTimeout(ctx, subagentDefaultTimeout)
 	defer cancel()
 	ctx = subCtx
-	subTurn := a.subagentTurnStateFromParent(tools.TurnStateFromContext(ctx))
+	subTurn := a.registry.NewTurnState()
+	inheritSubagentTurnState(subTurn, tools.TurnStateFromContext(ctx))
 	ctx = tools.WithTurnState(ctx, subTurn)
 
 	systemPrompt := a.ctxBuilder.
@@ -119,6 +130,12 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 			"iteration", i+1,
 			"max", maxIterations,
 		)
+
+		// Observability: subagent.iteration span.
+		iterCtx, iterSpan := a.runtimeTracerOrNoop().StartChild(ctx, observability.SpanSubagentIteration, map[string]any{
+			observability.AttrFCIterationIndex: i + 1,
+		})
+
 		// Heartbeat to the parent's chat stream so the UI can show
 		// the user that a sub-agent is making progress and where it
 		// is. Without this the delegate_task tool card looks frozen
@@ -147,21 +164,24 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 			})
 		}
 
-		resp, err := a.provider.Chat(ctx, llmMsgs, callTools, a.model, a.maxTokens, a.temperature)
+		resp, err := a.provider.Chat(iterCtx, llmMsgs, callTools, a.model, a.maxTokens, a.temperature)
 		if err != nil {
 			// If the ctx itself expired, the parent caller has more
 			// useful framing than "context deadline exceeded" mid-
 			// stream — surface the timeout explicitly so the parent
 			// agent can decide to retry with a tighter task scope.
 			if errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+				iterSpan.End(err)
 				return "", fmt.Errorf(
 					"subagent ran out of its %s wall-time budget at iteration %d — task was too large; the parent should retry with a tighter scope or lower max_iterations",
 					subagentDefaultTimeout, i+1)
 			}
+			iterSpan.End(err)
 			return "", fmt.Errorf("subagent chat failed at iteration %d: %w", i+1, err)
 		}
 
 		if !resp.HasToolCalls() {
+			iterSpan.End(nil)
 			return resp.Content, nil
 		}
 
@@ -194,6 +214,7 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 			}
 		}
 		if loopDetected {
+			iterSpan.End(nil)
 			break
 		}
 
@@ -211,7 +232,7 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 			"tools":     toolNames,
 		}})
 
-		results := a.engine.executeToolsConcurrently(ctx, a.registry, resp.ToolCalls, subTurn.WorkingDir)
+		results := a.engine.executeToolsConcurrently(ctx, a.registry, resp.ToolCalls, subTurn.WorkingDir, a.runtimeTracerOrNoop())
 		roundAllFailed := true
 		for idx, r := range results {
 			tc := resp.ToolCalls[idx]
@@ -231,6 +252,7 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 		} else {
 			allFailedRounds = 0
 		}
+		iterSpan.End(nil)
 	}
 
 	// Cap reached — forced-delivery turn with tools off. Same nudge as
@@ -253,23 +275,21 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 	return finalResp.Content, nil
 }
 
-func (a *Agent) subagentTurnStateFromParent(parent *tools.TurnState) *tools.TurnState {
-	subTurn := a.registry.NewTurnState()
-	if parent == nil {
-		return subTurn
+func inheritSubagentTurnState(dst, src *tools.TurnState) {
+	if dst == nil || src == nil {
+		return
 	}
-	subTurn.SessionID = parent.SessionID
-	subTurn.ProjectID = parent.ProjectID
-	subTurn.MessageChannel = parent.MessageChannel
-	subTurn.MessageChatID = parent.MessageChatID
-	subTurn.GoalSessionKey = parent.GoalSessionKey
-	subTurn.ChatterUserID = parent.ChatterUserID
-	subTurn.CallerIsAdmin = parent.CallerIsAdmin
-	subTurn.WorkingDir = parent.WorkingDir
-	subTurn.Executor = parent.Executor
-	subTurn.SkillDirs = append([]string(nil), parent.SkillDirs...)
-	subTurn.SkillsSummary = parent.SkillsSummary
-	return subTurn
+	dst.SessionID = src.SessionID
+	dst.ProjectID = src.ProjectID
+	dst.MessageChannel = src.MessageChannel
+	dst.MessageChatID = src.MessageChatID
+	dst.GoalSessionKey = src.GoalSessionKey
+	dst.ChatterUserID = src.ChatterUserID
+	dst.CallerIsAdmin = src.CallerIsAdmin
+	dst.WorkingDir = src.WorkingDir
+	dst.Executor = src.Executor
+	dst.SkillDirs = append([]string(nil), src.SkillDirs...)
+	dst.SkillsSummary = src.SkillsSummary
 }
 
 // subagentSystemSuffix is appended to the agent's normal system prompt

@@ -928,6 +928,9 @@ func (s *Server) handleAgentFileList(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := make([]map[string]any, 0, len(files))
 	for _, f := range files {
+		if isHiddenScratchFile(workspacePathForView(view, &f)) {
+			continue
+		}
 		item := workspaceFileResponse(view, &f)
 		if item == nil || item["path"] == "" {
 			continue
@@ -998,6 +1001,9 @@ func (s *Server) handleAgentFileDelta(w http.ResponseWriter, r *http.Request) {
 		if !workspaceViewContainsEvent(view, event) {
 			continue
 		}
+		if event.File != nil && isHiddenScratchFile(workspacePathForView(view, event.File)) {
+			continue
+		}
 		item := map[string]any{
 			"fileId":     event.FileID,
 			"eventType":  string(event.EventType),
@@ -1016,9 +1022,17 @@ func (s *Server) handleAgentFileDelta(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func isHiddenScratchFile(path string) bool {
+	base := filepath.Base(path)
+	return strings.EqualFold(base, "todo.md")
+}
+
 func (s *Server) workspaceViewForRequest(r *http.Request, agentID string) (workspace.ViewRef, error) {
 	rawSession := r.URL.Query().Get("sessionId")
 	rawProject := r.URL.Query().Get("projectId")
+	if rawSession == "" && rawProject == "" && !s.callerOwnsAgent(r, agentID) {
+		return workspace.ViewRef{}, fmt.Errorf("session scope required")
+	}
 	if rawSession != "" {
 		chatID := s.workspaceSessionScope(r.Context(), agentID, rawSession)
 		if chatID == "" {
@@ -1090,9 +1104,10 @@ func workspaceFileResponse(view workspace.ViewRef, file *workspace.FileRecord) m
 	if file == nil {
 		return nil
 	}
+	filePath := workspacePathForView(view, file)
 	return map[string]any{
 		"id":          file.ID,
-		"path":        workspacePathForView(view, file),
+		"path":        filePath,
 		"logicalPath": file.LogicalPath,
 		"displayName": file.DisplayName,
 		"scopeKind":   string(file.ScopeKind),
@@ -1361,11 +1376,6 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 			archiveName = fmt.Sprintf("%s-%s.zip", id, view.ProjectID)
 		}
 	}
-	// Wrap entries in a folder named after the archive so extractors
-	// (macOS Archive Utility, Windows Explorer, 7zip…) place every
-	// file inside one directory instead of dumping them loose next
-	// to the zip. Without this, "5 files extracted" looks like
-	// "files went missing" because they fan out into Downloads/.
 	wrapper := strings.TrimSuffix(archiveName, ".zip") + "/"
 
 	w.Header().Set("Content-Type", "application/zip")
@@ -1374,6 +1384,10 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 	zw := zip.NewWriter(w)
 	written, skipped, failed := 0, 0, 0
 	for _, file := range files {
+		if isHiddenScratchFile(workspacePathForView(view, &file)) {
+			skipped++
+			continue
+		}
 		entryName := workspacePathForView(view, &file)
 		if entryName == "" {
 			skipped++
@@ -1386,12 +1400,6 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 		}
 		entry, err := zw.CreateHeader(hdr)
 		if err != nil {
-			// Continue, not return — finalizing the archive with the
-			// rest of the entries is more useful than bailing out and
-			// leaving the user with a single file. Pre-fix behavior:
-			// any transient hiccup partway through truncated the zip
-			// to whatever was already written, surfacing in prod as
-			// "only one image came out".
 			slog.Warn("zip: create entry failed", "agent", id, "path", entryName, "err", err)
 			failed++
 			continue

@@ -16,6 +16,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Radio, MessageCircle, Hash, Send } from "lucide-react";
 import { getChannels, type ChannelInfo } from "@/lib/api";
+import { useLocale } from "@/i18n";
 
 const channelIcons: Record<string, React.ElementType> = {
   telegram: Send,
@@ -30,6 +31,7 @@ const channelColors: Record<string, string> = {
 };
 
 export default function ChannelsPage() {
+  const { t } = useLocale();
   const [channels, setChannels] = useState<ChannelInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [editChannel, setEditChannel] = useState<ChannelInfo | null>(null);
@@ -49,9 +51,9 @@ export default function ChannelsPage() {
   return (
     <div className="p-6 space-y-6 max-w-5xl mx-auto">
       <div>
-        <h2 className="text-2xl font-semibold tracking-tight">Channels</h2>
+        <h2 className="text-2xl font-semibold tracking-tight">{t("channels.title")}</h2>
         <p className="text-sm text-muted-foreground mt-1">
-          Manage messaging platform connections
+          {t("channels.subtitle")}
         </p>
       </div>
 
@@ -67,9 +69,9 @@ export default function ChannelsPage() {
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-500/10 mb-4">
               <Radio className="h-7 w-7 text-blue-500" />
             </div>
-            <p className="text-sm text-muted-foreground mb-1">No channels configured</p>
+            <p className="text-sm text-muted-foreground mb-1">{t("channels.noChannels")}</p>
             <p className="text-xs text-muted-foreground/60">
-              Configure channels in Settings or fastclaw.json
+              {t("channels.noChannelsSubtitle")}
             </p>
           </div>
         </div>

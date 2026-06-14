@@ -13,6 +13,7 @@ import { MoreHorizontal } from "lucide-react";
 import { moveChatSessionToProject } from "@/lib/api";
 import { ChannelIcon, channelLabel } from "@/components/channel-icon";
 import { ChatRowActions } from "@/components/chat-row-actions";
+import { useLocale } from "@/i18n";
 
 // MIME type carried in dataTransfer for chat-session drags. Custom
 // type so we don't react to unrelated drops (text dragged in from
@@ -49,6 +50,7 @@ export function NavSessions({
 }) {
   const pathname = usePathname();
   const router = useRouter();
+  const { t } = useLocale();
   // Drop-zone state for "drag a project chat back out into Chats".
   // The whole group acts as a target — we only highlight when the
   // drag carries a CHAT_DRAG_MIME payload AND the source chat is
@@ -129,7 +131,7 @@ export function NavSessions({
         onDragLeave={onChatsDragLeave}
         onDrop={onChatsDrop}
       >
-        <SidebarGroupLabel>Chats</SidebarGroupLabel>
+        <SidebarGroupLabel>{t("nav.chats")}</SidebarGroupLabel>
         <SidebarMenu
           className={
             chatsDropActive
@@ -165,7 +167,7 @@ export function NavSessions({
                 className="text-muted-foreground"
               >
                 <MoreHorizontal className="size-4" />
-                <span>More</span>
+                <span>{t("nav.moreActions")}</span>
               </SidebarMenuButton>
             </SidebarMenuItem>
           )}

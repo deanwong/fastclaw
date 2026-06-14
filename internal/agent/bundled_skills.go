@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -11,6 +12,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/fastclaw-ai/fastclaw/internal/observability"
 )
 
 //go:embed all:bundled_skills
@@ -94,6 +97,11 @@ func installBundledSkillsTo(srcFS fs.FS, srcRoot, targetDir string) {
 		}
 
 		decision, reason := decideBundledInstall(skillTarget, bundleHash)
+		// Package-level tracer may be nil; use noop fallback.
+		tr := bundledInstallTracer
+		if tr == nil {
+			tr = observability.NewNoopTracer()
+		}
 		switch decision {
 		case decisionFresh:
 			if err := copyEmbedTree(srcFS, srcSkillRoot, skillTarget); err != nil {
@@ -104,6 +112,11 @@ func installBundledSkillsTo(srcFS fs.FS, srcRoot, targetDir string) {
 				slog.Warn("failed to write bundled hash sidecar", "name", skillName, "error", err)
 			}
 			slog.Info("installed bundled skill", "name", skillName, "path", skillTarget)
+			tr.RecordEvent(context.Background(), observability.SpanSkillInstallSync, map[string]any{
+				observability.AttrFCSkillName:      skillName,
+				observability.AttrFCSkillOperation: "fresh",
+				observability.AttrFCSkillPath:      skillTarget,
+			})
 		case decisionOverwrite:
 			// Wipe first so files removed in the new bundle don't linger.
 			if err := os.RemoveAll(skillTarget); err != nil {
@@ -118,18 +131,43 @@ func installBundledSkillsTo(srcFS fs.FS, srcRoot, targetDir string) {
 				slog.Warn("failed to write bundled hash sidecar", "name", skillName, "error", err)
 			}
 			slog.Info("upgraded bundled skill", "name", skillName, "path", skillTarget)
+			tr.RecordEvent(context.Background(), observability.SpanSkillInstallSync, map[string]any{
+				observability.AttrFCSkillName:      skillName,
+				observability.AttrFCSkillOperation: "upgrade",
+				observability.AttrFCSkillPath:      skillTarget,
+			})
 		case decisionAdoptSidecar:
 			if err := writeBundledHash(skillTarget, bundleHash); err != nil {
 				slog.Warn("failed to write bundled hash sidecar", "name", skillName, "error", err)
 				continue
 			}
 			slog.Info("adopted bundled skill sidecar", "name", skillName, "path", skillTarget)
+			tr.RecordEvent(context.Background(), observability.SpanSkillInstallSync, map[string]any{
+				observability.AttrFCSkillName:      skillName,
+				observability.AttrFCSkillOperation: "adopt_sidecar",
+				observability.AttrFCSkillPath:      skillTarget,
+			})
 		case decisionUpToDate:
 			// nothing to do
 		case decisionUserModified:
 			slog.Debug("skipping bundled skill, user-modified", "name", skillName, "path", skillTarget, "reason", reason)
+			tr.RecordEvent(context.Background(), observability.SpanSkillInstallSync, map[string]any{
+				observability.AttrFCSkillName:      skillName,
+				observability.AttrFCSkillOperation: "user_modified",
+				observability.AttrFCSkillPath:      skillTarget,
+			})
 		}
 	}
+}
+
+// bundledInstallTracer is the optional RuntimeTracer for bundled skill install events.
+// Set at gateway boot via SetBundledInstallTracer.
+var bundledInstallTracer observability.RuntimeTracer
+
+// SetBundledInstallTracer registers a tracer for bundled skill install/upgrade events.
+// Must be called before InstallBundledSkills for events to be exported.
+func SetBundledInstallTracer(t observability.RuntimeTracer) {
+	bundledInstallTracer = t
 }
 
 type installDecision int

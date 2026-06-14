@@ -184,12 +184,19 @@ function isSystemFile(path: string): boolean {
   return !path.includes("/") && SYSTEM_FILES.has(path);
 }
 
-function producedFileDedupeKey(path: string): string {
+function isTodoScratchFile(path: string): boolean {
+  return /(^|\/)todo\.md$/i.test(path);
+}
+
+function shouldSurfaceWorkspaceFile(path: string): boolean {
+  return !isSystemFile(path) && !isTodoScratchFile(path);
+}
+
+function stripWorkspaceScopePrefix(path: string): string {
   if (path.startsWith("sessions/")) {
     const rest = path.slice("sessions/".length);
     const slash = rest.indexOf("/");
-    const trimmed = slash >= 0 ? rest.slice(slash + 1) : "";
-    return trimmed ? `session:${trimmed}` : "";
+    return slash >= 0 ? rest.slice(slash + 1) : "";
   }
   if (path.startsWith("projects/")) {
     const rest = path.slice("projects/".length);
@@ -201,12 +208,28 @@ function producedFileDedupeKey(path: string): string {
       const maybeSession = trimmed.slice(0, secondSlash);
       if (maybeSession.startsWith("s-")) {
         trimmed = trimmed.slice(secondSlash + 1);
-        return trimmed ? `session:${trimmed}` : "";
       }
     }
-    return trimmed ? `project-root:${path}` : "";
+    return trimmed;
   }
-  return `session:${path}`;
+  return path;
+}
+
+function producedFileDedupeKey(path: string): string {
+  const stripped = stripWorkspaceScopePrefix(path);
+  if (!stripped) return "";
+  if (path.startsWith("projects/")) {
+    const rest = path.slice("projects/".length);
+    const firstSlash = rest.indexOf("/");
+    if (firstSlash < 0) return "";
+    const afterProject = rest.slice(firstSlash + 1);
+    const secondSlash = afterProject.indexOf("/");
+    if (secondSlash >= 0 && afterProject.slice(0, secondSlash).startsWith("s-")) {
+      return `session:${stripped}`;
+    }
+    return `project-root:${path}`;
+  }
+  return `session:${stripped}`;
 }
 
 function hasWorkspaceScopePrefix(path: string): boolean {
@@ -563,6 +586,11 @@ export function ChatScreen() {
   // we re-fetch on every write_file/edit_file event that touches
   // todo.md plus once at mount. Empty `items` hides the panel.
   const [todoItems, setTodoItems] = useState<TodoItem[]>([]);
+  // Tracks whether the current session still has a live task whose
+  // todo.md should be surfaced as progress. We intentionally decouple
+  // this from `todoItems.length`: the file persists after completion,
+  // but the panel should not.
+  const [todoVisible, setTodoVisible] = useState(false);
   // Last subagent_progress event from the active delegate_task run.
   // Cleared when the subagent reports phase="done" or when sending
   // turns off, so it never lingers across turns. Only one subagent
@@ -1127,6 +1155,7 @@ export function ChatScreen() {
     // Reset the todo panel on session change so the previous chat's
     // checklist doesn't briefly flash before the new one's fetch lands.
     setTodoItems([]);
+    setTodoVisible(false);
     // Same for the subagent progress indicator — never carry it across
     // sessions; a fresh load means no in-flight delegate_task to track.
     setSubagentProgress(null);
@@ -1157,7 +1186,7 @@ export function ChatScreen() {
           const sessionFiles: ProducedFile[] = (
             await listAgentFiles(selectedAgent, sessionId)
           )
-            .filter((f) => !isSystemFile(f.path))
+             .filter((f) => shouldSurfaceWorkspaceFile(f.path))
             .map((f) => ({ id: f.id, path: f.path, size: f.size }));
           if (sessionFiles.length > 0) {
             for (let i = built.length - 1; i >= 0; i--) {
@@ -1336,6 +1365,7 @@ export function ChatScreen() {
     if (overrideText === undefined) {
       setInput("");
     }
+    setTodoVisible(false);
     // Sending always means "I want to see what happens next" — re-pin
     // to bottom even if the user had scrolled up to read earlier in the
     // conversation.
@@ -1549,7 +1579,7 @@ export function ChatScreen() {
               try {
                 const args = JSON.parse(tc.arguments);
                 const p: string = typeof args?.path === "string" ? args.path : "";
-                if (p && !p.startsWith("/") && !isSystemFile(p) && !seenPaths.has(p)) {
+                if (p && !p.startsWith("/") && shouldSurfaceWorkspaceFile(p) && !seenPaths.has(p)) {
                   seenPaths.add(p);
                   turnFiles.push({ id: "", path: p, size: parseWrittenSize(resultText) });
                 }
@@ -1567,6 +1597,7 @@ export function ChatScreen() {
                   (typeof args?.path === "string" ? args.path : "") ||
                   (typeof args?.file_path === "string" ? args.file_path : "");
                 if (path && /(^|\/)todo\.md$/i.test(path)) {
+                  setTodoVisible(true);
                   getChatTodo(selectedAgent, sessionId)
                     .then((todo) => setTodoItems(todo.items))
                     .catch(() => {});
@@ -1631,7 +1662,7 @@ export function ChatScreen() {
       const preSnap = await preTurnFilesPromise;
       const diffFiles: ProducedFile[] = [];
       for (const f of postTurnFiles) {
-        if (isSystemFile(f.path)) continue;
+        if (!shouldSurfaceWorkspaceFile(f.path)) continue;
         const key = `${f.size}|${f.modTime}`;
         if (preSnap.get(f.path) === key) continue; // unchanged
         if (seenPaths.has(f.path)) continue;
@@ -1746,6 +1777,7 @@ export function ChatScreen() {
     } finally {
       abortRef.current = null;
       setSending(false);
+      setTodoVisible(false);
       // Belt-and-suspenders: the subagent's done event clears this on
       // the happy path, but if a network blip drops that event we don't
       // want a stale "iteration 5/20" sitting under a finished turn.
@@ -2317,7 +2349,7 @@ export function ChatScreen() {
             the user's eye is on the next step they're about to authorize,
             not buried at the top behind a long scroll history. Auto-
             hides when the file doesn't exist or has no checkbox items. */}
-        {!isEmpty && todoItems.length > 0 && (
+        {!isEmpty && todoVisible && todoItems.length > 0 && (
           <TodoPanel items={todoItems} active={sending} />
         )}
 
@@ -2976,7 +3008,11 @@ function zipUrl(agentId: string, sessionId: string, projectId?: string): string 
 
 function FilesPanel({ agentId, files }: { agentId: string; files: ProducedFile[] }) {
   const [previewing, setPreviewing] = useState<ProducedFile | null>(null);
-  const uniqueFiles = useMemo(() => dedupeProducedFiles(files), [files]);
+  const uniqueFiles = useMemo(
+    () => dedupeProducedFiles(files).filter((f) => shouldSurfaceWorkspaceFile(f.path)),
+    [files],
+  );
+  if (uniqueFiles.length === 0) return null;
   return (
     <>
       <div className="mt-2 space-y-1.5 max-w-[85%]">
@@ -3147,7 +3183,7 @@ function WorkspacePanel({
         ? await listAgentFiles(agentId, undefined, projectId)
         : await listAgentFiles(agentId, sessionId);
       const cleaned = list
-        .filter((f) => !isSystemFile(f.path))
+        .filter((f) => shouldSurfaceWorkspaceFile(f.path))
         .sort((a, b) => (b.modTime || 0) - (a.modTime || 0));
       setFiles(cleaned);
     } finally {
