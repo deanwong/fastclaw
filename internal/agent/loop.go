@@ -127,6 +127,10 @@ type Agent struct {
 	// Defaults to a noop tracer (never nil). Wire it at boot via
 	// SetRuntimeTracer after the gateway initialises observability.
 	runtimeTracer observability.RuntimeTracer
+	// obsCfg is the resolved observability config for this agent.
+	// Used to gate capture of payload content (prompts, tool args, etc.)
+	// independently of whether tracing is enabled at all.
+	obsCfg observability.Config
 }
 
 // SetSandboxPool wires the per-(agent,session) executor pool. Called by
@@ -1753,6 +1757,10 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	// --- Observability: start turn trace ---
 	tracer := a.runtimeTracerOrNoop()
 	sess0 := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
+	var turnInput string
+	if a.obsCfg.Capture.Input {
+		turnInput = observability.RedactText(truncateObsText(msg.Text, 2000), a.obsCfg.Redaction)
+	}
 	turnMeta := observability.TurnMeta{
 		AgentID:       a.agentID,
 		AgentName:     a.name,
@@ -1766,14 +1774,14 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 		Source:        msg.Source,
 		PromptMode:    a.promptMode,
 		Model:         a.model,
-		Input:         truncateObsText(msg.Text, 2000),
+		Input:         turnInput,
 	}
 	var turnHandle observability.TurnHandle
 	ctx, turnHandle = tracer.StartTurn(ctx, turnMeta)
 	// Defer: set trace output from named return value, then end span.
 	defer func() {
-		if reply != "" {
-			turnHandle.SetOutput(truncateObsText(reply, 2000))
+		if reply != "" && a.obsCfg.Capture.Output {
+			turnHandle.SetOutput(observability.RedactText(truncateObsText(reply, 2000), a.obsCfg.Redaction))
 		}
 		turnHandle.End(nil)
 	}()
@@ -2184,7 +2192,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 			"agent", a.name,
 			"count", len(executeCalls),
 		)
-		results := a.engine.executeToolsConcurrently(ctx, a.registry, executeCalls, turnState.WorkingDir, a.runtimeTracerOrNoop())
+		results := a.engine.executeToolsConcurrently(ctx, a.registry, executeCalls, turnState.WorkingDir, a.runtimeTracerOrNoop(), a.obsCfg)
 		// Append synthetic deferred results so every original tool_use
 		// id has a paired tool_result. The deferred message tells the
 		// model exactly why it didn't run — it can re-issue next
@@ -2613,10 +2621,49 @@ func (a *Agent) runPostTurn(ctx context.Context, msg bus.InboundMessage, message
 // a StreamReader for the final response. Tool call iterations use non-streaming Chat;
 // the final text response uses ChatStream for true SSE streaming.
 func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage) *provider.StreamReader {
+	// --- Observability: start agent.turn root span (mirrors HandleMessage) ---
+	// Without this, streaming turns have no root span and every llm.generation
+	// / tool span becomes a disconnected root in Langfuse — the trace never
+	// shows a coherent turn view.
+	tracer := a.runtimeTracerOrNoop()
+	sess0 := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
+	var streamTurnInput string
+	if a.obsCfg.Capture.Input {
+		streamTurnInput = observability.RedactText(truncateObsText(msg.Text, 2000), a.obsCfg.Redaction)
+	}
+	streamTurnMeta := observability.TurnMeta{
+		AgentID:       a.agentID,
+		AgentName:     a.name,
+		OwnerUserID:   a.ownerUserID,
+		ChatterUserID: a.chatterUserID(msg),
+		SessionKey:    sess0.SessionKey(),
+		Channel:       msg.Channel,
+		AccountID:     msg.AccountID,
+		ChatID:        msg.ChatID,
+		ProjectID:     msg.ProjectID,
+		Source:        msg.Source,
+		PromptMode:    a.promptMode,
+		Model:         a.model,
+		Input:         streamTurnInput,
+	}
+	ctx, streamTurnHandle := tracer.StartTurn(ctx, streamTurnMeta)
+	if tracer.Enabled() {
+		if span := trace.SpanFromContext(ctx); span != nil && span.SpanContext().IsValid() {
+			emitEvent(ctx, ChatEvent{Type: "trace_ref", Data: map[string]any{
+				"trace_id": span.SpanContext().TraceID().String(),
+				"span_id":  span.SpanContext().SpanID().String(),
+			}})
+		}
+	}
+
 	// Reuse setup logic from HandleMessage. Empty reply is "handled
 	// but silent" — see the HandleMessage twin. Still emit a Done
 	// chunk so callers waiting on the stream don't hang.
 	if result := a.handleSlashCommand(msg); result.handled {
+		if result.reply != "" && a.obsCfg.Capture.Output {
+			streamTurnHandle.SetOutput(observability.RedactText(truncateObsText(result.reply, 2000), a.obsCfg.Redaction))
+		}
+		streamTurnHandle.End(nil)
 		ch := make(chan provider.StreamChunk, 2)
 		go func() {
 			ch <- provider.StreamChunk{Content: result.reply, Done: true}
@@ -2720,6 +2767,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 
 		if err != nil {
 			slog.Error("LLM chat failed", "agent", a.name, "error", err)
+			streamTurnHandle.End(err)
 			return a.stringStream("Sorry, I encountered an error processing your request.")
 		}
 		a.meterTokens(ctx, sess.Key(), resp.Usage)
@@ -2732,6 +2780,10 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 				slog.Error("LLM stream failed, falling back", "agent", a.name, "error", err)
 				sess.Append(provider.Message{Role: "assistant", Content: resp.Content})
 				a.runPostTurn(ctx, msg, append(messages, provider.Message{Role: "assistant", Content: resp.Content}), totalToolCalls, chatterMem)
+				if resp.Content != "" && a.obsCfg.Capture.Output {
+					streamTurnHandle.SetOutput(observability.RedactText(truncateObsText(resp.Content, 2000), a.obsCfg.Redaction))
+				}
+				streamTurnHandle.End(err)
 				return a.stringStream(resp.Content)
 			}
 
@@ -2743,11 +2795,20 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 			messagesAtTurnStart := messages
 			capturedToolCalls := totalToolCalls
 			capturedChatterMem := chatterMem
+			capturedTurnHandle := streamTurnHandle // close span after stream completes
+			capturedObsCfg := a.obsCfg
 			outCh := make(chan provider.StreamChunk, 64)
 			outReader := provider.NewStreamReader(outCh)
 			go func() {
 				defer close(outCh)
 				var full strings.Builder
+				defer func() {
+					// Always end the turn span after stream completes or is cancelled.
+					if finalText := full.String(); finalText != "" && capturedObsCfg.Capture.Output {
+						capturedTurnHandle.SetOutput(observability.RedactText(truncateObsText(finalText, 2000), capturedObsCfg.Redaction))
+					}
+					capturedTurnHandle.End(nil)
+				}()
 				var thinking, thinkingSig string
 				var rawAssistant json.RawMessage
 				var streamUsage provider.Usage
@@ -2864,7 +2925,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 		}
 
 		// Execute tools concurrently via SDK engine
-		results := a.engine.executeToolsConcurrently(ctx, a.registry, resp.ToolCalls, turnState.WorkingDir, a.runtimeTracerOrNoop())
+		results := a.engine.executeToolsConcurrently(ctx, a.registry, resp.ToolCalls, turnState.WorkingDir, a.runtimeTracerOrNoop(), a.obsCfg)
 		totalToolCalls += len(results)
 
 		for idx, r := range results {
@@ -2887,7 +2948,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	}
 
 	slog.Warn("max tool iterations reached — streaming forced final delivery", "agent", a.name, "max", a.maxToolIterations)
-	return a.streamFinalDeliveryAfterCap(ctx, msg, messages, sess, totalToolCalls, chatterMem)
+	return a.streamFinalDeliveryAfterCap(ctx, msg, messages, sess, totalToolCalls, chatterMem, streamTurnHandle)
 }
 
 // streamFinalDeliveryAfterCap runs one extra ChatStream with tools
@@ -2895,7 +2956,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 // with iteration-cap metadata so the chat UI can badge the bubble.
 // Returned StreamReader matches the contract of the normal "final
 // response" branch above so callers don't need a special case.
-func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.InboundMessage, messages []provider.Message, sess *session.Session, toolCallCount int, chatterMem *Memory) *provider.StreamReader {
+func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.InboundMessage, messages []provider.Message, sess *session.Session, toolCallCount int, chatterMem *Memory, turnHandle observability.TurnHandle) *provider.StreamReader {
 	capMeta := iterationCapMetadata(a.maxToolIterations)
 	finalMessages := append(messages, capReachedNudge(a.maxToolIterations))
 	sr, err := a.provider.ChatStream(ctx, finalMessages, nil, a.model, a.maxTokens, a.temperature)
@@ -2907,14 +2968,26 @@ func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.
 		sess.Append(fallbackMsg)
 		emitEvent(ctx, ChatEvent{Type: "content", Data: map[string]any{"content": fallback, "metadata": capMeta}})
 		a.runPostTurn(ctx, inboundMsg, append(messages, fallbackMsg), toolCallCount, chatterMem)
+		if fallback != "" && a.obsCfg.Capture.Output {
+			turnHandle.SetOutput(observability.RedactText(truncateObsText(fallback, 2000), a.obsCfg.Redaction))
+		}
+		turnHandle.End(err)
 		return a.stringStream(fallback)
 	}
 
 	outCh := make(chan provider.StreamChunk, 64)
 	outReader := provider.NewStreamReader(outCh)
+	capObsCfg := a.obsCfg
 	go func() {
 		defer close(outCh)
 		var full strings.Builder
+		defer func() {
+			// Always end the turn span when cap-delivery stream finishes or is cancelled.
+			if finalText := full.String(); finalText != "" && capObsCfg.Capture.Output {
+				turnHandle.SetOutput(observability.RedactText(truncateObsText(finalText, 2000), capObsCfg.Redaction))
+			}
+			turnHandle.End(nil)
+		}()
 		var thinking, thinkingSig string
 		var rawAssistant json.RawMessage
 		var streamUsage provider.Usage

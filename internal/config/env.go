@@ -14,16 +14,21 @@ import (
 // the `env:` tag below) at the process / container level. systemd unit,
 // docker-compose, k8s deployment env are the canonical places.
 type EnvConfig struct {
-	Gateway       EnvGateway
-	Storage       EnvStorage
-	Sandbox       EnvSandbox
-	Log           EnvLog
-	Observability EnvObservability
+	Gateway        EnvGateway
+	EnterpriseAuth EnvEnterpriseAuth
+	Storage        EnvStorage
+	Sandbox        EnvSandbox
+	Log            EnvLog
+	Observability  EnvObservability
 }
 
 type EnvGateway struct {
 	Port int    // FASTCLAW_PORT       — default 18953
 	Bind string // FASTCLAW_BIND       — "loopback" (default) or "all"
+}
+
+type EnvEnterpriseAuth struct {
+	GatewaySecretKey string // FASTCLAW_ENTERPRISE_GATEWAY_SECRET_KEY
 }
 
 type EnvStorage struct {
@@ -78,6 +83,9 @@ func LoadEnv() *EnvConfig {
 	}
 	if v := os.Getenv("FASTCLAW_BIND"); v != "" {
 		cfg.Gateway.Bind = v
+	}
+	if v := os.Getenv("FASTCLAW_ENTERPRISE_GATEWAY_SECRET_KEY"); v != "" {
+		cfg.EnterpriseAuth.GatewaySecretKey = v
 	}
 
 	if v := os.Getenv("FASTCLAW_STORAGE_TYPE"); v != "" {
@@ -231,6 +239,7 @@ func applyObjectStoreEnv(cfg *Config) {
 func ScrubBootSecrets() {
 	keys := []string{
 		"FASTCLAW_STORAGE_DSN",
+		"FASTCLAW_ENTERPRISE_GATEWAY_SECRET_KEY",
 		"FASTCLAW_OBJECT_STORE_TYPE",
 		"FASTCLAW_OBJECT_STORE_LOCAL_ROOT",
 		"FASTCLAW_OBJECT_STORE_REGION",

@@ -282,10 +282,11 @@ func (m *Manager) buildAgent(rc config.ResolvedAgent, prov provider.Provider, mb
 	if m.opts.meter != nil {
 		ag.SetMeter(m.opts.meter)
 	}
-	// Wire runtime tracer for observability.
+	// Wire runtime tracer and observability config for payload gating.
 	if m.opts.runtimeTracer != nil {
 		ag.SetRuntimeTracer(m.opts.runtimeTracer)
 	}
+	ag.obsCfg = m.opts.obsCfg
 	return ag
 }
 

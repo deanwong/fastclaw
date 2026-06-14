@@ -17,6 +17,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/config"
@@ -154,8 +155,11 @@ type Resolver struct {
 	store               store.Store
 	apikeys             *users.APIKeys
 	accounts            *users.Accounts
-	gatewayChain        *enterpriseauth.ResolverChain
 	gatewayUserResolver *enterpriseauth.UserResolver
+	gatewayOverrides    enterpriseauth.GatewayConfigOverrides
+	gatewayConfigMu     sync.Mutex
+	gatewayConfig       enterpriseauth.GatewayConfig
+	gatewayConfigLoaded bool
 }
 
 // NewResolver returns a resolver bound to the platform store.
@@ -178,8 +182,20 @@ func NewResolver(st store.Store) (*Resolver, error) {
 	return &Resolver{store: st, apikeys: ak, accounts: ac, gatewayUserResolver: eur}, nil
 }
 
-func (r *Resolver) SetGatewayChain(chain *enterpriseauth.ResolverChain) {
-	r.gatewayChain = chain
+func (r *Resolver) SetGatewayOverrides(overrides enterpriseauth.GatewayConfigOverrides) {
+	r.gatewayOverrides = overrides
+}
+
+// InvalidateGatewayConfig drops the cached enterprise gateway auth config so
+// the next gateway-auth request reloads it from the database.
+func (r *Resolver) InvalidateGatewayConfig() {
+	if r == nil {
+		return
+	}
+	r.gatewayConfigMu.Lock()
+	r.gatewayConfig = enterpriseauth.GatewayConfig{}
+	r.gatewayConfigLoaded = false
+	r.gatewayConfigMu.Unlock()
 }
 
 // IssueSession creates a web session for userID and returns the cookie.
@@ -416,10 +432,14 @@ done:
 }
 
 func (r *Resolver) resolveGateway(req *http.Request) (Identity, bool, error) {
-	if r == nil || r.gatewayChain == nil || r.gatewayUserResolver == nil {
+	if r == nil || r.store == nil || r.gatewayUserResolver == nil {
 		return Identity{}, false, nil
 	}
-	workcode, matched, err := r.gatewayChain.Resolve(req)
+	cfg, err := r.readGatewayConfig(req.Context())
+	if err != nil {
+		return Identity{}, false, err
+	}
+	workcode, matched, err := enterpriseauth.ResolveConfiguredHeaders(req, cfg)
 	if !matched {
 		return Identity{}, false, nil
 	}
@@ -441,6 +461,24 @@ func (r *Resolver) resolveGateway(req *http.Request) (Identity, bool, error) {
 		Role:       account.Role,
 		AuthMethod: "gateway",
 	}, true, nil
+}
+
+func (r *Resolver) readGatewayConfig(ctx context.Context) (enterpriseauth.GatewayConfig, error) {
+	if r == nil {
+		return enterpriseauth.GatewayConfig{}, nil
+	}
+	r.gatewayConfigMu.Lock()
+	defer r.gatewayConfigMu.Unlock()
+	if r.gatewayConfigLoaded {
+		return r.gatewayConfig, nil
+	}
+	cfg, err := enterpriseauth.ReadGatewayConfig(ctx, r.store, r.gatewayOverrides)
+	if err != nil {
+		return enterpriseauth.GatewayConfig{}, err
+	}
+	r.gatewayConfig = cfg
+	r.gatewayConfigLoaded = true
+	return cfg, nil
 }
 
 func (r *Resolver) finishIdentity(req *http.Request, ident Identity) Identity {

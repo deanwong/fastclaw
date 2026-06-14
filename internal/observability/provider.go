@@ -47,19 +47,26 @@ func WrapProvider(next provider.Provider, tracer RuntimeTracer, agent ProviderAg
 
 // Chat implements provider.Provider.
 func (p *ObservedProvider) Chat(ctx context.Context, messages []provider.Message, tools []provider.Tool, model string, maxTokens int, temperature float64) (*provider.Response, error) {
-	inputJSON := serializeMessages(messages)
-	ctx, span := p.tracer.StartChild(ctx, SpanLLMGeneration, map[string]any{
-		// Langfuse observation type — marks this as a generation.
+	// Only serialize messages when payload capture is enabled — avoids
+	// repeated JSON marshalling on every LLM call when tracing is on but
+	// capture is off.
+	var inputJSON string
+	if p.cfg.Capture.Input {
+		inputJSON = RedactText(serializeMessages(messages), p.cfg.Redaction)
+	}
+	attrs := map[string]any{
 		AttrLangfuseObsType:   "GENERATION",
 		AttrLangfuseObsModel:  model,
 		AttrGenAISystem:       p.agent.ProviderKey,
 		AttrGenAIRequestModel: model,
 		AttrFCAgentID:         p.agent.AgentID,
 		AttrFCStreaming:       false,
-		// Set input immediately so it's visible even if the call fails.
-		AttrLangfuseObsInput: inputJSON,
-		"gen_ai.prompt":      inputJSON,
-	})
+	}
+	if inputJSON != "" {
+		attrs[AttrLangfuseObsInput] = inputJSON
+		attrs["gen_ai.prompt"] = inputJSON
+	}
+	ctx, span := p.tracer.StartChild(ctx, SpanLLMGeneration, attrs)
 	start := time.Now()
 	resp, err := p.next.Chat(ctx, messages, tools, model, maxTokens, temperature)
 	_ = start
@@ -76,17 +83,23 @@ func (p *ObservedProvider) Chat(ctx context.Context, messages []provider.Message
 
 // ChatStream implements provider.Provider.
 func (p *ObservedProvider) ChatStream(ctx context.Context, messages []provider.Message, tools []provider.Tool, model string, maxTokens int, temperature float64) (*provider.StreamReader, error) {
-	inputJSON := serializeMessages(messages)
-	ctx, spanHandle := p.tracer.StartChild(ctx, SpanLLMGeneration, map[string]any{
+	var inputJSON string
+	if p.cfg.Capture.Input {
+		inputJSON = RedactText(serializeMessages(messages), p.cfg.Redaction)
+	}
+	attrs := map[string]any{
 		AttrLangfuseObsType:   "GENERATION",
 		AttrLangfuseObsModel:  model,
 		AttrGenAISystem:       p.agent.ProviderKey,
 		AttrGenAIRequestModel: model,
 		AttrFCAgentID:         p.agent.AgentID,
 		AttrFCStreaming:       true,
-		AttrLangfuseObsInput:  inputJSON,
-		"gen_ai.prompt":       inputJSON,
-	})
+	}
+	if inputJSON != "" {
+		attrs[AttrLangfuseObsInput] = inputJSON
+		attrs["gen_ai.prompt"] = inputJSON
+	}
+	ctx, spanHandle := p.tracer.StartChild(ctx, SpanLLMGeneration, attrs)
 	sr, err := p.next.ChatStream(ctx, messages, tools, model, maxTokens, temperature)
 	if err != nil {
 		spanHandle.End(err)
@@ -102,23 +115,27 @@ func (p *ObservedProvider) ChatStream(ctx context.Context, messages []provider.M
 }
 
 func (p *ObservedProvider) buildGenAttrs(resp *provider.Response, streaming bool) map[string]any {
-	outputJSON := ""
-	if resp.Content != "" {
-		outputJSON = truncateString(resp.Content, maxGenOutputRunes)
-	} else if len(resp.ToolCalls) > 0 {
-		// For tool-call-only responses, show the tool calls as output.
-		if raw, err := json.Marshal(resp.ToolCalls); err == nil {
-			outputJSON = string(raw)
-		}
-	}
 	attrs := map[string]any{
 		AttrFCStreaming:       streaming,
 		AttrFCThinkingPresent: resp.Thinking != "",
 		AttrFCToolsRequested:  len(resp.ToolCalls),
 	}
-	if outputJSON != "" {
-		attrs[AttrLangfuseObsOutput] = outputJSON
-		attrs["gen_ai.completion"] = outputJSON
+	// Gate payload capture on config — avoids unnecessary serialisation and
+	// keeps PII out of Langfuse when the operator hasn't explicitly opted in.
+	if p.cfg.Capture.Output {
+		outputJSON := ""
+		if resp.Content != "" {
+			outputJSON = truncateString(RedactText(resp.Content, p.cfg.Redaction), maxGenOutputRunes)
+		} else if len(resp.ToolCalls) > 0 {
+			// For tool-call-only responses, show the tool calls as output.
+			if raw, err := json.Marshal(resp.ToolCalls); err == nil {
+				outputJSON = truncateString(RedactJSON(string(raw), p.cfg.Redaction), maxGenOutputRunes)
+			}
+		}
+		if outputJSON != "" {
+			attrs[AttrLangfuseObsOutput] = outputJSON
+			attrs["gen_ai.completion"] = outputJSON
+		}
 	}
 	if resp.Usage.InputTokens > 0 {
 		attrs[AttrLangfuseInputTokens] = resp.Usage.InputTokens

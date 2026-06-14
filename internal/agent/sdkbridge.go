@@ -64,6 +64,7 @@ type toolAdapter struct {
 	params      interface{}
 	fn          tools.ToolFunc
 	tracer      observability.RuntimeTracer
+	cfg         observability.Config // gates payload capture
 }
 
 func (t *toolAdapter) Name() string        { return t.name }
@@ -123,11 +124,11 @@ func (t *toolAdapter) Call(ctx context.Context, input map[string]interface{}, tC
 		}
 	}
 
-	// Serialize input args and attach as langfuse.observation.input.
 	argsJSON, marshalErr := json.Marshal(input)
-	if marshalErr == nil {
-		inputStr := truncateToolText(string(argsJSON), 2000)
-		spanAttrs[observability.AttrLangfuseObsInput] = inputStr
+	// Attach tool args only when capture is enabled; apply redaction to scrub secrets.
+	if marshalErr == nil && t.cfg.Capture.ToolArgs {
+		redacted := observability.RedactJSON(string(argsJSON), t.cfg.Redaction)
+		spanAttrs[observability.AttrLangfuseObsInput] = truncateToolText(redacted, 2000)
 	}
 
 	ctx, span := tracer.StartChild(ctx, spanName, spanAttrs)
@@ -145,10 +146,12 @@ func (t *toolAdapter) Call(ctx context.Context, input map[string]interface{}, tC
 			errText += "\n"
 		}
 		errText += err.Error()
-		span.SetAttrs(map[string]any{
-			observability.AttrFCToolIsError:     true,
-			observability.AttrLangfuseObsOutput: truncateToolText(errText, 2000),
-		})
+		errAttrs := map[string]any{observability.AttrFCToolIsError: true}
+		if t.cfg.Capture.ToolResult {
+			errAttrs[observability.AttrLangfuseObsOutput] = truncateToolText(
+				observability.RedactJSON(errText, t.cfg.Redaction), 2000)
+		}
+		span.SetAttrs(errAttrs)
 		span.End(err)
 		return &sdktypes.ToolResult{
 			IsError: true,
@@ -160,10 +163,11 @@ func (t *toolAdapter) Call(ctx context.Context, input map[string]interface{}, tC
 		}, nil
 	}
 
-	// Attach output to the span.
-	if result != "" {
+	// Attach output to the span only when capture is enabled.
+	if result != "" && t.cfg.Capture.ToolResult {
 		span.SetAttrs(map[string]any{
-			observability.AttrLangfuseObsOutput: truncateToolText(result, 2000),
+			observability.AttrLangfuseObsOutput: truncateToolText(
+				observability.RedactJSON(result, t.cfg.Redaction), 2000),
 		})
 	}
 
@@ -216,7 +220,7 @@ func newSDKEngine(sessionID string) *sdkEngine {
 }
 
 // buildSDKRegistry converts FastClaw's tool registry into an SDK registry.
-func buildSDKRegistry(fcRegistry *tools.Registry, tracer observability.RuntimeTracer) *sdktools.Registry {
+func buildSDKRegistry(fcRegistry *tools.Registry, tracer observability.RuntimeTracer, cfg observability.Config) *sdktools.Registry {
 	sdkReg := sdktools.NewRegistry()
 	for _, def := range fcRegistry.Definitions() {
 		fn := fcRegistry.GetFunc(def.Function.Name)
@@ -229,6 +233,7 @@ func buildSDKRegistry(fcRegistry *tools.Registry, tracer observability.RuntimeTr
 			params:      def.Function.Parameters,
 			fn:          fn,
 			tracer:      tracer,
+			cfg:         cfg,
 		})
 	}
 	return sdkReg
@@ -243,11 +248,11 @@ type toolCallResult struct {
 }
 
 // executeToolsConcurrently runs tool calls using the SDK's concurrent executor.
-func (e *sdkEngine) executeToolsConcurrently(ctx context.Context, fcRegistry *tools.Registry, toolCalls []provider.ToolCall, workingDir string, tracer observability.RuntimeTracer) []toolCallResult {
+func (e *sdkEngine) executeToolsConcurrently(ctx context.Context, fcRegistry *tools.Registry, toolCalls []provider.ToolCall, workingDir string, tracer observability.RuntimeTracer, cfg observability.Config) []toolCallResult {
 	if tracer == nil {
 		tracer = observability.NewNoopTracer()
 	}
-	sdkReg := buildSDKRegistry(fcRegistry, tracer)
+	sdkReg := buildSDKRegistry(fcRegistry, tracer, cfg)
 	executor := sdktools.NewExecutor(sdkReg, nil, &sdktypes.ToolUseContext{
 		WorkingDir: workingDir,
 		AbortCtx:   ctx,
