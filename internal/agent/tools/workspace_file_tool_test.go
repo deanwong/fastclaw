@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fastclaw-ai/fastclaw/internal/store"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
@@ -19,6 +20,53 @@ func TestFileToolsReadAfterWriteUsesSameWorkspaceScope(t *testing.T) {
 	store := newMemoryWorkspaceStore()
 	reg := NewRegistry(t.TempDir(), t.TempDir())
 	reg.SetWorkspaceStore(store, "agent-1")
+	turn := reg.NewTurnState()
+	turn.SessionID = "session-1"
+	ctx = WithTurnState(ctx, turn)
+
+	writeArgs, err := json.Marshal(map[string]string{
+		"path":    "testing-02.md",
+		"content": "hello from catalog",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.GetFunc("write_file")(ctx, writeArgs); err != nil {
+		t.Fatal(err)
+	}
+
+	readArgs, err := json.Marshal(map[string]string{"path": "testing-02.md"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := reg.GetFunc("read_file")(ctx, readArgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "hello from catalog" {
+		t.Fatalf("read_file = %q", got)
+	}
+}
+
+func TestFileToolsReadAfterWriteUsesCatalogBackedWorkspaceScope(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	db, err := store.NewDBStore("sqlite", "file:"+filepath.Join(root, "workspace.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := workspace.NewRuntime(db, workspace.NewLocalBlobStore(filepath.Join(root, "blobs")), filepath.Join(root, "materialized"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+
+	reg := NewRegistry(t.TempDir(), t.TempDir())
+	reg.SetWorkspaceStore(rt.Store, "agent-1")
 	turn := reg.NewTurnState()
 	turn.SessionID = "session-1"
 	ctx = WithTurnState(ctx, turn)

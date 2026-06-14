@@ -12,7 +12,11 @@ import (
 	"strings"
 )
 
-const retainSnapshotsPerView = 3
+const (
+	retainSnapshotsPerView       = 3
+	materializedReadyFile        = ".fastclaw-materialized-ready"
+	materializedReadySidecarFile = ".fastclaw-materialized-ready"
+)
 
 type Materializer struct {
 	root    string
@@ -29,8 +33,11 @@ func (m *Materializer) Materialize(ctx context.Context, view ViewRef) (string, i
 		return "", 0, err
 	}
 	root := materializedRoot(m.root, view, revision)
-	if info, err := os.Stat(root); err == nil && info.IsDir() {
+	if m.materializedReady(root) {
 		return root, revision, nil
+	}
+	if info, err := os.Stat(root); err == nil && !info.IsDir() {
+		return "", 0, err
 	} else if err != nil && !os.IsNotExist(err) {
 		return "", 0, err
 	}
@@ -98,11 +105,12 @@ func (m *Materializer) materializeFromCatalog(ctx context.Context, view ViewRef,
 		}
 	}
 	_ = os.RemoveAll(root)
+	_ = os.Remove(materializedReadyPath(root))
 	if err := os.Rename(tmpRoot, root); err != nil {
 		_ = os.RemoveAll(tmpRoot)
 		return err
 	}
-	return nil
+	return m.markMaterializedReady(root)
 }
 
 func (m *Materializer) hydrateFromSnapshot(ctx context.Context, view ViewRef, revision int64, root string) error {
@@ -125,11 +133,28 @@ func (m *Materializer) hydrateFromSnapshot(ctx context.Context, view ViewRef, re
 		return err
 	}
 	_ = os.RemoveAll(root)
+	_ = os.Remove(materializedReadyPath(root))
 	if err := os.Rename(tmpRoot, root); err != nil {
 		_ = os.RemoveAll(tmpRoot)
 		return err
 	}
-	return nil
+	return m.markMaterializedReady(root)
+}
+
+func (m *Materializer) materializedReady(root string) bool {
+	if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		return false
+	}
+	info, err := os.Stat(materializedReadyPath(root))
+	return err == nil && !info.IsDir()
+}
+
+func (m *Materializer) markMaterializedReady(root string) error {
+	return os.WriteFile(materializedReadyPath(root), []byte("ok\n"), 0o644)
+}
+
+func materializedReadyPath(root string) string {
+	return root + materializedReadySidecarFile
 }
 
 func (m *Materializer) writeSnapshot(ctx context.Context, view ViewRef, revision int64, root string) error {
@@ -162,7 +187,9 @@ func (m *Materializer) pruneOldArtifacts(ctx context.Context, view ViewRef, keep
 		if err := m.service.catalog.deleteSnapshot(ctx, view, snap.Revision); err != nil {
 			return err
 		}
-		_ = os.RemoveAll(materializedRoot(m.root, view, snap.Revision))
+		root := materializedRoot(m.root, view, snap.Revision)
+		_ = os.RemoveAll(root)
+		_ = os.Remove(materializedReadyPath(root))
 	}
 	return nil
 }
@@ -180,6 +207,9 @@ func tarGzipDir(root string) ([]byte, error) {
 			return err
 		}
 		if rel == "." {
+			return nil
+		}
+		if rel == materializedReadyFile {
 			return nil
 		}
 		name := filepath.ToSlash(rel)

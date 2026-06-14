@@ -60,6 +60,42 @@ func TestMaterializer_RehydratesFromSnapshotWhenLocalTreeMissing(t *testing.T) {
 	}
 }
 
+func TestMaterializer_RebuildsIncompleteLocalTree(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	blobStore := NewLocalBlobStore(filepath.Join(root, "blobs"))
+	st := openTestCatalogStore(t, root)
+	files := NewFileService(st, blobStore)
+	view := ViewRef{Kind: ViewKindSession, AgentID: "agt", SessionID: "sess"}
+	if _, err := files.Upload(ctx, scopeForIDs("agt", "", "sess"), "note.txt", []byte("v1"), "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	mat := NewMaterializer(filepath.Join(root, "materialized"), files)
+	revision, err := mat.currentRevision(ctx, view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	incompleteRoot := materializedRoot(mat.root, view, revision)
+	if err := os.MkdirAll(incompleteRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	dir, _, err := mat.Materialize(ctx, view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "note.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "v1" {
+		t.Fatalf("unexpected materialized content %q", string(data))
+	}
+	if !mat.materializedReady(dir) {
+		t.Fatalf("expected materialized ready marker")
+	}
+}
+
 func TestRuntime_AsyncSnapshotWorkerBuildsSnapshot(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()

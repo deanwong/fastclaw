@@ -31,6 +31,9 @@ func (r *Registry) syncWorkingDirToWorkspaceStore(ctx context.Context, workDir, 
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+		if rel == ".fastclaw-materialized-ready" {
+			return nil
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err

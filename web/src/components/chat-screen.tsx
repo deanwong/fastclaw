@@ -241,9 +241,14 @@ function hasWorkspaceScopePrefix(path: string): boolean {
   return path.startsWith("sessions/") || path.startsWith("projects/");
 }
 
+function isValidProducedFile(file: ProducedFile): boolean {
+  return !!(file.id || file.path);
+}
+
 function dedupeProducedFiles(files: ProducedFile[]): ProducedFile[] {
   const byKey = new Map<string, ProducedFile>();
   for (const file of files) {
+    if (!isValidProducedFile(file)) continue;
     const key = producedFileDedupeKey(file.path);
     if (!key) continue;
     const prev = byKey.get(key);
@@ -3031,14 +3036,16 @@ function zipUrl(agentId: string, sessionId: string, projectId?: string): string 
   return `/api/agents/${agentId}/files.zip${qs ? "?" + qs : ""}`;
 }
 
-function producedFileURL(agentId: string, file: ProducedFile, download: boolean, scope?: FileScope): string {
-  return fileUrl(agentId, file.id || file.path, download, file.id ? undefined : scope);
+function producedFileURL(agentId: string, file: ProducedFile, download: boolean, scope?: FileScope): string | null {
+  if (file.id) return fileUrl(agentId, file.id, download);
+  if (file.path) return fileUrl(agentId, file.path, download, scope);
+  return null;
 }
 
 function FilesPanel({ agentId, files, scope }: { agentId: string; files: ProducedFile[]; scope?: FileScope }) {
   const [previewing, setPreviewing] = useState<ProducedFile | null>(null);
   const uniqueFiles = useMemo(
-    () => dedupeProducedFiles(files).filter((f) => shouldSurfaceWorkspaceFile(f.path)),
+    () => dedupeProducedFiles(files).filter((f) => f.path && shouldSurfaceWorkspaceFile(f.path)),
     [files],
   );
   if (uniqueFiles.length === 0) return null;
@@ -3069,14 +3076,16 @@ function FilesPanel({ agentId, files, scope }: { agentId: string; files: Produce
                     <div className="text-[11px] text-muted-foreground/70">{formatBytes(f.size)}</div>
                   )}
                 </button>
-                <a
-                  href={downloadUrl}
-                  download={basename}
-                  className="p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
-                  title="Download"
-                >
-                  <Download className="h-4 w-4" />
-                </a>
+                {downloadUrl && (
+                  <a
+                    href={downloadUrl}
+                    download={basename}
+                    className="p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
+                    title="Download"
+                  >
+                    <Download className="h-4 w-4" />
+                  </a>
+                )}
               </div>
             );
           })}
@@ -3380,6 +3389,7 @@ function FilePreview({ agentId, file, scope, onClose }: { agentId: string; file:
 
   useEffect(() => {
     // HTML fetches its text lazily only when the user switches to source view.
+    if (!src) return;
     if (preview !== "markdown" && preview !== "text") return;
     let cancelled = false;
     fetch(src)
@@ -3390,6 +3400,7 @@ function FilePreview({ agentId, file, scope, onClose }: { agentId: string; file:
   }, [src, preview]);
 
   useEffect(() => {
+    if (!src) return;
     if (preview !== "html" || htmlView !== "source" || text !== null) return;
     let cancelled = false;
     fetch(src)
@@ -3398,6 +3409,10 @@ function FilePreview({ agentId, file, scope, onClose }: { agentId: string; file:
       .catch((e) => { if (!cancelled) setError(String(e)); });
     return () => { cancelled = true; };
   }, [src, preview, htmlView, text]);
+
+  if (!src || !downloadUrl) {
+    return null;
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4" onClick={onClose}>
