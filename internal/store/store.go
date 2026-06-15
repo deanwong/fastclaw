@@ -55,6 +55,20 @@ type Store interface {
 	ListAPIKeyAgents(ctx context.Context, apikeyID string) ([]string, error)
 	APIKeyCanAccessAgent(ctx context.Context, apikeyID, agentID string) (bool, error)
 
+	// --- Groups (per owner user) ---
+	ListGroups(ctx context.Context, ownerUserID string) ([]GroupRecord, error)
+	GetGroup(ctx context.Context, groupID string) (*GroupRecord, error)
+	SaveGroup(ctx context.Context, g *GroupRecord) error
+	DeleteGroup(ctx context.Context, groupID string) error
+	ListGroupMembers(ctx context.Context, groupID string) ([]GroupMemberRecord, error)
+	SetGroupMembers(ctx context.Context, groupID string, members []GroupMemberRecord) error
+	UserInGroup(ctx context.Context, groupID, userID string) (bool, error)
+
+	// --- Agent ACL (M:N with user/group principals) ---
+	ListAgentACL(ctx context.Context, agentID string) ([]AgentACLRecord, error)
+	ReplaceAgentACL(ctx context.Context, agentID string, entries []AgentACLRecord) error
+	UserCanAccessAgentACL(ctx context.Context, agentID, userID string) (bool, error)
+
 	// --- Agents (atomic; agents.id is globally unique) ---
 	ListAgents(ctx context.Context, ownerUserID string) ([]AgentRecord, error)
 	GetAgent(ctx context.Context, agentID string) (*AgentRecord, error)
@@ -345,19 +359,51 @@ type APIKeyRecord struct {
 // in configs as kind=setting, scope=agent, scope_id=<aid>, name=
 // "agents.defaults", which is the same path system + user defaults take.
 // Resolution happens in loadUserSpace via scope.SettingInto.
-// IsPublic flips the "anyone with the link can chat" gate. Default
-// false (private — owner-only). When true, requireAgentReadable +
-// resolveAgent let any authenticated session lazy-attach the agent
-// into their own UserSpace; sessions/memory/agent_files still
-// partition per chatter, so only the agent identity is shared.
+// Visibility is the canonical access mode: "private", "restricted",
+// or "public". The legacy IsPublic bool is kept as a derived field for
+// backward-compatible JSON/API callers.
 type AgentRecord struct {
-	ID        string                 `json:"id"`
-	UserID    string                 `json:"userId"`
-	Name      string                 `json:"name"`
-	Config    map[string]interface{} `json:"config,omitempty"`
-	IsPublic  bool                   `json:"isPublic"`
-	CreatedAt time.Time              `json:"createdAt"`
-	UpdatedAt time.Time              `json:"updatedAt"`
+	ID         string                 `json:"id"`
+	UserID     string                 `json:"userId"`
+	Name       string                 `json:"name"`
+	Config     map[string]interface{} `json:"config,omitempty"`
+	Visibility string                 `json:"visibility,omitempty"`
+	IsPublic   bool                   `json:"isPublic"`
+	CreatedAt  time.Time              `json:"createdAt"`
+	UpdatedAt  time.Time              `json:"updatedAt"`
+}
+
+const (
+	AgentVisibilityPrivate    = "private"
+	AgentVisibilityRestricted = "restricted"
+	AgentVisibilityPublic     = "public"
+
+	AgentACLPrincipalUser  = "user"
+	AgentACLPrincipalGroup = "group"
+	AgentACLPermissionChat = "chat"
+)
+
+type GroupRecord struct {
+	ID        string    `json:"id"`
+	UserID    string    `json:"userId"`
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+type GroupMemberRecord struct {
+	GroupID string `json:"groupId"`
+	UserID  string `json:"userId"`
+	Role    string `json:"role"`
+}
+
+type AgentACLRecord struct {
+	AgentID         string    `json:"agentId"`
+	PrincipalType   string    `json:"principalType"`
+	PrincipalID     string    `json:"principalId"`
+	Permission      string    `json:"permission"`
+	CreatedByUserID string    `json:"createdByUserId"`
+	CreatedAt       time.Time `json:"createdAt"`
 }
 
 // SessionRecord holds a conversation session.
@@ -467,9 +513,9 @@ const (
 //   - kind says which family this row belongs to
 //   - (user_id, agent_id) says who owns it; the empty-string defaults
 //     give us four natural ownership levels:
-//     ('', '')   = system / global
-//     (X, '')    = user X's private config
-//     ('', Y)    = agent Y's "official" config (anyone using Y inherits)
+//     (”, ”)   = system / global
+//     (X, ”)    = user X's private config
+//     (”, Y)    = agent Y's "official" config (anyone using Y inherits)
 //     (X, Y)     = user X's per-agent override on agent Y (multi-tenant)
 //   - name is the lookup handle inside that family (provider key,
 //     channel type, or setting namespace)

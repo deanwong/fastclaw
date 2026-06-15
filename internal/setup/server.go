@@ -278,9 +278,17 @@ func (s *Server) Run(ctx context.Context) error {
 	mux.HandleFunc("POST /api/agents", auth(s.handleCreateAgent))
 	mux.HandleFunc("GET /api/agents/{id}", auth(s.handleGetAgent))
 	mux.HandleFunc("PUT /api/agents/{id}", auth(s.handleUpdateAgent))
+	mux.HandleFunc("GET /api/agents/{id}/acl", auth(s.handleGetAgentACL))
+	mux.HandleFunc("PUT /api/agents/{id}/acl", auth(s.handlePutAgentACL))
 	mux.HandleFunc("GET /api/agents/{id}/config", auth(s.handleGetAgentConfig))
 	mux.HandleFunc("GET /api/agents/{id}/tools/registered", auth(s.handleListAgentRegisteredTools))
 	mux.HandleFunc("DELETE /api/agents/{id}", auth(s.handleDeleteAgent))
+
+	// Groups
+	mux.HandleFunc("GET /api/groups", auth(s.handleListGroups))
+	mux.HandleFunc("POST /api/groups", auth(s.handleCreateGroup))
+	mux.HandleFunc("PUT /api/groups/{id}", auth(s.handleUpdateGroup))
+	mux.HandleFunc("DELETE /api/groups/{id}", auth(s.handleDeleteGroup))
 
 	mux.HandleFunc("GET /api/agents/{id}/files", auth(s.handleAgentFileList))
 	mux.HandleFunc("GET /api/agents/{id}/files/head", auth(s.handleAgentFileHead))
@@ -395,6 +403,7 @@ func (s *Server) Run(ctx context.Context) error {
 	// Users — flat resource paths. Top-level CRUD is admin-only;
 	// nested {id}/apikeys + {id}/agents accept admin-or-self
 	// (gated in-handler via requireUserOrAdmin).
+	mux.HandleFunc("GET /api/users/search", auth(s.handleSearchUsers))
 	mux.HandleFunc("GET /api/users", admin(s.handleListUsers))
 	mux.HandleFunc("POST /api/users", admin(s.handleCreateUser))
 	mux.HandleFunc("PUT /api/users/{id}", admin(s.handleUpdateUser))

@@ -82,7 +82,7 @@ func (s *Server) resolveChannelBindingScope(w http.ResponseWriter, r *http.Reque
 		return uid, agentID, true
 	}
 	// Non-owner: must be able to at least read the agent.
-	if (ident.AuthMethod == "apikey" && ident.CanAccessAgent(agentID)) || rec.IsPublic {
+	if s.canReadAgentRecord(r, rec) {
 		return uid, agentID, true
 	}
 	jsonResponse(w, http.StatusForbidden, map[string]any{"error": "not your agent"})
@@ -1168,11 +1168,11 @@ func (s *Server) handleConnectAgentLINE(w http.ResponseWriter, r *http.Request) 
 		s.hotRegisterChannel(*rec)
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{
-		"ok":          true,
-		"botUserId":   userID,
-		"botName":     displayName,
-		"basicId":     basicID,
-		"webhookUrl":  lineWebhookPathFor(r, userID),
+		"ok":         true,
+		"botUserId":  userID,
+		"botName":    displayName,
+		"basicId":    basicID,
+		"webhookUrl": lineWebhookPathFor(r, userID),
 	})
 }
 

@@ -99,19 +99,9 @@ func (s *Server) authorizeScope(w http.ResponseWriter, r *http.Request, sc, scop
 		// is using and which models are available. Writes stay owner-only.
 		if op == scopeRead {
 			if agentShareModelConfig(rec) {
-				if rec.IsPublic || s.callerOwnsAgent(r, scopeID) {
+				if s.canReadAgentRecord(r, rec) || s.callerOwnsAgent(r, scopeID) {
 					return true
 				}
-				// Mirror requireAgentReadable's apikey-ACL gate so an
-				// apikey scoped to this agent can also read.
-				if ident.AuthMethod == "apikey" && ident.CanAccessAgent(scopeID) {
-					return true
-				}
-				// Signed-in user on a non-public shared agent: we don't
-				// have a separate "this user has been granted access"
-				// table beyond IsPublic / apikey ACL, so fall through
-				// to the standard 403 below. (If you build sharing
-				// invites later, gate them here.)
 			}
 		}
 		jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": "agent not yours"})

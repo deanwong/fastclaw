@@ -370,6 +370,48 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusOK, map[string]any{"users": list})
 }
 
+func (s *Server) handleSearchUsers(w http.ResponseWriter, r *http.Request) {
+	uid := s.effectiveUserID(r)
+	if uid == "" {
+		jsonResponse(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		return
+	}
+	q := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("q")))
+	list, err := s.accounts.List(r.Context())
+	if err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	out := make([]map[string]any, 0, 20)
+	for _, u := range list {
+		if u == nil {
+			continue
+		}
+		if u.Role == users.RoleAppUser {
+			continue
+		}
+		if q != "" {
+			match := strings.Contains(strings.ToLower(u.ID), q) ||
+				strings.Contains(strings.ToLower(u.Username), q) ||
+				strings.Contains(strings.ToLower(u.Email), q) ||
+				strings.Contains(strings.ToLower(u.DisplayName), q)
+			if !match {
+				continue
+			}
+		}
+		out = append(out, map[string]any{
+			"id":          u.ID,
+			"username":    u.Username,
+			"email":       u.Email,
+			"displayName": u.DisplayName,
+		})
+		if len(out) >= 20 {
+			break
+		}
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{"users": out})
+}
+
 type createUserReq struct {
 	Username    string `json:"username"`
 	Email       string `json:"email"`

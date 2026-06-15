@@ -264,6 +264,7 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 			"createdAt":   ar.CreatedAt,
 			"userId":      ar.UserID,
 			"role":        "owner",
+			"visibility":  ar.Visibility,
 			"isPublic":    ar.IsPublic,
 		})
 	}
@@ -394,6 +395,35 @@ func (s *Server) requireAgentOwner(w http.ResponseWriter, r *http.Request, agent
 	return rec
 }
 
+func (s *Server) canReadAgentRecord(r *http.Request, rec *store.AgentRecord) bool {
+	if rec == nil {
+		return false
+	}
+	uid := s.effectiveUserID(r)
+	ident, _ := auth.FromContext(r.Context())
+	if rec.UserID == uid || ident.Role == users.RoleSuperAdmin {
+		return true
+	}
+	if ident.AuthMethod == "apikey" && ident.CanAccessAgent(rec.ID) {
+		return true
+	}
+	if uid == "" {
+		return false
+	}
+	switch rec.Visibility {
+	case store.AgentVisibilityPublic:
+		return true
+	case store.AgentVisibilityRestricted:
+		if s.dataStore == nil {
+			return false
+		}
+		ok, err := s.dataStore.UserCanAccessAgentACL(r.Context(), rec.ID, uid)
+		return err == nil && ok
+	default:
+		return false
+	}
+}
+
 // requireAgentReadable allows access when the caller is the owner, a
 // super_admin, holds an apikey-ACL grant (CanAccessAgent), OR the
 // agent is marked public and the caller is at least an authenticated
@@ -432,21 +462,7 @@ func (s *Server) requireAgentReadable(w http.ResponseWriter, r *http.Request, ag
 		jsonResponse(w, http.StatusNotFound, map[string]any{"error": "not found"})
 		return false
 	}
-	uid := s.effectiveUserID(r)
-	ident, _ := auth.FromContext(r.Context())
-	if rec.UserID == uid || ident.Role == users.RoleSuperAdmin {
-		return true
-	}
-	// CanAccessAgent is a hard check for apikeys (ACL) but a deferred
-	// "true" for session callers — the comment on Identity.CanAccessAgent
-	// spells this out. Only honor it for the apikey path; for session
-	// users we must do the explicit owner / public check ourselves,
-	// otherwise any signed-in user could GET another user's private
-	// agent via /api/agents/{id} and friends.
-	if ident.AuthMethod == "apikey" && ident.CanAccessAgent(agentID) {
-		return true
-	}
-	if rec.IsPublic && uid != "" {
+	if s.canReadAgentRecord(r, rec) {
 		return true
 	}
 	jsonResponse(w, http.StatusForbidden, map[string]any{"error": "not your agent"})
@@ -467,6 +483,7 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		Description      *string `json:"description,omitempty"` // ptr so empty-string clears it
 		Model            *string `json:"model,omitempty"`       // ptr so empty-string clears the agent-scope override
 		IsPublic         *bool   `json:"isPublic,omitempty"`    // ptr so caller can leave it unchanged
+		Visibility       *string `json:"visibility,omitempty"`
 		ShareModelConfig *bool   `json:"shareModelConfig,omitempty"`
 		// PromptMode is a ptr so the caller can distinguish "leave
 		// unchanged" (omitted / null) from "clear override" (empty
@@ -512,7 +529,20 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.IsPublic != nil {
-		rec.IsPublic = *req.IsPublic
+		if *req.IsPublic {
+			rec.Visibility = store.AgentVisibilityPublic
+		} else {
+			rec.Visibility = store.AgentVisibilityPrivate
+		}
+	}
+	if req.Visibility != nil {
+		switch strings.TrimSpace(*req.Visibility) {
+		case store.AgentVisibilityPrivate, store.AgentVisibilityRestricted, store.AgentVisibilityPublic:
+			rec.Visibility = strings.TrimSpace(*req.Visibility)
+		default:
+			jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "visibility must be one of: private, restricted, public"})
+			return
+		}
 	}
 	// shareModelConfig controls whether a chatter using this agent
 	// inherits the owner's model + provider configuration. Default
@@ -610,6 +640,7 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 			"autoPersist":      s.agentScopeAutoPersist(r, rec.ID),
 			"plugins":          s.agentScopePlugins(r, rec.ID),
 			"config":           rec.Config,
+			"visibility":       rec.Visibility,
 			"isPublic":         rec.IsPublic,
 			"shareModelConfig": share,
 		},
@@ -651,6 +682,7 @@ func (s *Server) handleGetAgent(w http.ResponseWriter, r *http.Request) {
 			"plugins":          s.agentScopePlugins(r, rec.ID),
 			"avatarUrl":        "/api/agents/" + rec.ID + "/files/avatar.png",
 			"createdAt":        rec.CreatedAt,
+			"visibility":       rec.Visibility,
 			"isPublic":         rec.IsPublic,
 			"shareModelConfig": share,
 		},

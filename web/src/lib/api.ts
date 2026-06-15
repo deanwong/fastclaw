@@ -85,6 +85,7 @@ export interface AgentDetail {
   // agent under their own user_id (sessions/memory partition per
   // chatter). Owner-editable from the Edit dialog. Default false.
   isPublic?: boolean;
+  visibility?: "private" | "restricted" | "public";
   // shareModelConfig: when true, chatters using this agent inherit the
   // owner's user-scope + agent-scope model and provider configuration
   // (current "fall back to owner's keys" behavior). When false (default),
@@ -1262,6 +1263,7 @@ export interface AgentUpdatePayload {
   // Toggle the "anyone with the link can chat" gate. Omit to leave the
   // current value alone.
   isPublic?: boolean;
+  visibility?: "private" | "restricted" | "public";
   // Toggle whether chatters using this agent inherit the owner's
   // model + provider configuration. Omit to leave unchanged.
   shareModelConfig?: boolean;
@@ -1296,6 +1298,109 @@ export async function updateAgent(id: string, agent: AgentUpdatePayload) {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(agent),
+  });
+  return res.json();
+}
+
+export interface GroupDetail {
+  id: string;
+  userId: string;
+  name: string;
+  members?: string[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface UserSummary {
+  id: string;
+  username: string;
+  email: string;
+  displayName?: string;
+}
+
+export interface AgentACLItem {
+  agentId: string;
+  principalType: "user" | "group";
+  principalId: string;
+  permission: "chat" | string;
+  createdByUserId?: string;
+  createdAt?: string;
+}
+
+export async function listGroups(): Promise<GroupDetail[]> {
+  const res = await apiFetch("/api/groups");
+  if (!res.ok) return [];
+  const data = await res.json();
+  return (data?.groups as GroupDetail[]) || [];
+}
+
+export async function createGroup(req: { name: string; members?: string[] }) {
+  const res = await apiFetch("/api/groups", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  return res.json();
+}
+
+export async function updateGroup(id: string, req: { name?: string; members?: string[] }) {
+  const res = await apiFetch(`/api/groups/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  return res.json();
+}
+
+export async function deleteGroup(id: string) {
+  const res = await apiFetch(`/api/groups/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  return res.json();
+}
+
+export async function searchUsers(q: string): Promise<UserSummary[]> {
+  const res = await apiFetch(`/api/users/search?q=${encodeURIComponent(q)}`);
+  if (!res.ok) return [];
+  const data = await res.json();
+  return (data?.users as UserSummary[]) || [];
+}
+
+export async function getAgentACL(
+  agentId: string,
+): Promise<{ acl: AgentACLItem[]; visibility?: "private" | "restricted" | "public" }> {
+  const [agentRes, aclRes] = await Promise.all([
+    apiFetch(`/api/agents/${encodeURIComponent(agentId)}`),
+    apiFetch(`/api/agents/${encodeURIComponent(agentId)}/acl`),
+  ]);
+  let visibility: "private" | "restricted" | "public" | undefined;
+  if (agentRes.ok) {
+    const agentData = await agentRes.json();
+    visibility = agentData?.agent?.visibility as "private" | "restricted" | "public" | undefined;
+  }
+  if (!aclRes.ok) return { acl: [], visibility };
+  const aclData = await aclRes.json();
+  return {
+    acl: (aclData?.acl as AgentACLItem[]) || [],
+    visibility,
+  };
+}
+
+export async function updateAgentACL(
+  agentId: string,
+  req: {
+    visibility?: "private" | "restricted" | "public";
+    entries: Array<{
+      principalType: "user" | "group";
+      principalId: string;
+      permission?: "chat";
+    }>;
+  },
+) {
+  const res = await apiFetch(`/api/agents/${encodeURIComponent(agentId)}/acl`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
   });
   return res.json();
 }

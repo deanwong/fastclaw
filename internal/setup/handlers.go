@@ -305,12 +305,12 @@ func (s *Server) resolveAgent(r *http.Request, agentID string) AgentHandle {
 	//      to a fresh app_user whose UserSpace has no agents at all.
 	//      Sessions/files written under that UserSpace then partition
 	//      per end-user, which is the desired isolation.
-	//   3. session user accessing a public agent owned by someone else
-	//      (link-based sharing — gated on agents.is_public).
+	//   3. session user accessing a shared agent owned by someone else
+	//      (visibility=public or restricted ACL).
 	//
-	// For the public-agent path we DO need a DB hit to confirm
-	// is_public; everything else (super_admin, apikey ACL) is already
-	// answered by Identity. EnsureAgent is idempotent so the lookup
+	// For the shared-agent path we DO need a DB hit to confirm the
+	// runtime visibility/ACL; everything else (super_admin, apikey
+	// ACL) is already answered by Identity. EnsureAgent is idempotent so the lookup
 	// only fires before the agent lands in the user's Manager — once
 	// attached, AgentByID succeeds on subsequent requests.
 	if ag == nil {
@@ -325,7 +325,7 @@ func (s *Server) resolveAgent(r *http.Request, agentID string) AgentHandle {
 		canAttach := hasInjector &&
 			(ident.AuthMethod == "apikey" || ident.Role == users.RoleSuperAdmin)
 		if !canAttach && hasInjector && uid != "" && s.dataStore != nil {
-			if rec, err := s.dataStore.GetAgent(r.Context(), agentID); err == nil && rec != nil && rec.IsPublic {
+			if rec, err := s.dataStore.GetAgent(r.Context(), agentID); err == nil && rec != nil && s.canReadAgentRecord(r, rec) {
 				canAttach = true
 			}
 		}

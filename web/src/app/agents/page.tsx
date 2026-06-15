@@ -1,11 +1,14 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
+import { GroupPicker } from "@/components/group-picker";
+import { UserPicker } from "@/components/user-picker";
 import {
   Dialog,
   DialogContent,
@@ -26,20 +29,33 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Bot, Plus, Trash2, ImagePlus, Pencil, Copy, Check } from "lucide-react";
-import { Switch } from "@/components/ui/switch";
 import {
   adminListAgents,
   apiFetch,
+  getAgentACL,
   getAgents,
   getMe,
   getStatus,
+  listGroups,
+  searchUsers,
   createAgent,
   updateAgent,
+  updateAgentACL,
   deleteAgent,
+  type AgentACLItem,
   type AgentDetail,
+  type GroupDetail,
+  type UserSummary,
 } from "@/lib/api";
 import { absoluteAppURL, appPath } from "@/lib/base-path";
 import { useLocale } from "@/i18n";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 
 interface OtherAgent {
   id: string;
@@ -51,15 +67,15 @@ interface OtherAgent {
   ownerDisplayName?: string;
 }
 
-// AgentAvatar tries to load /api/agents/{id}/files/avatar.png and falls
-// back to the default Bot icon when the agent has no avatar yet (404).
+type AgentVisibility = "private" | "restricted" | "public";
+
 function AgentAvatar({
   agent,
   bust,
   size = 48,
 }: {
   agent: AgentDetail;
-  bust?: number; // cache-buster ticked after upload
+  bust?: number;
   size?: number;
 }) {
   const [failed, setFailed] = useState(false);
@@ -118,12 +134,19 @@ export default function AgentsPage() {
   // Edit dialog state
   const [editName, setEditName] = useState("");
   const [editDescription, setEditDescription] = useState("");
-  const [editIsPublic, setEditIsPublic] = useState(false);
+  const [editVisibility, setEditVisibility] = useState<AgentVisibility>("private");
   const [editAvatar, setEditAvatar] = useState<File | null>(null);
   const [editAvatarPreview, setEditAvatarPreview] = useState<string | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const [editLinkCopied, setEditLinkCopied] = useState(false);
   const editAvatarInput = useRef<HTMLInputElement>(null);
+  const [groups, setGroups] = useState<GroupDetail[]>([]);
+  const [editACLGroups, setEditACLGroups] = useState<string[]>([]);
+  const [editACLUsers, setEditACLUsers] = useState<string[]>([]);
+  const [knownUsersById, setKnownUsersById] = useState<Record<string, UserSummary>>({});
+  const [groupSearchTerm, setGroupSearchTerm] = useState("");
+  const [userSearchTerm, setUserSearchTerm] = useState("");
+  const [userSearchResults, setUserSearchResults] = useState<UserSummary[]>([]);
 
   const resetCreateForm = () => {
     setNewName("");
@@ -137,20 +160,41 @@ export default function AgentsPage() {
   const resetEditForm = () => {
     setEditName("");
     setEditDescription("");
-    setEditIsPublic(false);
+    setEditVisibility("private");
     setEditAvatar(null);
     if (editAvatarPreview) URL.revokeObjectURL(editAvatarPreview);
     setEditAvatarPreview(null);
     setEditError(null);
     setEditLinkCopied(false);
+    setEditACLGroups([]);
+    setEditACLUsers([]);
+    setGroupSearchTerm("");
+    setUserSearchTerm("");
+    setUserSearchResults([]);
   };
 
-  const openEdit = (agent: AgentDetail) => {
+  const openEdit = async (agent: AgentDetail) => {
     resetEditForm();
     setEditTarget(agent);
     setEditName(agent.name || "");
     setEditDescription(agent.description || "");
-    setEditIsPublic(!!agent.isPublic);
+    setEditVisibility((agent.visibility || (agent.isPublic ? "public" : "private")) as AgentVisibility);
+    const [groupRows, acl] = await Promise.all([
+      listGroups().catch(() => [] as GroupDetail[]),
+      getAgentACL(agent.id).catch(() => ({ acl: [] as AgentACLItem[], visibility: agent.visibility })),
+    ]);
+    setGroups(groupRows);
+    if (acl.visibility) setEditVisibility(acl.visibility);
+    setEditACLGroups(
+      acl.acl
+        .filter((item) => item.principalType === "group")
+        .map((item) => item.principalId),
+    );
+    setEditACLUsers(
+      acl.acl
+        .filter((item) => item.principalType === "user")
+        .map((item) => item.principalId),
+    );
   };
 
   const fetchAgents = async () => {
@@ -182,6 +226,29 @@ export default function AgentsPage() {
   useEffect(() => {
     fetchAgents();
   }, []);
+
+  useEffect(() => {
+    if (!userSearchTerm.trim()) {
+      setUserSearchResults([]);
+      return;
+    }
+    let aborted = false;
+    searchUsers(userSearchTerm)
+      .then((rows) => {
+        if (aborted) return;
+        setUserSearchResults(rows);
+        setKnownUsersById((prev) => ({
+          ...prev,
+          ...Object.fromEntries(rows.map((user) => [user.id, user])),
+        }));
+      })
+      .catch(() => {
+        if (!aborted) setUserSearchResults([]);
+      });
+    return () => {
+      aborted = true;
+    };
+  }, [userSearchTerm]);
 
   // Resolve quotaLocked from /api/me. agent_quota === 0 means the
   // caller can't self-create — we hide the Create button but still
@@ -241,10 +308,34 @@ export default function AgentsPage() {
     const resp = await updateAgent(editTarget.id, {
       name: editName.trim(),
       description: editDescription.trim(),
-      isPublic: editIsPublic,
+      visibility: editVisibility,
+      isPublic: editVisibility === "public",
     });
     if (resp && (resp.ok === false || resp.error)) {
       setEditError(resp.error || "Failed to update agent");
+      setSaving(false);
+      return;
+    }
+    const aclResp = await updateAgentACL(editTarget.id, {
+      visibility: editVisibility,
+      entries:
+        editVisibility === "restricted"
+          ? [
+              ...editACLGroups.map((id) => ({
+                principalType: "group" as const,
+                principalId: id,
+                permission: "chat" as const,
+              })),
+              ...editACLUsers.map((id) => ({
+                principalType: "user" as const,
+                principalId: id,
+                permission: "chat" as const,
+              })),
+            ]
+          : [],
+    });
+    if (aclResp && aclResp.error) {
+      setEditError(aclResp.error || "Failed to update access");
       setSaving(false);
       return;
     }
@@ -259,6 +350,39 @@ export default function AgentsPage() {
     setEditTarget(null);
     resetEditForm();
     fetchAgents();
+  };
+
+  const renderVisibilityBadge = (agent: AgentDetail) => {
+    const visibility = (agent.visibility || (agent.isPublic ? "public" : "private")) as AgentVisibility;
+    if (visibility === "public") {
+      return (
+        <Badge
+          variant="outline"
+          className="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
+        >
+          <span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" />
+          {t("agents.visibilityPublic")}
+        </Badge>
+      );
+    }
+    if (visibility === "restricted") {
+      return (
+        <Badge
+          variant="outline"
+          className="bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20"
+        >
+          {t("agents.visibilityRestricted")}
+        </Badge>
+      );
+    }
+    return (
+      <Badge
+        variant="outline"
+        className="bg-muted/60 text-muted-foreground"
+      >
+        {t("agents.visibilityPrivate")}
+      </Badge>
+    );
   };
 
   const handleDelete = async () => {
@@ -355,22 +479,7 @@ export default function AgentsPage() {
             >
               <div className="flex items-start justify-between mb-4">
                 <AgentAvatar agent={agent} bust={avatarBust[agent.id]} size={48} />
-                {agent.isPublic ? (
-                  <Badge
-                    variant="outline"
-                    className="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
-                  >
-                    <span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                    {t("agents.public")}
-                  </Badge>
-                ) : (
-                  <Badge
-                    variant="outline"
-                    className="bg-muted/60 text-muted-foreground"
-                  >
-                    {t("agents.private")}
-                  </Badge>
-                )}
+                {renderVisibilityBadge(agent)}
               </div>
               <p className="text-base font-medium mb-1 truncate">{agent.name || agent.id}</p>
               <p
@@ -628,31 +737,38 @@ export default function AgentsPage() {
               />
             </div>
 
-            {/* Public/Private toggle. Off (default) = owner-only.
-                On = anyone with the chat URL can chat under their own
-                account; sessions/memory partition per chatter. */}
             <div className="space-y-3 rounded-lg border border-border p-4">
-              <div className="flex items-start justify-between gap-4">
-                <div className="space-y-1">
-                  <Label htmlFor="agent-edit-public" className="text-sm font-medium">
-                    {t("agents.publicAccess")}
-                  </Label>
-                  <p className="text-xs text-muted-foreground">
-                    {editIsPublic
-                      ? t("agents.publicAccessOn")
-                      : t("agents.publicAccessOff")}
-                  </p>
-                </div>
-                <Switch
-                  id="agent-edit-public"
-                  checked={editIsPublic}
-                  onCheckedChange={(v) => {
-                    setEditIsPublic(!!v);
-                    setEditLinkCopied(false);
-                  }}
-                />
+              <div className="space-y-1">
+                <Label className="text-sm font-medium">
+                  {t("agents.visibilityLabel")}
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  {editVisibility === "public"
+                    ? t("agents.visibilityPublicHint")
+                    : editVisibility === "restricted"
+                      ? t("agents.visibilityRestrictedHint")
+                      : t("agents.visibilityPrivateHint")}
+                </p>
               </div>
-              {editIsPublic && editTarget && (
+              <Select
+                value={editVisibility}
+                onValueChange={(v) => {
+                  if (v === "private" || v === "restricted" || v === "public") {
+                    setEditVisibility(v);
+                    setEditLinkCopied(false);
+                  }
+                }}
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="private">{t("agents.visibilityPrivate")}</SelectItem>
+                  <SelectItem value="restricted">{t("agents.visibilityRestricted")}</SelectItem>
+                  <SelectItem value="public">{t("agents.visibilityPublic")}</SelectItem>
+                </SelectContent>
+              </Select>
+              {editVisibility === "public" && editTarget && (
                 <div className="flex gap-2">
                   <Input
                     readOnly
@@ -691,6 +807,60 @@ export default function AgentsPage() {
                       </>
                     )}
                   </Button>
+                </div>
+              )}
+              {editVisibility === "restricted" && (
+                <div className="space-y-4 border-t border-border pt-4">
+                  <div className="space-y-2">
+                    <Label>{t("agents.restrictedUsersLabel")}</Label>
+                    <UserPicker
+                      selectedIds={editACLUsers}
+                      selectedUsersById={knownUsersById}
+                      searchTerm={userSearchTerm}
+                      searchResults={userSearchResults}
+                      searchPlaceholder={t("groups.userSearchPlaceholder")}
+                      selectedLabel={t("agents.selectedUsers")}
+                      emptySelectedText={t("agents.noRestrictedUsers")}
+                      helpText={t("agents.restrictedUsersHelp")}
+                      onSearchTermChange={setUserSearchTerm}
+                      onAddUser={(user) => {
+                        setKnownUsersById((prev) => ({ ...prev, [user.id]: user }));
+                        setEditACLUsers((prev) =>
+                          prev.includes(user.id) ? prev : [...prev, user.id],
+                        );
+                      }}
+                      onRemoveUser={(userId) =>
+                        setEditACLUsers((prev) => prev.filter((id) => id !== userId))
+                      }
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-3">
+                      <Label>{t("agents.restrictedGroupsLabel")}</Label>
+                      <Button variant="outline" size="sm" render={<Link href="/groups/" />}>
+                        {t("agents.manageGroups")}
+                      </Button>
+                    </div>
+                    <GroupPicker
+                      groups={groups}
+                      selectedIds={editACLGroups}
+                      searchTerm={groupSearchTerm}
+                      searchPlaceholder={t("agents.groupSearchPlaceholder")}
+                      selectedLabel={t("agents.selectedGroups")}
+                      emptySelectedText={t("agents.noSelectedGroups")}
+                      emptySearchText={t("agents.noGroups")}
+                      helpText={t("agents.restrictedGroupsHelp")}
+                      onSearchTermChange={setGroupSearchTerm}
+                      onAddGroup={(group) =>
+                        setEditACLGroups((prev) =>
+                          prev.includes(group.id) ? prev : [...prev, group.id],
+                        )
+                      }
+                      onRemoveGroup={(groupId) =>
+                        setEditACLGroups((prev) => prev.filter((id) => id !== groupId))
+                      }
+                    />
+                  </div>
                 </div>
               )}
             </div>

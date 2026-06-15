@@ -117,6 +117,9 @@ func (d *DBStore) Migrate(ctx context.Context) error {
 	if err := d.migrateAgentsAddIsPublic(ctx); err != nil {
 		return fmt.Errorf("migrate agents.is_public: %w", err)
 	}
+	if err := d.migrateAgentsAddVisibility(ctx); err != nil {
+		return fmt.Errorf("migrate agents.visibility: %w", err)
+	}
 	if err := d.migrateDropAgentGrants(ctx); err != nil {
 		return fmt.Errorf("migrate drop agent_grants: %w", err)
 	}
@@ -693,6 +696,28 @@ func (d *DBStore) migrateAgentsAddIsPublic(ctx context.Context) error {
 	return nil
 }
 
+// migrateAgentsAddVisibility retrofits the visibility column onto
+// installs that only had is_public. Existing public rows map to
+// "public"; everything else stays "private".
+func (d *DBStore) migrateAgentsAddVisibility(ctx context.Context) error {
+	has, err := d.tableHasColumn(ctx, "agents", "visibility")
+	if err != nil {
+		return err
+	}
+	if has {
+		return nil
+	}
+	if _, err := d.db.ExecContext(ctx,
+		`ALTER TABLE agents ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private'`); err != nil {
+		return fmt.Errorf("add visibility: %w", err)
+	}
+	if _, err := d.db.ExecContext(ctx,
+		`UPDATE agents SET visibility = CASE WHEN is_public THEN 'public' ELSE 'private' END`); err != nil {
+		return fmt.Errorf("backfill visibility: %w", err)
+	}
+	return nil
+}
+
 // migrateDropAgentGrants removes the legacy per-user share table.
 // Sharing now lives on agents.is_public; existing per-user grants are
 // not migrated forward (the prior model wasn't shipped to general
@@ -1239,6 +1264,31 @@ func (d *DBStore) migrationSQL() []string {
 			PRIMARY KEY (apikey_id, agent_id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_apikey_agents_agent ON apikey_agents (agent_id)`,
+		`CREATE TABLE IF NOT EXISTS groups (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL,
+			name TEXT NOT NULL,
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_groups_user ON groups (user_id, created_at)`,
+		`CREATE TABLE IF NOT EXISTS group_members (
+			group_id TEXT NOT NULL,
+			user_id TEXT NOT NULL,
+			role TEXT NOT NULL DEFAULT 'member',
+			PRIMARY KEY (group_id, user_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_group_members_user ON group_members (user_id, group_id)`,
+		`CREATE TABLE IF NOT EXISTS agent_acl (
+			agent_id TEXT NOT NULL,
+			principal_type TEXT NOT NULL,
+			principal_id TEXT NOT NULL,
+			permission TEXT NOT NULL DEFAULT 'chat',
+			created_by_user_id TEXT NOT NULL DEFAULT '',
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (agent_id, principal_type, principal_id, permission)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_agent_acl_principal ON agent_acl (principal_type, principal_id, permission, agent_id)`,
 		// is_public flips the "anyone with the link can chat" gate.
 		// Default 0 (private — owner-only). When 1, a non-owner who hits
 		// the agent's chat URL gets the agent lazy-attached into their
@@ -1251,6 +1301,7 @@ func (d *DBStore) migrationSQL() []string {
 			user_id TEXT NOT NULL,
 			name TEXT NOT NULL DEFAULT '',
 			config TEXT NOT NULL DEFAULT '{}',
+			visibility TEXT NOT NULL DEFAULT 'private',
 			is_public BOOLEAN NOT NULL DEFAULT FALSE,
 			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -1597,6 +1648,22 @@ func (d *DBStore) ph(n int) string {
 	return "?"
 }
 
+func normalizeAgentRecord(ag *AgentRecord) {
+	if ag == nil {
+		return
+	}
+	switch ag.Visibility {
+	case AgentVisibilityPrivate, AgentVisibilityRestricted, AgentVisibilityPublic:
+	default:
+		if ag.IsPublic {
+			ag.Visibility = AgentVisibilityPublic
+		} else {
+			ag.Visibility = AgentVisibilityPrivate
+		}
+	}
+	ag.IsPublic = ag.Visibility == AgentVisibilityPublic
+}
+
 // scanErr wraps sql.ErrNoRows in our public ErrNotFound.
 func scanErr(err error) error {
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1816,6 +1883,10 @@ func (d *DBStore) DeleteUser(ctx context.Context, id string) error {
 			fmt.Sprintf("DELETE FROM configs WHERE agent_id = %s", d.ph(1)), aid); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx,
+			fmt.Sprintf("DELETE FROM agent_acl WHERE agent_id = %s", d.ph(1)), aid); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx,
 		fmt.Sprintf("DELETE FROM agents WHERE user_id = %s", d.ph(1)), id); err != nil {
@@ -1833,6 +1904,45 @@ func (d *DBStore) DeleteUser(ctx context.Context, id string) error {
 	// authored on someone else's agent ('user_id=X, agent_id=Y').
 	if _, err := tx.ExecContext(ctx,
 		fmt.Sprintf("DELETE FROM configs WHERE user_id = %s", d.ph(1)), id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		fmt.Sprintf("DELETE FROM group_members WHERE user_id = %s", d.ph(1)), id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		fmt.Sprintf(`DELETE FROM agent_acl WHERE principal_type = %s AND principal_id = %s`, d.ph(1), d.ph(2)),
+		AgentACLPrincipalUser, id); err != nil {
+		return err
+	}
+	groupRows, err := tx.QueryContext(ctx,
+		fmt.Sprintf(`SELECT id FROM groups WHERE user_id = %s`, d.ph(1)), id)
+	if err != nil {
+		return err
+	}
+	var ownedGroups []string
+	for groupRows.Next() {
+		var gid string
+		if err := groupRows.Scan(&gid); err != nil {
+			groupRows.Close()
+			return err
+		}
+		ownedGroups = append(ownedGroups, gid)
+	}
+	groupRows.Close()
+	for _, gid := range ownedGroups {
+		if _, err := tx.ExecContext(ctx,
+			fmt.Sprintf(`DELETE FROM group_members WHERE group_id = %s`, d.ph(1)), gid); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			fmt.Sprintf(`DELETE FROM agent_acl WHERE principal_type = %s AND principal_id = %s`, d.ph(1), d.ph(2)),
+			AgentACLPrincipalGroup, gid); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		fmt.Sprintf(`DELETE FROM groups WHERE user_id = %s`, d.ph(1)), id); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx,
@@ -2017,9 +2127,233 @@ func (d *DBStore) APIKeyCanAccessAgent(ctx context.Context, apikeyID, agentID st
 	return n > 0, err
 }
 
+// --- Groups ---
+
+func (d *DBStore) ListGroups(ctx context.Context, ownerUserID string) ([]GroupRecord, error) {
+	rows, err := d.db.QueryContext(ctx,
+		fmt.Sprintf(`SELECT id, user_id, name, created_at, updated_at FROM groups WHERE user_id = %s ORDER BY created_at`, d.ph(1)),
+		ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []GroupRecord
+	for rows.Next() {
+		var g GroupRecord
+		if err := rows.Scan(&g.ID, &g.UserID, &g.Name, &g.CreatedAt, &g.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+func (d *DBStore) GetGroup(ctx context.Context, groupID string) (*GroupRecord, error) {
+	row := d.db.QueryRowContext(ctx,
+		fmt.Sprintf(`SELECT id, user_id, name, created_at, updated_at FROM groups WHERE id = %s`, d.ph(1)),
+		groupID)
+	var g GroupRecord
+	if err := row.Scan(&g.ID, &g.UserID, &g.Name, &g.CreatedAt, &g.UpdatedAt); err != nil {
+		return nil, scanErr(err)
+	}
+	return &g, nil
+}
+
+func (d *DBStore) SaveGroup(ctx context.Context, g *GroupRecord) error {
+	if g.ID == "" {
+		return errors.New("store: group.id is required")
+	}
+	if g.UserID == "" {
+		return errors.New("store: group.user_id is required")
+	}
+	now := time.Now().UTC()
+	if g.CreatedAt.IsZero() {
+		g.CreatedAt = now
+	}
+	g.UpdatedAt = now
+	if d.dialect == "postgres" {
+		_, err := d.db.ExecContext(ctx,
+			`INSERT INTO groups (id, user_id, name, created_at, updated_at)
+				VALUES ($1, $2, $3, $4, $5)
+				ON CONFLICT (id) DO UPDATE
+				SET user_id=$2, name=$3, updated_at=$5`,
+			g.ID, g.UserID, g.Name, g.CreatedAt, g.UpdatedAt)
+		return err
+	}
+	_, err := d.db.ExecContext(ctx,
+		`INSERT INTO groups (id, user_id, name, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT (id) DO UPDATE SET
+			  user_id=excluded.user_id, name=excluded.name, updated_at=excluded.updated_at`,
+		g.ID, g.UserID, g.Name, g.CreatedAt, g.UpdatedAt)
+	return err
+}
+
+func (d *DBStore) DeleteGroup(ctx context.Context, groupID string) error {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx,
+		fmt.Sprintf(`DELETE FROM group_members WHERE group_id = %s`, d.ph(1)), groupID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		fmt.Sprintf(`DELETE FROM agent_acl WHERE principal_type = %s AND principal_id = %s`, d.ph(1), d.ph(2)),
+		AgentACLPrincipalGroup, groupID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		fmt.Sprintf(`DELETE FROM groups WHERE id = %s`, d.ph(1)), groupID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (d *DBStore) ListGroupMembers(ctx context.Context, groupID string) ([]GroupMemberRecord, error) {
+	rows, err := d.db.QueryContext(ctx,
+		fmt.Sprintf(`SELECT group_id, user_id, role FROM group_members WHERE group_id = %s ORDER BY user_id`, d.ph(1)),
+		groupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []GroupMemberRecord
+	for rows.Next() {
+		var m GroupMemberRecord
+		if err := rows.Scan(&m.GroupID, &m.UserID, &m.Role); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (d *DBStore) SetGroupMembers(ctx context.Context, groupID string, members []GroupMemberRecord) error {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx,
+		fmt.Sprintf(`DELETE FROM group_members WHERE group_id = %s`, d.ph(1)), groupID); err != nil {
+		return err
+	}
+	for _, m := range members {
+		if m.UserID == "" {
+			return errors.New("store: group member user_id is required")
+		}
+		role := strings.TrimSpace(m.Role)
+		if role == "" {
+			role = "member"
+		}
+		if _, err := tx.ExecContext(ctx,
+			fmt.Sprintf(`INSERT INTO group_members (group_id, user_id, role) VALUES (%s, %s, %s)`,
+				d.ph(1), d.ph(2), d.ph(3)),
+			groupID, m.UserID, role); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (d *DBStore) UserInGroup(ctx context.Context, groupID, userID string) (bool, error) {
+	var n int
+	err := d.db.QueryRowContext(ctx,
+		fmt.Sprintf(`SELECT COUNT(*) FROM group_members WHERE group_id = %s AND user_id = %s`, d.ph(1), d.ph(2)),
+		groupID, userID).Scan(&n)
+	return n > 0, err
+}
+
+// --- Agent ACL ---
+
+func (d *DBStore) ListAgentACL(ctx context.Context, agentID string) ([]AgentACLRecord, error) {
+	rows, err := d.db.QueryContext(ctx,
+		fmt.Sprintf(`SELECT agent_id, principal_type, principal_id, permission, created_by_user_id, created_at
+			FROM agent_acl WHERE agent_id = %s ORDER BY principal_type, principal_id, permission`, d.ph(1)),
+		agentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AgentACLRecord
+	for rows.Next() {
+		var rec AgentACLRecord
+		if err := rows.Scan(&rec.AgentID, &rec.PrincipalType, &rec.PrincipalID, &rec.Permission, &rec.CreatedByUserID, &rec.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (d *DBStore) ReplaceAgentACL(ctx context.Context, agentID string, entries []AgentACLRecord) error {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx,
+		fmt.Sprintf(`DELETE FROM agent_acl WHERE agent_id = %s`, d.ph(1)), agentID); err != nil {
+		return err
+	}
+	for _, rec := range entries {
+		if rec.PrincipalType == "" || rec.PrincipalID == "" {
+			return errors.New("store: agent ACL principal is required")
+		}
+		perm := strings.TrimSpace(rec.Permission)
+		if perm == "" {
+			perm = AgentACLPermissionChat
+		}
+		createdAt := rec.CreatedAt
+		if createdAt.IsZero() {
+			createdAt = time.Now().UTC()
+		}
+		if _, err := tx.ExecContext(ctx,
+			fmt.Sprintf(`INSERT INTO agent_acl (agent_id, principal_type, principal_id, permission, created_by_user_id, created_at)
+				VALUES (%s, %s, %s, %s, %s, %s)`,
+				d.ph(1), d.ph(2), d.ph(3), d.ph(4), d.ph(5), d.ph(6)),
+			agentID, rec.PrincipalType, rec.PrincipalID, perm, rec.CreatedByUserID, createdAt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (d *DBStore) UserCanAccessAgentACL(ctx context.Context, agentID, userID string) (bool, error) {
+	var direct int
+	err := d.db.QueryRowContext(ctx,
+		fmt.Sprintf(`SELECT COUNT(*) FROM agent_acl
+			WHERE agent_id = %s AND principal_type = %s AND principal_id = %s AND permission = %s`,
+			d.ph(1), d.ph(2), d.ph(3), d.ph(4)),
+		agentID, AgentACLPrincipalUser, userID, AgentACLPermissionChat).Scan(&direct)
+	if err != nil {
+		return false, err
+	}
+	if direct > 0 {
+		return true, nil
+	}
+	var viaGroup int
+	err = d.db.QueryRowContext(ctx,
+		fmt.Sprintf(`SELECT COUNT(*)
+			FROM agent_acl acl
+			JOIN group_members gm ON gm.group_id = acl.principal_id
+			WHERE acl.agent_id = %s
+			  AND acl.principal_type = %s
+			  AND acl.permission = %s
+			  AND gm.user_id = %s`,
+			d.ph(1), d.ph(2), d.ph(3), d.ph(4)),
+		agentID, AgentACLPrincipalGroup, AgentACLPermissionChat, userID).Scan(&viaGroup)
+	if err != nil {
+		return false, err
+	}
+	return viaGroup > 0, nil
+}
+
 // --- Agents ---
 
-const agentSelectCols = `id, user_id, name, config, is_public, created_at, updated_at`
+const agentSelectCols = `id, user_id, name, config, visibility, is_public, created_at, updated_at`
 
 func (d *DBStore) ListAgents(ctx context.Context, ownerUserID string) ([]AgentRecord, error) {
 	rows, err := d.db.QueryContext(ctx,
@@ -2037,9 +2371,10 @@ func (d *DBStore) GetAgent(ctx context.Context, agentID string) (*AgentRecord, e
 		fmt.Sprintf(`SELECT `+agentSelectCols+` FROM agents WHERE id = %s`, d.ph(1)), agentID)
 	var ag AgentRecord
 	var cfgStr string
-	if err := row.Scan(&ag.ID, &ag.UserID, &ag.Name, &cfgStr, &ag.IsPublic, &ag.CreatedAt, &ag.UpdatedAt); err != nil {
+	if err := row.Scan(&ag.ID, &ag.UserID, &ag.Name, &cfgStr, &ag.Visibility, &ag.IsPublic, &ag.CreatedAt, &ag.UpdatedAt); err != nil {
 		return nil, scanErr(err)
 	}
+	normalizeAgentRecord(&ag)
 	json.Unmarshal([]byte(cfgStr), &ag.Config)
 	return &ag, nil
 }
@@ -2051,6 +2386,7 @@ func (d *DBStore) SaveAgent(ctx context.Context, agent *AgentRecord) error {
 	if agent.UserID == "" {
 		return errors.New("store: agent.user_id is required")
 	}
+	normalizeAgentRecord(agent)
 	cfgData, _ := json.Marshal(agent.Config)
 	now := time.Now().UTC()
 	if agent.CreatedAt.IsZero() {
@@ -2059,21 +2395,21 @@ func (d *DBStore) SaveAgent(ctx context.Context, agent *AgentRecord) error {
 	agent.UpdatedAt = now
 	if d.dialect == "postgres" {
 		_, err := d.db.ExecContext(ctx,
-			`INSERT INTO agents (id, user_id, name, config, is_public, created_at, updated_at)
-				VALUES ($1, $2, $3, $4, $5, $6, $7)
+			`INSERT INTO agents (id, user_id, name, config, visibility, is_public, created_at, updated_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 				ON CONFLICT (id) DO UPDATE
-				SET user_id=$2, name=$3, config=$4, is_public=$5, updated_at=$7`,
-			agent.ID, agent.UserID, agent.Name, string(cfgData), agent.IsPublic, agent.CreatedAt, agent.UpdatedAt)
+				SET user_id=$2, name=$3, config=$4, visibility=$5, is_public=$6, updated_at=$8`,
+			agent.ID, agent.UserID, agent.Name, string(cfgData), agent.Visibility, agent.IsPublic, agent.CreatedAt, agent.UpdatedAt)
 		return err
 	}
 	_, err := d.db.ExecContext(ctx,
-		`INSERT INTO agents (id, user_id, name, config, is_public, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO agents (id, user_id, name, config, visibility, is_public, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET
 			  user_id=excluded.user_id, name=excluded.name,
-			  config=excluded.config, is_public=excluded.is_public,
+			  config=excluded.config, visibility=excluded.visibility, is_public=excluded.is_public,
 			  updated_at=excluded.updated_at`,
-		agent.ID, agent.UserID, agent.Name, string(cfgData), agent.IsPublic, agent.CreatedAt, agent.UpdatedAt)
+		agent.ID, agent.UserID, agent.Name, string(cfgData), agent.Visibility, agent.IsPublic, agent.CreatedAt, agent.UpdatedAt)
 	return err
 }
 
@@ -2091,6 +2427,10 @@ func (d *DBStore) DeleteAgent(ctx context.Context, agentID string) error {
 	}
 	if _, err := tx.ExecContext(ctx,
 		fmt.Sprintf(`DELETE FROM apikey_agents WHERE agent_id = %s`, d.ph(1)), agentID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		fmt.Sprintf(`DELETE FROM agent_acl WHERE agent_id = %s`, d.ph(1)), agentID); err != nil {
 		return err
 	}
 	// Drop every config row pointing at this agent — owner's official
@@ -2123,9 +2463,10 @@ func scanAgents(rows *sql.Rows) ([]AgentRecord, error) {
 	for rows.Next() {
 		var ag AgentRecord
 		var cfgStr string
-		if err := rows.Scan(&ag.ID, &ag.UserID, &ag.Name, &cfgStr, &ag.IsPublic, &ag.CreatedAt, &ag.UpdatedAt); err != nil {
+		if err := rows.Scan(&ag.ID, &ag.UserID, &ag.Name, &cfgStr, &ag.Visibility, &ag.IsPublic, &ag.CreatedAt, &ag.UpdatedAt); err != nil {
 			return nil, err
 		}
+		normalizeAgentRecord(&ag)
 		json.Unmarshal([]byte(cfgStr), &ag.Config)
 		out = append(out, ag)
 	}
