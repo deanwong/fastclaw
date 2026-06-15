@@ -377,18 +377,25 @@ func (l *lazyExecutor) WriteFile(ctx context.Context, path, content string) (str
 		return "", err
 	}
 	out, writeErr := ex.WriteFile(ctx, path, content)
-	// Mirror writes to the durable store on cloud sandboxes — same
-	// reasoning as the post-exec sync above. Without this, write_file
-	// (and apply_patch) calls that fall through to ex.WriteFile (any
-	// absolute /workspace path — see file.go's isWorkspacePath, which
-	// rejects abs paths) only land in the E2B sandbox and disappear on
-	// idle eviction, never reaching the host workspace.Store the UI and
-	// signed URLs read from. Targeted single-file Put rather than
-	// syncSnapshot: we already have the bytes in memory, no need for a
-	// full tar round-trip per write. Best-effort — never overrides the
-	// write result.
+	// Mirror writes to the durable store for any sandbox executor whose
+	// workspace is tracked via WorkspaceSnapshotter. This covers:
+	//
+	//   Remote sandboxes (E2B / Boxlite — RemoteWorkspace): files live
+	//   only inside the remote box — without this pull they never reach
+	//   the host workspace.Store that the UI and signed URLs read from.
+	//
+	//   Docker (bind-mount, local — WorkspaceSnapshotter but NOT
+	//   RemoteWorkspace): the file appears on the host bind-mount path
+	//   immediately, but the workspace panel reads the *catalog*
+	//   (workspace.Store), not the raw filesystem. Without a catalog Put
+	//   the UI shows nothing until the next idle-eviction snapshot flush
+	//   (default 10 min). mirrorSandboxWrite only handles paths that start
+	//   with /workspace/, so a relative-path write that went through
+	//   RouteWorkspaceStore (already catalog-backed) is unaffected.
+	//
+	// Best-effort — never overrides the write result.
 	if writeErr == nil {
-		if _, remote := ex.(RemoteWorkspace); remote {
+		if _, ok := ex.(WorkspaceSnapshotter); ok {
 			l.pool.mirrorSandboxWrite(ctx, l.scope, path, content)
 		}
 	}
