@@ -314,16 +314,25 @@ func (l *lazyExecutor) Exec(ctx context.Context, command string, timeout time.Du
 		return "", err
 	}
 	out, execErr := ex.Exec(ctx, command, timeout)
-	// Post-exec sync only for cloud sandboxes (RemoteWorkspace marker).
-	// Docker's /workspace is bind-mounted to host so files appear
-	// instantly with no sync needed; rerunning the snapshot+Put cycle
-	// after every exec would just churn the workspace.Store
-	// (especially expensive when it's S3-backed). E2B's /workspace
-	// lives inside the cloud sandbox; without this pull, files the
-	// skill writes (image-tool's /workspace/gen_xxx.webp) never
-	// reach the host and the UI shows broken images.
+	// Post-exec sync: push any new/changed files from the sandbox
+	// /workspace into the durable catalog so the UI panel can see them.
+	//
+	// Cloud sandboxes (RemoteWorkspace): files live only inside the remote
+	// box — without this pull they never reach the host workspace.Store
+	// that the UI and signed URLs read from.
+	//
+	// Docker (bind-mount, local): files appear on the host filesystem
+	// the moment exec returns, BUT the workspace panel reads the *catalog*
+	// (workspace.Store), not the raw filesystem. Without a catalog Put the
+	// UI shows nothing until idle eviction flushes (default 10 min).
+	// SnapshotWorkspace walks the bind-mount dir (already on host, fast
+	// local I/O) so calling it here is cheap. Size-based dedup inside
+	// syncSnapshot keeps re-uploads minimal.
+	//
+	// Condition: any executor that implements WorkspaceSnapshotter, which
+	// covers both Docker (bind-mount walk) and E2B/Boxlite (tar-over-exec).
 	// Best-effort — never overrides the exec result.
-	if _, remote := ex.(RemoteWorkspace); remote {
+	if _, ok := ex.(WorkspaceSnapshotter); ok {
 		l.pool.syncSnapshot(ctx, l.scope, ex, "post-exec")
 	}
 	return out, execErr
