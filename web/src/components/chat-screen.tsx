@@ -194,8 +194,13 @@ function isTodoScratchFile(path: string): boolean {
   return /(^|\/)todo\.md$/i.test(path);
 }
 
+function isInternalWorkspaceFile(path: string): boolean {
+  const rel = stripWorkspaceScopePrefix(path);
+  return rel === ".fastclaw-materialized-ready" || rel === ".session-marker";
+}
+
 function shouldSurfaceWorkspaceFile(path: string): boolean {
-  return !isSystemFile(path) && !isTodoScratchFile(path);
+  return !isSystemFile(path) && !isTodoScratchFile(path) && !isInternalWorkspaceFile(path);
 }
 
 function stripWorkspaceScopePrefix(path: string): string {
@@ -1415,17 +1420,16 @@ export function ChatScreen() {
     setSending(true);
     abortRef.current = new AbortController();
 
-    // Snapshot the workspace before the turn so we can diff at `done` and
-    // attach newly-created / modified files (PDFs, images, …) to the
-    // final reply. Fire-and-forget; if the snapshot fails we just won't
-    // surface files this turn. `path → size|modTime` key.
+    // Snapshot the workspace before the turn so `done` can attach files
+    // newly created by exec. Existing files are intentionally not attached
+    // from this diff: delete/sync churn can refresh catalog timestamps for
+    // unrelated survivors, which would make old files appear as this turn's
+    // output. Explicit file tools are still tracked separately in turnFiles.
     const preTurnFilesPromise = listAgentFiles(selectedAgent, sessionId, projectIdHint)
       .then((items) => {
-        const m = new Map<string, string>();
-        for (const f of items) m.set(f.path, `${f.size}|${f.modTime}`);
-        return m;
+        return new Set(items.map((f) => f.path));
       })
-      .catch(() => new Map<string, string>());
+      .catch(() => new Set<string>());
 
     let curGroupId = "";
     let curCalls: { id: string; name: string; arguments: string; result?: string; metadata?: ToolResultMetadata }[] = [];
@@ -1699,8 +1703,7 @@ export function ChatScreen() {
       const diffFiles: ProducedFile[] = [];
       for (const f of postTurnFiles) {
         if (!shouldSurfaceWorkspaceFile(f.path)) continue;
-        const key = `${f.size}|${f.modTime}`;
-        if (preSnap.get(f.path) === key) continue; // unchanged
+        if (preSnap.has(f.path)) continue;
         diffFiles.push({ id: f.id, path: f.path, size: f.size });
       }
       const allFiles = dedupeProducedFiles(hydrateProducedFileIDs([...turnFiles, ...diffFiles], postTurnFiles));

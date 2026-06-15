@@ -733,6 +733,9 @@ func (e *E2BExecutor) SnapshotWorkspace(ctx context.Context) (map[string][]byte,
 		if name == "" {
 			continue
 		}
+		if workspace.IsMaterializedInternalFile(name) {
+			continue
+		}
 		// Skip macOS resource forks (`._foo`) in case anyone ever runs
 		// this against a BSD-tar template — Linux/E2B's GNU tar
 		// doesn't emit these, but they'd otherwise pollute the store.

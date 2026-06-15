@@ -769,6 +769,9 @@ func (e *BoxliteExecutor) SnapshotWorkspace(ctx context.Context) (map[string][]b
 		if name == "" {
 			continue
 		}
+		if workspace.IsMaterializedInternalFile(name) {
+			continue
+		}
 		data, err := io.ReadAll(tr)
 		if err != nil {
 			return out, fmt.Errorf("snapshot read %s: %w", name, err)

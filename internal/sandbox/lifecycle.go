@@ -203,6 +203,11 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 		slog.Warn("sandbox sync: snapshot failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "error", err)
 		return
 	}
+	for path := range files {
+		if workspace.IsMaterializedInternalFile(path) {
+			delete(files, path)
+		}
+	}
 
 	// --- upsert new / changed files ---
 	written := 0

@@ -164,11 +164,15 @@ func (d *DockerExecutor) SnapshotWorkspace(ctx context.Context) (map[string][]by
 		if err != nil {
 			return err
 		}
+		rel = filepath.ToSlash(rel)
+		if workspace2.IsMaterializedInternalFile(rel) {
+			return nil
+		}
 		data, err := os.ReadFile(p)
 		if err != nil {
 			return err
 		}
-		out[filepath.ToSlash(rel)] = data
+		out[rel] = data
 		return nil
 	})
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {

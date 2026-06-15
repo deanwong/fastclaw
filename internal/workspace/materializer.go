@@ -15,6 +15,7 @@ import (
 const (
 	retainSnapshotsPerView = 3
 	materializedReadyFile  = ".fastclaw-materialized-ready"
+	sessionMarkerFile      = ".session-marker"
 )
 
 type Materializer struct {
@@ -160,7 +161,12 @@ func materializedReadyPath(root string) string {
 // from a materialized workspace cache. These files are never user workspace
 // content and must not be archived or synced back into the catalog.
 func IsMaterializedInternalFile(rel string) bool {
-	return filepath.ToSlash(rel) == materializedReadyFile
+	switch filepath.ToSlash(rel) {
+	case materializedReadyFile, sessionMarkerFile:
+		return true
+	default:
+		return false
+	}
 }
 
 func (m *Materializer) writeSnapshot(ctx context.Context, view ViewRef, revision int64, root string) error {

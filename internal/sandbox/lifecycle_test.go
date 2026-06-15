@@ -389,6 +389,35 @@ func TestLifecycle_FlushOnEvict(t *testing.T) {
 	}
 }
 
+func TestLifecycle_SyncSnapshotSkipsInternalMaterializedFiles(t *testing.T) {
+	ws := newFakeWorkspace()
+	files := map[string][]byte{
+		".session-marker":                 []byte("internal"),
+		".fastclaw-materialized-ready":    []byte("ok"),
+		"visible.md":                      []byte("visible"),
+		"nested/.session-marker":          []byte("nested marker is user content"),
+	}
+	pool := newSnappingPool(files)
+
+	lp := NewLifecyclePool(pool, 0, 0)
+	lp.SetWorkspace(ws)
+
+	ex, _ := lp.Get(context.Background(), "erin", "", "session-1")
+	ex.Exec(context.Background(), "python generate.py", time.Second)
+
+	if _, err := ws.Get(context.Background(), "erin", "", "session-1", "visible.md"); err != nil {
+		t.Fatalf("expected visible file in store: %v", err)
+	}
+	for _, path := range []string{".session-marker", ".fastclaw-materialized-ready"} {
+		if _, err := ws.Get(context.Background(), "erin", "", "session-1", path); err == nil {
+			t.Fatalf("internal file %q was synced into workspace store", path)
+		}
+	}
+	if _, err := ws.Get(context.Background(), "erin", "", "session-1", "nested/.session-marker"); err != nil {
+		t.Fatalf("expected nested user file to remain syncable: %v", err)
+	}
+}
+
 // TestLifecycle_CloseAll stops the sweeper and tears down everything.
 // Important on pod shutdown so we don't leak billable sandboxes.
 func TestLifecycle_CloseAll(t *testing.T) {
