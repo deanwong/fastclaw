@@ -14,6 +14,7 @@ import { moveChatSessionToProject } from "@/lib/api";
 import { ChannelIcon, channelLabel } from "@/components/channel-icon";
 import { ChatRowActions } from "@/components/chat-row-actions";
 import { useLocale } from "@/i18n";
+import { routePath } from "@/lib/base-path";
 
 // MIME type carried in dataTransfer for chat-session drags. Custom
 // type so we don't react to unrelated drops (text dragged in from
@@ -49,6 +50,7 @@ export function NavSessions({
   sessions: SessionItem[];
 }) {
   const pathname = usePathname();
+  const currentPath = routePath(pathname);
   const router = useRouter();
   const { t } = useLocale();
   // Drop-zone state for "drag a project chat back out into Chats".
@@ -66,17 +68,17 @@ export function NavSessions({
   const inFlightTargetRef = React.useRef<string | null>(null);
   React.useEffect(() => {
     inFlightTargetRef.current = null;
-  }, [pathname]);
+  }, [currentPath]);
   const navigateOnce = React.useCallback(
     (target: string) => {
       const here =
-        pathname === target || pathname === target.replace(/\/$/, "");
+        currentPath === target || currentPath === target.replace(/\/$/, "");
       if (here) return;
       if (inFlightTargetRef.current === target) return;
       inFlightTargetRef.current = target;
       router.push(target);
     },
-    [pathname, router],
+    [currentPath, router],
   );
 
   if (!agentId) return null;
@@ -147,7 +149,7 @@ export function NavSessions({
             // Path form: /agents/<aid>/chat/<sid>/. Match exactly so a
             // sibling chat doesn't light up just because pathname
             // shares the chat base.
-            const active = pathname === href || pathname === href.replace(/\/$/, "");
+            const active = currentPath === href || currentPath === href.replace(/\/$/, "");
             return (
               <SessionRow
                 key={s.id}

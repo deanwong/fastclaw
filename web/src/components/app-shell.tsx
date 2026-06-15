@@ -3,6 +3,7 @@
 import * as React from "react";
 import { usePathname } from "next/navigation";
 import { SidebarLayout } from "@/components/sidebar";
+import { routePath } from "@/lib/base-path";
 
 // Paths that render on their own (no sidebar chrome). /signup is in
 // here because hitting it directly while signed out (e.g. from an admin
@@ -24,7 +25,7 @@ function wantsSidebar(pathname: string) {
 // fresh status / agents / sessions fetch and a visible flash. One shell at
 // the root means the sidebar (and its effects) persists across navigations.
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const pathname = usePathname();
+  const pathname = routePath(usePathname());
   if (!wantsSidebar(pathname)) {
     return <>{children}</>;
   }

@@ -4,9 +4,10 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useSettingsAccess } from "@/components/settings-access";
 import { useLocale } from "@/i18n";
+import { routePath } from "@/lib/base-path";
 
 export default function SettingsLayout({ children }: { children: React.ReactNode }) {
-  const pathname = usePathname();
+  const pathname = routePath(usePathname());
   const { t } = useLocale();
   const { isSuperAdmin, showAccountSettings } = useSettingsAccess();
 

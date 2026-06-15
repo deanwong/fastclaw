@@ -167,8 +167,9 @@ func runGateway(port int) error {
 	})
 
 	gwCfg := &config.GatewayCfg{
-		Port: port,
-		Bind: env.Gateway.Bind,
+		Port:     port,
+		Bind:     env.Gateway.Bind,
+		BasePath: env.Gateway.BasePath,
 		HTTP: config.GatewayHTTP{
 			Endpoints: config.GatewayHTTPEndpoints{
 				ChatCompletions: config.GatewayEndpoint{Enabled: true},
@@ -178,6 +179,7 @@ func runGateway(port int) error {
 	}
 
 	webSrv := setup.NewServer(port)
+	webSrv.SetBasePath(env.Gateway.BasePath)
 	webSrv.SetTaskQueue(gw.TaskQueue())
 	webSrv.SetGatewayConfig(gwCfg)
 	webSrv.SetUserResolver(&apiResolver{gw: gw})
@@ -199,7 +201,8 @@ func runGateway(port int) error {
 	if bindMode == "" {
 		bindMode = "loopback"
 	}
-	slog.Info("gateway starting", "port", port, "bind", bindMode)
+	basePath := setup.NormalizeBasePath(env.Gateway.BasePath)
+	slog.Info("gateway starting", "port", port, "bind", bindMode, "basePath", basePath)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -209,7 +212,7 @@ func runGateway(port int) error {
 		}
 	}()
 
-	url := fmt.Sprintf("http://localhost:%d", port)
+	url := fmt.Sprintf("http://localhost:%d%s", port, basePath)
 	slog.Info("web UI available", "url", url)
 	// Auto-open the browser when this looks like a fresh install.
 	if n, _ := countUsersSafe(gw); n == 0 {

@@ -2,13 +2,16 @@ package enterpriseauth
 
 import (
 	"context"
+	"database/sql"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/scope"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 	"github.com/fastclaw-ai/fastclaw/internal/users"
+	_ "modernc.org/sqlite"
 )
 
 func TestPlainHeaderResolver(t *testing.T) {
@@ -217,5 +220,79 @@ func TestSyncServiceUpsertUser(t *testing.T) {
 	}
 	if acct2.DisplayName != "Worker 200 Updated" {
 		t.Fatalf("displayName = %q", acct2.DisplayName)
+	}
+}
+
+func TestSyncFromSourceWithOptionsContinuesOnRowError(t *testing.T) {
+	target, err := store.NewDBStore("sqlite", "file::memory:?cache=shared")
+	if err != nil {
+		t.Fatalf("NewDBStore target: %v", err)
+	}
+	defer target.Close()
+	if err := target.Migrate(context.Background()); err != nil {
+		t.Fatalf("Migrate target: %v", err)
+	}
+	source, err := sql.Open("sqlite", "file::memory:?cache=shared")
+	if err != nil {
+		t.Fatalf("open source: %v", err)
+	}
+	defer source.Close()
+	seedEnterpriseDirectorySource(t, source)
+
+	svc, err := NewSyncService(target)
+	if err != nil {
+		t.Fatalf("NewSyncService: %v", err)
+	}
+	summary, err := svc.SyncFromSourceWithOptions(context.Background(), source, time.Now().UTC(), DirectorySyncOptions{
+		ContinueOnRowError: true,
+	})
+	if err != nil {
+		t.Fatalf("SyncFromSourceWithOptions: %v", err)
+	}
+	if summary.Total != 3 || summary.Created != 2 || summary.Updated != 0 || summary.Skipped != 1 || summary.Failed != 1 {
+		t.Fatalf("unexpected summary: %+v", summary)
+	}
+	if len(summary.Errors) != 1 {
+		t.Fatalf("errors len = %d, want 1", len(summary.Errors))
+	}
+	if summary.Errors[0].Workcode != "W002" || !strings.Contains(summary.Errors[0].Error(), "W002") {
+		t.Fatalf("unexpected row error: %+v", summary.Errors[0])
+	}
+	if _, err := target.GetExternalIdentity(context.Background(), ProviderCorpGateway, "W001"); err != nil {
+		t.Fatalf("W001 should be synced: %v", err)
+	}
+	if _, err := target.GetExternalIdentity(context.Background(), ProviderCorpGateway, "W003"); err != nil {
+		t.Fatalf("W003 should be synced after skipped row: %v", err)
+	}
+	if _, err := target.GetExternalIdentity(context.Background(), ProviderCorpGateway, "W002"); err == nil {
+		t.Fatal("W002 should be skipped")
+	}
+}
+
+func seedEnterpriseDirectorySource(t *testing.T, db *sql.DB) {
+	t.Helper()
+	stmts := []string{
+		`CREATE TABLE "OVW_INTERFACEDEPT" (
+			"RESID_HR" TEXT, "NAME" TEXT, "PRESID_HR" TEXT, "PNAME" TEXT, "REMOVE_TAG" INTEGER, "EZID" INTEGER,
+			"COCHAIR" TEXT, "COCHAIR2" TEXT, "VP" TEXT, "CITYNAME" TEXT, "AREA" INTEGER, "AREANAME" TEXT,
+			"ORGTYPE" TEXT, "YYDEPCODE" TEXT, "AREAMANAGER" TEXT, "CITY" INTEGER, "MANAGER" TEXT, "MAJOR" TEXT
+		)`,
+		`CREATE TABLE "EVW_INTERFACEEMP" (
+			"USERNAME" TEXT, "REALNAME" TEXT, "RESID" TEXT, "DEPARTMENT" TEXT, "DUTY" TEXT, "TELEPHONE" TEXT,
+			"FAX" TEXT, "EMAIL" TEXT, "REMOVE_TAG" INTEGER, "SEQ" INTEGER, "EZID" INTEGER, "MOBILE" TEXT,
+			"JOBID" INTEGER, "XTYPE" TEXT, "EMPTYPE" TEXT, "WORKCITY" TEXT, "TITLE" TEXT
+		)`,
+		`INSERT INTO "OVW_INTERFACEDEPT" ("RESID_HR", "NAME", "REMOVE_TAG") VALUES ('D001', 'Engineering', 1)`,
+		`INSERT INTO "EVW_INTERFACEEMP" ("USERNAME", "REALNAME", "RESID", "DEPARTMENT", "EMAIL", "REMOVE_TAG", "SEQ")
+			VALUES ('W001', 'Worker 1', 'D001', 'Engineering', 'same@example.com', 1, 3)`,
+		`INSERT INTO "EVW_INTERFACEEMP" ("USERNAME", "REALNAME", "RESID", "DEPARTMENT", "EMAIL", "REMOVE_TAG", "SEQ")
+			VALUES ('W002', 'Worker 2', 'D001', 'Engineering', 'same@example.com', 1, 2)`,
+		`INSERT INTO "EVW_INTERFACEEMP" ("USERNAME", "REALNAME", "RESID", "DEPARTMENT", "EMAIL", "REMOVE_TAG", "SEQ")
+			VALUES ('W003', 'Worker 3', 'D001', 'Engineering', 'unique@example.com', 1, 1)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("seed source: %v\nSQL: %s", err, stmt)
+		}
 	}
 }

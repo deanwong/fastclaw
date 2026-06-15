@@ -33,6 +33,7 @@ import { useSidebar } from "@/components/ui/sidebar";
 import { MoreHorizontalIcon, PencilIcon, Trash2Icon } from "lucide-react";
 import { deleteChatSession, renameChatSession } from "@/lib/api";
 import { useLocale } from "@/i18n";
+import { routePath } from "@/lib/base-path";
 
 // ChatRowActions is the shared "..." dropdown attached to every chat
 // row in the sidebar — both the flat "Chats" list and the chats nested
@@ -77,7 +78,7 @@ export function ChatRowActions({
       // fresh chat URL so the page doesn't hang on a stale id.
       if (
         typeof window !== "undefined" &&
-        window.location.pathname.replace(/\/$/, "").endsWith("/chat/" + session.id)
+        routePath(window.location.pathname).replace(/\/$/, "").endsWith("/chat/" + session.id)
       ) {
         router.replace(`/agents/${encodeURIComponent(agentId)}/chat/`);
       }

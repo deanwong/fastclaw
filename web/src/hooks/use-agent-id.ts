@@ -1,6 +1,7 @@
 "use client";
 
 import { useParams, usePathname } from "next/navigation";
+import { routePath } from "@/lib/base-path";
 
 // Static-export only generates /agents/default/..., so useParams() always
 // returns "default" when an app is served for a non-default agent via the
@@ -12,7 +13,7 @@ import { useParams, usePathname } from "next/navigation";
 export function useAgentIdFromURL(): string {
   const pathname = usePathname();
   const params = useParams<{ id: string }>();
-  const m = pathname?.match(/\/agents\/([^/]+)\//);
+  const m = routePath(pathname).match(/\/agents\/([^/]+)\//);
   if (m) return m[1];
   return params?.id ?? "default";
 }

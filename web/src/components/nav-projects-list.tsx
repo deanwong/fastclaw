@@ -66,6 +66,7 @@ import {
 } from "@/components/nav-projects";
 import { ChatRowActions } from "@/components/chat-row-actions";
 import { useLocale } from "@/i18n";
+import { routePath } from "@/lib/base-path";
 
 // NavProjectsList is the "Projects" section of the agent sidebar. Each
 // project expands inline to show its child chats; clicking "+ New chat"
@@ -98,6 +99,7 @@ export function NavProjectsList({
 }) {
   const router = useRouter();
   const pathname = usePathname();
+  const currentPath = routePath(pathname);
   const { t } = useLocale();
   const [createOpen, setCreateOpen] = React.useState(false);
   const [editTarget, setEditTarget] = React.useState<ProjectEntry | null>(null);
@@ -141,9 +143,9 @@ export function NavProjectsList({
   //                     the row gets the `isActive` highlight and
   //                     auto-expands so the user always sees their
   //                     project's chats while reading any of them.
-  const projectPathMatch = pathname.match(/\/agents\/[^/]+\/project\/([^/]+)\/?$/);
+  const projectPathMatch = currentPath.match(/\/agents\/[^/]+\/project\/([^/]+)\/?$/);
   const urlProjectId = projectPathMatch ? projectPathMatch[1] : null;
-  const sessionPathMatch = pathname.match(/\/agents\/[^/]+\/chat\/([^/]+)\/?$/);
+  const sessionPathMatch = currentPath.match(/\/agents\/[^/]+\/chat\/([^/]+)\/?$/);
   const urlSessionId = sessionPathMatch ? sessionPathMatch[1] : null;
   const activeProjectId = React.useMemo(() => {
     if (urlProjectId) return urlProjectId;
@@ -180,17 +182,17 @@ export function NavProjectsList({
   const inFlightTargetRef = React.useRef<string | null>(null);
   React.useEffect(() => {
     inFlightTargetRef.current = null;
-  }, [pathname]);
+  }, [currentPath]);
   const navigateOnce = React.useCallback(
     (target: string) => {
       const here =
-        pathname === target || pathname === target.replace(/\/$/, "");
+        currentPath === target || currentPath === target.replace(/\/$/, "");
       if (here) return;
       if (inFlightTargetRef.current === target) return;
       inFlightTargetRef.current = target;
       router.push(target);
     },
-    [pathname, router],
+    [currentPath, router],
   );
 
   if (!agentId) return null;
@@ -275,7 +277,7 @@ export function NavProjectsList({
                 onOpenSession={(sid) =>
                   navigateOnce(`${chatBase}${encodeURIComponent(sid)}/`)
                 }
-                isOnChatRoute={pathname.startsWith(chatBase)}
+                isOnChatRoute={currentPath.startsWith(chatBase)}
                 allSessions={sessions}
                 agentId={agentId}
                 onMoved={() => {

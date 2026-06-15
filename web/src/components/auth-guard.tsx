@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { getMe } from "@/lib/api";
+import { apiURL, routePath } from "@/lib/base-path";
 import { LoginScreen } from "./login-screen";
 
 interface AuthGuardProps {
@@ -36,7 +37,7 @@ function isAdminPath(pathname: string): boolean {
 
 export function AuthGuard({ children }: AuthGuardProps) {
   const router = useRouter();
-  const pathname = usePathname();
+  const pathname = routePath(usePathname());
   const [checked, setChecked] = useState(false);
   const [authed, setAuthed] = useState(false);
 
@@ -49,7 +50,7 @@ export function AuthGuard({ children }: AuthGuardProps) {
       //   - users exist, caller has no session → show LoginScreen
       let configured = false;
       try {
-        const res = await fetch("/api/status", { credentials: "same-origin" });
+        const res = await fetch(apiURL("/api/status"), { credentials: "same-origin" });
         if (res.ok) {
           const status = await res.json();
           configured = !!status.configured;

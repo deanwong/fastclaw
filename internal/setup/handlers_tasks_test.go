@@ -96,6 +96,51 @@ func TestListTasksRouteRequiresPlatformAdmin(t *testing.T) {
 	}
 }
 
+func TestServerBasePathPrefixesRoutes(t *testing.T) {
+	ctx := context.Background()
+	s, _, _, _ := newAuthTestServer(t, ctx)
+	s.port = freeTCPPort(t)
+	s.SetBasePath("/gru/")
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- s.Run(runCtx)
+	}()
+	baseURL := "http://127.0.0.1:" + strconv.Itoa(s.port)
+	waitForSetupServer(t, baseURL+"/gru", errCh)
+
+	resp, err := setupRouteTestHTTPClient.Get(baseURL + "/gru/healthz")
+	if err != nil {
+		t.Fatalf("GET prefixed healthz: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("prefixed status = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+
+	resp, err = setupRouteTestHTTPClient.Get(baseURL + "/healthz")
+	if err != nil {
+		t.Fatalf("GET root healthz: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("root status = %d, want %d", resp.StatusCode, http.StatusNotFound)
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not stop after context cancellation")
+	}
+}
+
 func freeTCPPort(t *testing.T) int {
 	t.Helper()
 

@@ -68,6 +68,7 @@ type AgentProvider interface {
 type Server struct {
 	port           int
 	bind           string
+	basePath       string
 	gatewayCfg     *config.GatewayCfg
 	userResolver   api.UserResolver
 	taskQueue      *taskqueue.Queue
@@ -92,6 +93,19 @@ func NewServer(port int) *Server {
 	return &Server{port: port, bind: "loopback", startedAt: time.Now()}
 }
 
+func NormalizeBasePath(raw string) string {
+	p := strings.TrimSpace(raw)
+	if p == "" || p == "/" {
+		return ""
+	}
+	p = "/" + strings.Trim(p, "/")
+	return p
+}
+
+func (s *Server) SetBasePath(basePath string) {
+	s.basePath = NormalizeBasePath(basePath)
+}
+
 // SetGatewayConfig sets the gateway configuration for bind address and HTTP endpoints.
 func (s *Server) SetGatewayConfig(cfg *config.GatewayCfg) {
 	s.gatewayCfg = cfg
@@ -100,6 +114,9 @@ func (s *Server) SetGatewayConfig(cfg *config.GatewayCfg) {
 	}
 	if cfg.Port > 0 {
 		s.port = cfg.Port
+	}
+	if cfg.BasePath != "" {
+		s.SetBasePath(cfg.BasePath)
 	}
 }
 
@@ -411,7 +428,16 @@ func (s *Server) Run(ctx context.Context) error {
 	} else {
 		addr = fmt.Sprintf("127.0.0.1:%d", s.port)
 	}
-	srv := &http.Server{Addr: addr, Handler: mux}
+	handler := http.Handler(mux)
+	if s.basePath != "" {
+		outer := http.NewServeMux()
+		outer.Handle(s.basePath+"/", http.StripPrefix(s.basePath, handler))
+		outer.HandleFunc(s.basePath, func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, s.basePath+"/", http.StatusMovedPermanently)
+		})
+		handler = outer
+	}
+	srv := &http.Server{Addr: addr, Handler: handler}
 
 	go func() {
 		<-ctx.Done()
@@ -424,7 +450,7 @@ func (s *Server) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("setup: listen %s: %w", addr, err)
 	}
-	slog.Info("web UI running", "url", fmt.Sprintf("http://localhost:%d", s.port))
+	slog.Info("web UI running", "url", fmt.Sprintf("http://localhost:%d%s", s.port, s.basePath))
 	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		return err
 	}

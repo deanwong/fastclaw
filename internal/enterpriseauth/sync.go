@@ -33,6 +33,26 @@ type DirectorySyncSummary struct {
 	Created  int
 	Updated  int
 	Disabled int
+	Skipped  int
+	Failed   int
+	Errors   []DirectorySyncRowError
+}
+
+type DirectorySyncOptions struct {
+	ContinueOnRowError bool
+}
+
+type DirectorySyncRowError struct {
+	Row      int
+	Workcode string
+	Err      error
+}
+
+func (e DirectorySyncRowError) Error() string {
+	if e.Err == nil {
+		return fmt.Sprintf("row %d workcode %q", e.Row, e.Workcode)
+	}
+	return fmt.Sprintf("row %d workcode %q: %v", e.Row, e.Workcode, e.Err)
 }
 
 type directoryDepartment struct {
@@ -104,6 +124,10 @@ func NewSyncService(st store.Store) (*SyncService, error) {
 // disablement follows remove_tag rather than set-difference against the
 // previous sync.
 func (s *SyncService) SyncFromSource(ctx context.Context, src *sql.DB, syncedAt time.Time) (DirectorySyncSummary, error) {
+	return s.SyncFromSourceWithOptions(ctx, src, syncedAt, DirectorySyncOptions{})
+}
+
+func (s *SyncService) SyncFromSourceWithOptions(ctx context.Context, src *sql.DB, syncedAt time.Time, opts DirectorySyncOptions) (DirectorySyncSummary, error) {
 	if src == nil {
 		return DirectorySyncSummary{}, errors.New("enterpriseauth.SyncService.SyncFromSource: source db is required")
 	}
@@ -150,6 +174,16 @@ func (s *SyncService) SyncFromSource(ctx context.Context, src *sql.DB, syncedAt 
 			ProfileJSON:  profileJSON,
 			LastSyncedAt: syncedAt,
 		}); err != nil {
+			if opts.ContinueOnRowError {
+				summary.Skipped++
+				summary.Failed++
+				summary.Errors = append(summary.Errors, DirectorySyncRowError{
+					Row:      idx + 1,
+					Workcode: employee.Workcode,
+					Err:      err,
+				})
+				continue
+			}
 			return summary, fmt.Errorf("enterpriseauth.SyncService.SyncFromSource: sync workcode %q: %w", employee.Workcode, err)
 		}
 		if existing == nil {

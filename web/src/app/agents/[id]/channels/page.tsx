@@ -47,6 +47,7 @@ import {
   disconnectAgentChannel,
   type AgentChannel,
 } from "@/lib/api";
+import { appPath } from "@/lib/base-path";
 import { useAgentIdFromURL } from "@/hooks/use-agent-id";
 import { useAgentName } from "@/hooks/use-agent-name";
 import { useLocale } from "@/i18n";
@@ -386,12 +387,12 @@ function ChannelIcon({ type }: { type: string }) {
   // tint so we don't need a `text-*` class. WeChat has no asset yet so
   // it falls through to the lucide MessageSquare in emerald.
   const asset: Record<string, string> = {
-    telegram: "/channels/telegram.svg",
-    discord: "/channels/discord.svg",
-    slack: "/channels/slack.svg",
-    line: "/channels/line.png",
-    feishu: "/channels/feishu.png",
-    wechat: "/channels/wechat.svg",
+    telegram: appPath("/channels/telegram.svg"),
+    discord: appPath("/channels/discord.svg"),
+    slack: appPath("/channels/slack.svg"),
+    line: appPath("/channels/line.png"),
+    feishu: appPath("/channels/feishu.png"),
+    wechat: appPath("/channels/wechat.svg"),
   };
   if (asset[type]) {
     // WeChat's artwork is non-square (50×40) — object-contain letterboxes
@@ -455,7 +456,7 @@ function ConnectTelegramDialog({
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <img src="/channels/telegram.svg" alt="Telegram" className="h-5 w-5 object-contain" />
+            <img src={appPath("/channels/telegram.svg")} alt="Telegram" className="h-5 w-5 object-contain" />
             Connect Telegram bot
           </DialogTitle>
           <DialogDescription>
@@ -581,7 +582,7 @@ function ConnectDiscordDialog({
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <img src="/channels/discord.svg" alt="Discord" className="h-5 w-5 object-contain" />
+            <img src={appPath("/channels/discord.svg")} alt="Discord" className="h-5 w-5 object-contain" />
             Connect Discord bot
           </DialogTitle>
           <DialogDescription>
@@ -701,7 +702,7 @@ function ConnectSlackDialog({
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <img src="/channels/slack.svg" alt="Slack" className="h-5 w-5 object-contain" />
+            <img src={appPath("/channels/slack.svg")} alt="Slack" className="h-5 w-5 object-contain" />
             Connect Slack app
           </DialogTitle>
           <DialogDescription>
@@ -853,7 +854,7 @@ function ConnectLINEDialog({
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <img src="/channels/line.png" alt="LINE" className="h-5 w-5 object-contain" />
+            <img src={appPath("/channels/line.png")} alt="LINE" className="h-5 w-5 object-contain" />
             Connect LINE channel
           </DialogTitle>
           <DialogDescription>
@@ -1068,7 +1069,7 @@ function ConnectWeChatDialog({
       <DialogContent className="sm:max-w-[420px]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <img src="/channels/wechat.svg" alt="WeChat" className="h-5 w-5 object-contain scale-150" />
+            <img src={appPath("/channels/wechat.svg")} alt="WeChat" className="h-5 w-5 object-contain scale-150" />
             Connect WeChat
           </DialogTitle>
           <DialogDescription>
@@ -1225,7 +1226,7 @@ function ConnectFeishuDialog({
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <img src="/channels/feishu.png" alt="Feishu" className="h-5 w-5 object-contain" />
+            <img src={appPath("/channels/feishu.png")} alt="Feishu" className="h-5 w-5 object-contain" />
             Connect Feishu app
           </DialogTitle>
           <DialogDescription>

@@ -38,6 +38,7 @@ import {
   deleteAgent,
   type AgentDetail,
 } from "@/lib/api";
+import { absoluteAppURL, appPath } from "@/lib/base-path";
 import { useLocale } from "@/i18n";
 
 interface OtherAgent {
@@ -350,7 +351,7 @@ export default function AgentsPage() {
             <div
               key={agent.id}
               className="group flex h-full flex-col rounded-lg border border-border bg-card p-5 transition-colors hover:bg-muted/50 cursor-pointer"
-              onClick={() => (window.location.href = `/agents/${agent.id}/chat/`)}
+              onClick={() => (window.location.href = appPath(`/agents/${agent.id}/chat/`))}
             >
               <div className="flex items-start justify-between mb-4">
                 <AgentAvatar agent={agent} bust={avatarBust[agent.id]} size={48} />
@@ -430,7 +431,7 @@ export default function AgentsPage() {
                   key={agent.id}
                   className="group flex h-full flex-col rounded-lg border border-border bg-card p-5 opacity-90 transition-colors hover:bg-muted/50 hover:opacity-100 cursor-pointer"
                   onClick={() =>
-                    (window.location.href = `/agents/${agent.id}/chat/`)
+                    (window.location.href = appPath(`/agents/${agent.id}/chat/`))
                   }
                 >
                   <div className="flex items-start justify-between mb-4">
@@ -657,8 +658,8 @@ export default function AgentsPage() {
                     readOnly
                     value={
                       typeof window !== "undefined"
-                        ? `${window.location.origin}/agents/${editTarget.id}/chat/`
-                        : `/agents/${editTarget.id}/chat/`
+                        ? absoluteAppURL(`/agents/${editTarget.id}/chat/`)
+                        : appPath(`/agents/${editTarget.id}/chat/`)
                     }
                     onFocus={(e) => e.currentTarget.select()}
                     className="font-mono text-xs"
@@ -668,7 +669,7 @@ export default function AgentsPage() {
                     variant="outline"
                     onClick={async () => {
                       if (!editTarget) return;
-                      const url = `${window.location.origin}/agents/${editTarget.id}/chat/`;
+                      const url = absoluteAppURL(`/agents/${editTarget.id}/chat/`);
                       try {
                         await navigator.clipboard.writeText(url);
                         setEditLinkCopied(true);

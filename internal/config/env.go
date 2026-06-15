@@ -23,8 +23,9 @@ type EnvConfig struct {
 }
 
 type EnvGateway struct {
-	Port int    // FASTCLAW_PORT       — default 18953
-	Bind string // FASTCLAW_BIND       — "loopback" (default) or "all"
+	Port     int    // FASTCLAW_PORT       — default 18953
+	Bind     string // FASTCLAW_BIND       — "loopback" (default) or "all"
+	BasePath string // FASTCLAW_BASE_PATH  — "/" (default) or e.g. "/gru"
 }
 
 type EnvEnterpriseAuth struct {
@@ -83,6 +84,9 @@ func LoadEnv() *EnvConfig {
 	}
 	if v := os.Getenv("FASTCLAW_BIND"); v != "" {
 		cfg.Gateway.Bind = v
+	}
+	if v := os.Getenv("FASTCLAW_BASE_PATH"); v != "" {
+		cfg.Gateway.BasePath = v
 	}
 	if v := os.Getenv("FASTCLAW_ENTERPRISE_GATEWAY_SECRET_KEY"); v != "" {
 		cfg.EnterpriseAuth.GatewaySecretKey = v
@@ -268,6 +272,9 @@ func (e *EnvConfig) ApplyToConfig(cfg *Config) {
 	}
 	if e.Gateway.Bind != "" {
 		cfg.Gateway.Bind = e.Gateway.Bind
+	}
+	if e.Gateway.BasePath != "" {
+		cfg.Gateway.BasePath = e.Gateway.BasePath
 	}
 	if e.Storage.Type != "" {
 		cfg.Storage.Type = e.Storage.Type
