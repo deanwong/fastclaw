@@ -634,7 +634,7 @@ export function ChatScreen() {
     tools?: string[];
   }>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [filesSheetOpen, setFilesSheetOpen] = useState(false);
+  const [filesSheetOpen, setFilesSheetOpen] = useState(true);
   const [sessionTitle, setSessionTitle] = useState<string>("");
   const [attachments, setAttachments] = useState<File[]>([]);
   // Lightbox for clicking either an attachment thumbnail (compose box)
@@ -3326,6 +3326,27 @@ function WorkspacePanel({
   }, [agentId, sessionId, projectId]);
 
   const fileTree = useMemo(() => buildFileTree(files), [files]);
+
+  // Initialize collapsed state: collapse all folders by default on first
+  // load so the workspace renders as a closed tree. We only set this
+  // when the tree first becomes available to avoid stomping user toggles.
+  useEffect(() => {
+    if (!fileTree || fileTree.length === 0) return;
+    setCollapsedDirs((prev) => {
+      if (prev.size > 0) return prev;
+      const dirs = new Set<string>();
+      const collect = (entries: FileTreeEntry[]) => {
+        for (const e of entries) {
+          if (e.kind === "dir") {
+            dirs.add(e.displayPath);
+            collect(e.children);
+          }
+        }
+      };
+      collect(fileTree);
+      return dirs;
+    });
+  }, [fileTree]);
 
   // Recursive tree renderer — defined inside WorkspacePanel so it closes over
   // agentId, collapsedDirs, setCollapsedDirs, setPreviewing (panel state).
