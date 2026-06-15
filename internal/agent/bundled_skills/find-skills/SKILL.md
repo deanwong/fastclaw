@@ -111,20 +111,31 @@ The 20-install case is FINE — it's a niche request, the skill is on-topic, tha
 
 ### Step 6: Install AND Use the Skill
 
-Install with `-g -y` — the FastClaw sandbox bind-mounts the global install location to the chatter's host skill bucket, so a `-g` install lands in `~/.fastclaw/users/<uid>/skills/<name>/` on host and is visible to the next chat turn.
+Install with the FastClaw `install_skill` tool, not raw `npx skills add`,
+unless the tool is unavailable. Use `scope="user"` by default so the skill
+lands in the chatter's durable user bucket and works the same in local,
+Docker, and remote sandbox modes.
 
-```bash
-npx skills add <owner/repo@skill> -g -y
+```json
+{"name":"<skill-name>","scope":"user"}
 ```
 
-`-g` = global (user-level skill dir, which is bind-mounted), `-y` = skip prompts.
+Use `scope="agent"` only when the user explicitly asks to modify this
+agent's shared capabilities and they own/admin the agent. Raw
+`npx skills add <package> -g -y` is only safe inside Docker sandbox because
+FastClaw bind-mounts `/root/.agents/skills` to the chatter's user bucket;
+in local no-sandbox mode it writes to the host `~/.agents/skills`, which
+FastClaw does not scan.
+
+If you must use raw `npx` inside Docker sandbox, `-g` = global (the
+bind-mounted user-level skill dir) and `-y` = skip prompts.
 
 ### Step 7 (CRITICAL): Read the skill, then USE it — don't reimplement
 
 After install, the skill directory contains its own SKILL.md, scripts, and docs. Your next move is:
 
-1. `ls ~/.agents/skills/<name>/` — see what's there.
-2. `cat ~/.agents/skills/<name>/SKILL.md` (and any other `.md`) — learn the entry points and arg shapes.
+1. On the next turn, use `load_skill` for the installed skill or inspect `/skills/<name>/` if the sandbox has been refreshed.
+2. Read the skill's `SKILL.md` (and any other `.md`) — learn the entry points and arg shapes.
 3. Run the skill's scripts as documented.
 
 DO NOT, after installing a skill, fall back to writing your own script that imports the same underlying library (e.g. installing `pptx` skill then running `npm install -g pptxgenjs && node my-own-script.js`). The whole point of installing a skill is to use the skill author's pre-built workflow — reimplementing means you wasted the install round-trip AND lose the skill's prompt engineering / error handling.

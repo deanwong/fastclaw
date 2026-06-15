@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -387,6 +388,7 @@ func NewAgentWithSkillsCfg(rc config.ResolvedAgent, prov provider.Provider, mb *
 	// runtime (UpdateConfig); the getter pulls the current value each
 	// time rather than capturing a stale snapshot.
 	tools.RegisterMessage(registry, mb, func() bool { return ag.splitReplies })
+	tools.RegisterSkillInstall(registry, filepath.Join(rc.Home, "skills"), ag.ReloadWorkspaceFiles)
 
 	// delegate_task lets the parent agent fan a bounded subtask out to a
 	// fresh sub-agent context (own iteration budget, isolated messages).
@@ -3358,6 +3360,7 @@ func (a *Agent) ReloadWorkspaceFiles() {
 	skills := loader.LoadSkills()
 	skillsSummary := loader.BuildSkillsSummary(skills)
 	tools.RegisterLoadSkill(a.registry, loader.AllSkillDirs())
+	tools.RegisterSkillInstall(a.registry, filepath.Join(a.homePath, "skills"), a.ReloadWorkspaceFiles)
 	a.ctxBuilder = NewContextBuilder(a.homePath, a.memory, skillsSummary)
 	a.ctxBuilder.SetWorkspace(a.workspacePath)
 	a.ctxBuilder.SetPromptMode(a.promptMode)

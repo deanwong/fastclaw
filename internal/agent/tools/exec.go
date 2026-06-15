@@ -151,6 +151,9 @@ func makeExecToolFull(r *Registry, sbCfg *SandboxConfig, envProvider SkillEnvPro
 		// sandbox is mandatory after construction (sibling agent wanted
 		// it, or admin flipped settings.sandbox.enabled mid-process).
 		useSandbox := args.Sandbox || (sbCfg != nil && sbCfg.Enabled) || (r != nil && r.sandboxRequired)
+		if !useSandbox && isNpxGlobalSkillInstall(args.Command) {
+			return "", fmt.Errorf("local host exec cannot install skills with `npx skills add -g`: without a sandbox bind mount this writes to the host ~/.agents/skills directory, which FastClaw does not scan. Use install_skill with scope=\"user\" instead")
+		}
 
 		// Background mode is host-only in v1. Sandbox-mode background
 		// would need StartBackground / Poll / Kill on sandbox.Executor
@@ -228,6 +231,24 @@ func makeExecToolFull(r *Registry, sbCfg *SandboxConfig, envProvider SkillEnvPro
 
 		return result, nil
 	}
+}
+
+func isNpxGlobalSkillInstall(command string) bool {
+	fields := strings.Fields(strings.ToLower(command))
+	for i := 0; i+2 < len(fields); i++ {
+		if fields[i] != "npx" || fields[i+1] != "skills" || fields[i+2] != "add" {
+			continue
+		}
+		for _, field := range fields[i+3:] {
+			if field == "-g" || field == "-gy" || field == "-yg" || field == "--global" {
+				return true
+			}
+			if field == "&&" || field == ";" || field == "|" {
+				break
+			}
+		}
+	}
+	return false
 }
 
 // resolveSkillEnv checks if the command path references a skill directory
