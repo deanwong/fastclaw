@@ -3019,7 +3019,26 @@ function ToolRoundsBundle({
 }
 
 /** File extension → icon + preview kind. */
-function fileKind(path: string): { icon: typeof File; preview: "image" | "pdf" | "markdown" | "html" | "text" | "none" } {
+// Maps file extension → Shiki language id for syntax-highlighted code preview.
+const LANG_MAP: Record<string, string> = {
+  js: "javascript", jsx: "javascript",
+  ts: "typescript", tsx: "typescript",
+  py: "python",
+  go: "go",
+  rs: "rust",
+  java: "java",
+  c: "c", cpp: "cpp", cc: "cpp", cxx: "cpp", h: "c", hpp: "cpp",
+  rb: "ruby",
+  sh: "bash", bash: "bash",
+  json: "json",
+  yaml: "yaml", yml: "yaml",
+  toml: "toml",
+  xml: "xml",
+  css: "css",
+  sql: "sql",
+};
+
+function fileKind(path: string): { icon: typeof File; preview: "image" | "pdf" | "markdown" | "html" | "code" | "text" | "none"; language?: string } {
   const ext = path.toLowerCase().split(".").pop() || "";
   if (["png", "jpg", "jpeg", "gif", "svg", "webp", "bmp", "ico"].includes(ext)) return { icon: ImageIcon, preview: "image" };
   if (ext === "pdf") return { icon: FileText, preview: "pdf" };
@@ -3027,8 +3046,7 @@ function fileKind(path: string): { icon: typeof File; preview: "image" | "pdf" |
   if (ext === "html" || ext === "htm") return { icon: FileCode, preview: "html" };
   if (["mp4", "webm", "mov", "mkv"].includes(ext)) return { icon: Film, preview: "none" };
   if (["mp3", "wav", "ogg", "flac", "m4a"].includes(ext)) return { icon: Music, preview: "none" };
-  if (["js", "ts", "tsx", "jsx", "py", "go", "rs", "c", "cpp", "h", "java", "rb", "sh", "json", "yaml", "yml", "toml", "xml", "css"].includes(ext))
-    return { icon: FileCode, preview: "text" };
+  if (ext in LANG_MAP) return { icon: FileCode, preview: "code", language: LANG_MAP[ext] };
   if (["txt", "csv", "log"].includes(ext)) return { icon: FileText, preview: "text" };
   return { icon: File, preview: "none" };
 }
@@ -3252,6 +3270,34 @@ function WorkspacePanel({
     refresh();
   }, [refresh]);
 
+  // Auto-refresh every 5 s so new files appear without a manual click.
+  // Runs silently (no loading spinner) to avoid visual noise while the
+  // agent is writing files in the background.
+  useEffect(() => {
+    if (!agentId || (!sessionId && !projectId)) return;
+    const id = setInterval(async () => {
+      try {
+        const list = projectId
+          ? await listAgentFiles(agentId, undefined, projectId)
+          : await listAgentFiles(agentId, sessionId);
+        const cleaned = list
+          .filter((f) => shouldSurfaceWorkspaceFile(f.path))
+          .sort((a, b) => (b.modTime || 0) - (a.modTime || 0));
+        setFiles((prev) => {
+          // Skip re-render when nothing changed.
+          if (
+            prev.length === cleaned.length &&
+            prev.every((f, i) => f.path === cleaned[i].path && f.modTime === cleaned[i].modTime && f.size === cleaned[i].size)
+          ) {
+            return prev;
+          }
+          return cleaned;
+        });
+      } catch { /* silent — panel stays stale until next tick */ }
+    }, 5000);
+    return () => clearInterval(id);
+  }, [agentId, sessionId, projectId]);
+
   return (
     <>
       <aside
@@ -3397,7 +3443,7 @@ function formatRelativeTime(ts?: number): string {
 }
 
 function FilePreview({ agentId, file, scope, onClose }: { agentId: string; file: ProducedFile; scope?: FileScope; onClose: () => void }) {
-  const { preview } = fileKind(file.path);
+  const { preview, language } = fileKind(file.path);
   const src = producedFileURL(agentId, file, false, scope);
   const downloadUrl = producedFileURL(agentId, file, true, scope);
   const basename = file.path.split("/").pop() || file.path;
@@ -3408,11 +3454,18 @@ function FilePreview({ agentId, file, scope, onClose }: { agentId: string; file:
   useEffect(() => {
     // HTML fetches its text lazily only when the user switches to source view.
     if (!src) return;
-    if (preview !== "markdown" && preview !== "text") return;
+    if (preview !== "markdown" && preview !== "text" && preview !== "code") return;
     let cancelled = false;
     fetch(src)
       .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
-      .then((t) => { if (!cancelled) setText(t); })
+      .then((t) => {
+        if (cancelled) return;
+        // Pretty-print JSON for readability.
+        if (preview === "code" && language === "json") {
+          try { setText(JSON.stringify(JSON.parse(t), null, 2)); return; } catch { /* fall through to raw */ }
+        }
+        setText(t);
+      })
       .catch((e) => { if (!cancelled) setError(String(e)); });
     return () => { cancelled = true; };
   }, [src, preview]);
@@ -3482,6 +3535,13 @@ function FilePreview({ agentId, file, scope, onClose }: { agentId: string; file:
             : text === null ? <p className="text-sm text-muted-foreground">Loading…</p>
             : (
               <ChatMarkdown text={text} />
+            )
+          )}
+          {preview === "code" && (
+            error ? <p className="text-sm text-destructive">Failed to load: {error}</p>
+            : text === null ? <p className="text-sm text-muted-foreground">Loading…</p>
+            : (
+              <ChatMarkdown text={`\`\`\`${language ?? ""}\n${text}\n\`\`\``} />
             )
           )}
           {preview === "text" && (
