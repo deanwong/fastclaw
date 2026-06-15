@@ -7,6 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Save, Check, Upload, X } from "lucide-react";
 import { getMe, updateMe, changeMyPassword } from "@/lib/api";
+import { appPath } from "@/lib/base-path";
 import { logout as doLogout } from "@/lib/auth";
 import EnterpriseAccountView from "@/components/enterprise-account-view";
 import { useLocale } from "@/i18n";
@@ -112,7 +113,7 @@ export default function AccountSettingsPage() {
     setPwSaved(true);
     setTimeout(() => {
       doLogout();
-      window.location.href = "/";
+      window.location.href = appPath("/");
     }, 800);
   }
 

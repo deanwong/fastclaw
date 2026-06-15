@@ -9,6 +9,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiFetch, getAgent, updateAgent, type AgentDetail } from "@/lib/api";
+import { absoluteAppURL, apiURL, appPath } from "@/lib/base-path";
 import { useAgentIdFromURL } from "@/hooks/use-agent-id";
 import { useLocale } from "@/i18n";
 
@@ -156,7 +157,7 @@ export default function AgentProfilePanel() {
   // route.
   const avatarSrc =
     avatarPreview ||
-    `/api/agents/${agent.id}/files/avatar.png${avatarBust ? `?v=${avatarBust}` : ""}`;
+    apiURL(`/api/agents/${agent.id}/files/avatar.png${avatarBust ? `?v=${avatarBust}` : ""}`);
 
   return (
     <div className="p-6 max-w-3xl space-y-6">
@@ -275,8 +276,8 @@ export default function AgentProfilePanel() {
               readOnly
               value={
                 typeof window !== "undefined"
-                  ? `${window.location.origin}/agents/${agent.id}/chat/`
-                  : `/agents/${agent.id}/chat/`
+                  ? absoluteAppURL(`/agents/${agent.id}/chat/`)
+                  : appPath(`/agents/${agent.id}/chat/`)
               }
               onFocus={(e) => e.currentTarget.select()}
               className="font-mono text-xs"
@@ -286,7 +287,7 @@ export default function AgentProfilePanel() {
               variant="outline"
               onClick={async () => {
                 if (!agent) return;
-                const url = `${window.location.origin}/agents/${agent.id}/chat/`;
+                const url = absoluteAppURL(`/agents/${agent.id}/chat/`);
                 try {
                   await navigator.clipboard.writeText(url);
                   setLinkCopied(true);

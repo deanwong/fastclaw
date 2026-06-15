@@ -18,6 +18,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { Bot, ChevronsUpDownIcon, PlusIcon } from "lucide-react";
+import { apiURL, appPath } from "@/lib/base-path";
 import { useLocale } from "@/i18n";
 
 // AgentAvatar shows the agent's uploaded /api/agents/{id}/files/avatar.png
@@ -39,7 +40,7 @@ function AgentAvatar({
   if (!agentId) {
     return (
       <img
-        src="/logo.png"
+        src={appPath("/logo.png")}
         alt="Gru"
         width={size}
         height={size}
@@ -61,7 +62,7 @@ function AgentAvatar({
   return (
     // eslint-disable-next-line @next/next/no-img-element
     <img
-      src={`/api/agents/${agentId}/files/avatar.png`}
+      src={apiURL(`/api/agents/${agentId}/files/avatar.png`)}
       alt=""
       width={size}
       height={size}

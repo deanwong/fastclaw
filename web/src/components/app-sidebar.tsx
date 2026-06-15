@@ -43,6 +43,7 @@ import {
   type ProjectEntry,
   type StatusResponse,
 } from "@/lib/api";
+import { routePath } from "@/lib/base-path";
 
 // Extract agent ID from pathname like /agents/default/chat/. The second
 // capture is an explicit allow-list of sub-routes so the bare /agents/
@@ -73,8 +74,9 @@ function extractAgentId(pathname: string): string | null {
 
 export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
   const pathname = usePathname();
+  const currentPath = routePath(pathname);
   const searchParams = useSearchParams();
-  const activeAgentId = extractAgentId(pathname);
+  const activeAgentId = extractAgentId(currentPath);
   const hasOpenSession = !!searchParams?.get("session");
   const { t } = useLocale();
 
@@ -114,7 +116,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
       icon: PlusIcon,
       active: (() => {
         const base = `/agents/${activeAgentId}/chat`;
-        const onNewChatRoute = pathname === base || pathname === `${base}/`;
+        const onNewChatRoute = currentPath === base || currentPath === `${base}/`;
         return onNewChatRoute && !hasOpenSession;
       })(),
     },

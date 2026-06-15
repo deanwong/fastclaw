@@ -171,6 +171,7 @@ database and is edited through the dashboard or `fastclaw agents config`.
 | `FASTCLAW_HOME` | `~/.fastclaw` | Where the SQLite DB and skill folders live. |
 | `FASTCLAW_PORT` | `18953` | Gateway HTTP port. |
 | `FASTCLAW_BIND` | `loopback` | `loopback` (127.0.0.1) or `all` (0.0.0.0). |
+| `FASTCLAW_BASE_PATH` | `/` | URL prefix for sub-path deployments, e.g. `/gru`. The same value must be set when building the web bundle and when running the gateway. |
 | `FASTCLAW_STORAGE_TYPE` | `sqlite` | `sqlite` or `postgres`. |
 | `FASTCLAW_STORAGE_DSN` | empty | Postgres DSN, e.g. `postgres://u:p@host:5432/db?sslmode=disable`. Empty = sqlite at `$FASTCLAW_HOME/fastclaw.db`. |
 | `FASTCLAW_STORAGE_AUTO_MIGRATE` | `true` | Apply schema migrations on boot. |
@@ -358,6 +359,14 @@ isolated per end-user.
 cd deploy/docker && ./start.sh
 ```
 
+For a sub-path deployment, pass the same base path at image build time
+and container run time:
+
+```bash
+docker build --build-arg FASTCLAW_BASE_PATH=/gru -t fastclaw-gru .
+docker run -e FASTCLAW_BASE_PATH=/gru -p 18953:18953 fastclaw-gru
+```
+
 ### Kubernetes
 
 ```yaml
@@ -379,6 +388,41 @@ env:
 
 No config file is mounted — bootstrap is env-only. See `deploy/k8s/`
 for full manifests.
+
+### Sub-path reverse proxy
+
+By default FastClaw is served at `/`. To publish it under a shared domain
+path such as `https://askdean.com/gru`, build and run with the same
+`FASTCLAW_BASE_PATH`:
+
+```bash
+make build BASE_PATH=/gru
+FASTCLAW_BASE_PATH=/gru ./bin/fastclaw gateway --port 18953
+```
+
+The build-time value is required because the Next.js static export bakes
+asset URLs such as `/gru/_next/...` into the generated files. The runtime
+value is required so the Go gateway only serves routes under `/gru/...`
+and strips that prefix before dispatching to internal handlers.
+
+Use a proxy that preserves the `/gru` prefix:
+
+```nginx
+location = /gru {
+  return 301 /gru/;
+}
+
+location /gru/ {
+  proxy_pass http://192.168.31.252:18953;
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+Do not combine `FASTCLAW_BASE_PATH=/gru` with an nginx rule that strips
+`/gru` before proxying. If nginx strips the prefix, run FastClaw with the
+default base path instead.
 
 ## Building
 

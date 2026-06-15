@@ -3,6 +3,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 DATE    ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
+BASE_PATH ?= $(FASTCLAW_BASE_PATH)
 # Stamp build identity into both the main package (legacy `fastclaw
 # version` consumer) and internal/buildinfo (the agent runtime + system
 # prompt reader). Keeping both in sync from one VERSION variable means
@@ -19,7 +20,7 @@ LDFLAGS  = -s -w \
 PREFIX ?= $(HOME)/.local
 
 build-web:
-	cd web && pnpm install --frozen-lockfile && pnpm build
+	cd web && pnpm install --frozen-lockfile && FASTCLAW_BASE_PATH="$(BASE_PATH)" pnpm build
 	rm -rf internal/setup/web
 	cp -r web/out internal/setup/web
 

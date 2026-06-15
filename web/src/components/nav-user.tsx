@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { useTheme } from "@/components/theme-provider";
 import { logout as doLogout } from "@/lib/auth";
+import { appPath } from "@/lib/base-path";
 import { useLocale, type Locale } from "@/i18n";
 
 export function NavUser({
@@ -107,7 +108,7 @@ export function NavUser({
             <DropdownMenuItem
               onClick={() => {
                 doLogout();
-                window.location.href = "/";
+                window.location.href = appPath("/");
               }}
             >
               <LogOutIcon />

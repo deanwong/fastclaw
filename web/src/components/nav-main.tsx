@@ -11,6 +11,7 @@ import {
   SidebarMenuItem,
 } from "@/components/ui/sidebar";
 import type { LucideIcon } from "lucide-react";
+import { routePath } from "@/lib/base-path";
 
 export interface NavItem {
   title: string;
@@ -44,6 +45,7 @@ export function NavMain({
   items: NavItem[];
 }) {
   const pathname = usePathname();
+  const currentPath = routePath(pathname);
   const router = useRouter();
 
   // Prefetch target routes on idle so soft nav is ready when the user
@@ -67,7 +69,7 @@ export function NavMain({
       <SidebarMenu>
         {items.map((item) => {
           const active =
-            item.active ?? (item.url ? isActive(pathname, item.url) : false);
+            item.active ?? (item.url ? isActive(currentPath, item.url) : false);
           const handleClick = item.onClick
             ? item.onClick
             : item.url

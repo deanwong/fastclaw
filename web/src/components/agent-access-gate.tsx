@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import { Bot } from "lucide-react";
 import { getAgentStatus } from "@/lib/api";
+import { routePath } from "@/lib/base-path";
 
 // Pull the agent id straight from the URL. Under output:'export' the
 // HTML served for /agents/agt_xxx/chat/ is actually the prebuilt
@@ -12,10 +13,10 @@ import { getAgentStatus } from "@/lib/api";
 // initial render which would fail the access probe even for the real
 // owner. Reading the pathname is unambiguous on the client.
 function agentIdFromPath(pathname: string | null | undefined): string {
-  if (!pathname) return "";
+  const path = routePath(pathname);
   // Match /agents/<id>(/...)? — strict on the prefix so we don't
   // accidentally pull an id off some other route.
-  const m = pathname.match(/^\/agents\/([^/]+)/);
+  const m = path.match(/^\/agents\/([^/]+)/);
   return m ? m[1] : "";
 }
 

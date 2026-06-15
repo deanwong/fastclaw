@@ -230,6 +230,7 @@ type GatewayHTTP struct {
 type GatewayCfg struct {
 	Port      int          `json:"port,omitempty"`
 	Bind      string       `json:"bind,omitempty"`
+	BasePath  string       `json:"basePath,omitempty"`
 	Auth      GatewayAuth  `json:"auth,omitempty"`
 	HTTP      GatewayHTTP  `json:"http,omitempty"`
 	RateLimit RateLimitCfg `json:"rateLimit,omitempty"`

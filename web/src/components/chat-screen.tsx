@@ -6,6 +6,7 @@ import { useAgentIdFromURL } from "@/hooks/use-agent-id";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { fileUrl, getAgent, getChatHistoryWithCursor, getChatSessions, getChatTodo, getMe, listAgentFiles, listProjects, renameChatSession, revealAgentWorkspace, sendChatStream, steerChat, uploadAgentFiles, getSkills, type ChatHistoryMessage, type ChatStreamEvent, type SkillInfo, type TodoItem, type ToolResultMetadata, type WorkspaceFile } from "@/lib/api";
+import { apiURL, appPath, routePath } from "@/lib/base-path";
 import { Bot, Send, Copy, Check, Pencil, Wrench, ChevronDown, ChevronRight, Download, X, File, FileText, FolderSearch, Image as ImageIcon, FileCode, Film, Music, Puzzle, SlidersHorizontal, ShieldCheck, Paperclip, Square, FolderOpen, RefreshCw, Eye, Code2, RotateCcw, ListChecks, Terminal } from "lucide-react";
 import Link from "next/link";
 import { ChatMarkdown } from "@/components/chat-markdown";
@@ -528,7 +529,7 @@ export function ChatScreen() {
   const actAsUserId = searchParams?.get("actAs") || "";
   const isActAsView = !!actAsUserId;
   const { sessionId: urlSessionId, projectId: urlProjectId } = useMemo(
-    () => parseAgentRoute(pathname || ""),
+    () => parseAgentRoute(routePath(pathname)),
     [pathname],
   );
   // Reactive: re-derives from pathname so switching agents (sidebar
@@ -813,7 +814,7 @@ export function ChatScreen() {
     // browser-connection-pool failure mode this prevents.
     if (loadedSessionId !== sessionId) return;
     const since = subscribeSinceRef.current;
-    const url = `/api/chat/subscribe?agentId=${encodeURIComponent(selectedAgent)}&sessionId=${encodeURIComponent(sessionId)}&since=${since}`;
+    const url = apiURL(`/api/chat/subscribe?agentId=${encodeURIComponent(selectedAgent)}&sessionId=${encodeURIComponent(sessionId)}&since=${since}`);
     const es = new EventSource(url, { withCredentials: true });
     es.onmessage = (ev) => {
       let data: {
@@ -1281,8 +1282,8 @@ export function ChatScreen() {
     // useSearchParams (and the sidebar's navigateOnce dedupe that
     // derives from them) still see the new URL.
     const target = `/agents/${selectedAgent}/chat/${sessionId}/`;
-    if (pathname !== target) {
-      window.history.replaceState(null, "", target);
+    if (routePath(pathname) !== target) {
+      window.history.replaceState(null, "", appPath(target));
     }
 
     // Upload attachments first so the agent can read them by name on its
@@ -1926,7 +1927,7 @@ export function ChatScreen() {
     // handleSend: /chat/[session] is only pre-rendered for the `_`
     // placeholder under output:'export', so router-driven navigation to
     // a real sid hard-reloads. See the longer note in handleSend.
-    window.history.replaceState(null, "", `/agents/${selectedAgent}/chat/${sid}/`);
+    window.history.replaceState(null, "", appPath(`/agents/${selectedAgent}/chat/${sid}/`));
   };
 
   const formatTime = (ts: number) =>
@@ -2994,7 +2995,7 @@ function zipUrl(agentId: string, sessionId: string, projectId?: string): string 
   if (projectId) params.set("projectId", projectId);
   else if (sessionId) params.set("sessionId", sessionId);
   const qs = params.toString();
-  return `/api/agents/${agentId}/files.zip${qs ? "?" + qs : ""}`;
+  return apiURL(`/api/agents/${agentId}/files.zip${qs ? "?" + qs : ""}`);
 }
 
 function FilesPanel({ agentId, files }: { agentId: string; files: ProducedFile[] }) {

@@ -3,6 +3,7 @@
 import { usePathname } from "next/navigation";
 import AgentAccessGate from "@/components/agent-access-gate";
 import { ChatScreen } from "@/components/chat-screen";
+import { routePath } from "@/lib/base-path";
 
 // AgentLayoutClient owns the single ChatScreen instance for everything
 // under /agents/<id>/{chat,project}. Previously each chat route
@@ -43,7 +44,7 @@ export default function AgentLayoutClient({
 }: {
   children: React.ReactNode;
 }) {
-  const pathname = usePathname() || "";
+  const pathname = routePath(usePathname());
   // Pull agent id off the URL the same way AgentAccessGate does — the
   // server-side `params` baked at build time always reads "default".
   const m = pathname.match(/^\/agents\/([^/]+)/);

@@ -10,6 +10,8 @@ RUN corepack enable && corepack prepare pnpm@10.15.0 --activate
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY web/ .
+ARG FASTCLAW_BASE_PATH=
+ENV FASTCLAW_BASE_PATH=${FASTCLAW_BASE_PATH}
 RUN pnpm build
 
 # --- Stage 2: Build Go binary ---

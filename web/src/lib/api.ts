@@ -1,3 +1,5 @@
+import { apiURL } from "./base-path";
+
 export interface StatusResponse {
   configured: boolean;
   registrationOpen?: boolean;
@@ -24,7 +26,7 @@ export interface RegisterRequest {
 }
 
 export async function register(req: RegisterRequest): Promise<MeResponse> {
-  const res = await fetch("/api/register", {
+  const res = await fetch(apiURL("/api/register"), {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
@@ -315,7 +317,7 @@ export async function apiFetch(url: string, init?: RequestInit): Promise<Respons
       url += (url.includes("?") ? "&" : "?") + "actAs=" + encodeURIComponent(pageActAs);
     }
   }
-  return fetch(url, { credentials: "same-origin", ...init, headers });
+  return fetch(apiURL(url), { credentials: "same-origin", ...init, headers });
 }
 
 // Login + logout + me
@@ -347,7 +349,7 @@ export interface MeResponse {
 }
 
 export async function login(loginField: string, password: string): Promise<MeResponse> {
-  const res = await fetch("/api/login", {
+  const res = await fetch(apiURL("/api/login"), {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
@@ -409,7 +411,7 @@ export interface OnboardRequest {
 }
 
 export async function onboard(req: OnboardRequest): Promise<{ ok: boolean; error?: string }> {
-  const res = await fetch("/api/onboard", {
+  const res = await fetch(apiURL("/api/onboard"), {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
@@ -1873,5 +1875,5 @@ export function fileUrl(agentId: string, path: string, download = false): string
   const params = new URLSearchParams();
   if (download) params.set("download", "1");
   const qs = params.toString();
-  return `/api/agents/${agentId}/files/${encoded}${qs ? "?" + qs : ""}`;
+  return apiURL(`/api/agents/${agentId}/files/${encoded}${qs ? "?" + qs : ""}`);
 }

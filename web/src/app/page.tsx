@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { getStatus, getMe, login as loginApi } from "@/lib/api";
+import { appPath } from "@/lib/base-path";
 import { logout } from "@/lib/auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -75,7 +76,7 @@ export default function RootPage() {
       <div className="flex min-h-screen items-center justify-center bg-background">
         <div className="w-full max-w-sm space-y-6 p-6">
           <div className="flex flex-col items-center gap-3">
-            <img src="/logo.png" alt="Gru" className="h-12 w-12" />
+            <img src={appPath("/logo.png")} alt="Gru" className="h-12 w-12" />
             <h1 className="text-xl font-bold">FastClaw</h1>
             <p className="text-sm text-muted-foreground">{t("auth.signinContinueSubtitle")}</p>
           </div>

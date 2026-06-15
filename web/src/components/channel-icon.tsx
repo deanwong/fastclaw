@@ -1,3 +1,5 @@
+import { appPath } from "@/lib/base-path";
+
 // Brand asset paths copied to /public/channels/. Same set the
 // dashboard's Channels page uses, so the sidebar / chats list and the
 // connect dialog share one visual identity.
@@ -33,7 +35,7 @@ export function ChannelIcon({
   return (
     // eslint-disable-next-line @next/next/no-img-element
     <img
-      src={src}
+      src={appPath(src)}
       alt={channel ?? ""}
       className={`${className} object-contain ${extra}`}
     />
