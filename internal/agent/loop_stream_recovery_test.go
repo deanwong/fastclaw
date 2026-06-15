@@ -7,6 +7,7 @@ import (
 
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
+	"github.com/fastclaw-ai/fastclaw/internal/observability"
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
 )
 
@@ -132,7 +133,8 @@ func TestStreamFinalDeliveryAfterCapScrubsLeakedDSMLFromFinalAssistant(t *testin
 	ag.maxToolIterations = 1
 	sess := ag.sessions.Get("web", "", "chat-1", "")
 
-	sr := ag.streamFinalDeliveryAfterCap(context.Background(), providerToInbound("hello"), nil, sess, 0, ag.memory)
+	_, turnHandle := observability.NewNoopTracer().StartTurn(context.Background(), observability.TurnMeta{})
+	sr := ag.streamFinalDeliveryAfterCap(context.Background(), providerToInbound("hello"), nil, sess, 0, ag.memory, turnHandle)
 	drainStream(t, sr)
 
 	msgs := sess.GetMessages()

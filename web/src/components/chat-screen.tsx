@@ -923,7 +923,20 @@ export function ChatScreen() {
             // Metadata-only events (no content) still go through so
             // a forced-final-delivery retro-stamp lands.
             if (streamingMsgIdRef.current && content) {
+              const id = streamingMsgIdRef.current;
+              streamingMsgIdRef.current = null;
               claim();
+              setMessages((prev) => {
+                const idx = prev.findIndex((m) => m.id === id);
+                if (idx < 0) return prev;
+                const updated = [...prev];
+                updated[idx] = {
+                  ...updated[idx],
+                  content,
+                  metadata: meta ? { ...updated[idx].metadata, ...meta } : updated[idx].metadata,
+                };
+                return updated;
+              });
               break;
             }
             claim();
@@ -1509,12 +1522,16 @@ export function ChatScreen() {
             if (streamingMsgIdRef.current) {
               const id = streamingMsgIdRef.current;
               streamingMsgIdRef.current = null;
-              if (meta) {
+              if (content || meta) {
                 setMessages((prev) => {
                   const idx = prev.findIndex((m) => m.id === id);
                   if (idx < 0) return prev;
                   const updated = [...prev];
-                  updated[idx] = { ...updated[idx], metadata: { ...updated[idx].metadata, ...meta } };
+                  updated[idx] = {
+                    ...updated[idx],
+                    content: content || updated[idx].content,
+                    metadata: meta ? { ...updated[idx].metadata, ...meta } : updated[idx].metadata,
+                  };
                   return updated;
                 });
               }
