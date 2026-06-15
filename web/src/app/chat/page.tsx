@@ -195,7 +195,15 @@ export default function ChatPage() {
               return;
             }
             if (streamingMsgId) {
+              const id = streamingMsgId;
               streamingMsgId = "";
+              setMessages((prev) => {
+                const idx = prev.findIndex((m) => m.id === id);
+                if (idx < 0) return prev;
+                const updated = [...prev];
+                updated[idx] = { ...updated[idx], content: content || updated[idx].content };
+                return updated;
+              });
               curContent = content;
               break;
             }
