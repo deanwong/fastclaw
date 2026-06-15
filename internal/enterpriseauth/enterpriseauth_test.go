@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fastclaw-ai/fastclaw/internal/scope"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 	"github.com/fastclaw-ai/fastclaw/internal/users"
 )
@@ -26,10 +27,40 @@ func TestPlainHeaderResolver(t *testing.T) {
 	}
 }
 
-func TestResolverChainHardFailsOnMatchedError(t *testing.T) {
-	primary, err := NewPlainHeaderResolver(DefaultWorkcodeHeader)
+func TestEncryptedHeaderResolver(t *testing.T) {
+	const secret = "gnyNx0Aywr3I4PmHxiWrZMoLRNPJO1z2"
+	resolver, err := NewEncryptedHeaderResolver(DefaultWorkcodeHeader, secret)
 	if err != nil {
-		t.Fatalf("NewPlainHeaderResolver: %v", err)
+		t.Fatalf("NewEncryptedHeaderResolver: %v", err)
+	}
+	req := httptest.NewRequest("GET", "/", nil)
+	if got, matched, err := resolver.Resolve(req); err != nil || matched || got != "" {
+		t.Fatalf("miss: got workcode=%q matched=%v err=%v", got, matched, err)
+	}
+	req.Header.Set(DefaultWorkcodeHeader, "OCo5guQOQqpDeLCJvzUo8SE6mSX1WzLRoDBJ1Esre4KbDw==")
+	got, matched, err := resolver.Resolve(req)
+	if err != nil || !matched || got != "020047" {
+		t.Fatalf("decrypt: got workcode=%q matched=%v err=%v", got, matched, err)
+	}
+}
+
+func TestEncryptedHeaderResolverHardFailsOnDecryptError(t *testing.T) {
+	resolver, err := NewEncryptedHeaderResolver(DefaultWorkcodeHeader, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	if err != nil {
+		t.Fatalf("NewEncryptedHeaderResolver: %v", err)
+	}
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set(DefaultWorkcodeHeader, "OCo5guQOQqpDeLCJvzUo8SE6mSX1WzLRoDBJ1Esre4KbDw==")
+	got, matched, err := resolver.Resolve(req)
+	if !matched || err == nil || got != "" {
+		t.Fatalf("expected decrypt failure, got workcode=%q matched=%v err=%v", got, matched, err)
+	}
+}
+
+func TestResolverChainHardFailsOnMatchedError(t *testing.T) {
+	primary, err := NewEncryptedHeaderResolver(DefaultWorkcodeHeader, "gnyNx0Aywr3I4PmHxiWrZMoLRNPJO1z2")
+	if err != nil {
+		t.Fatalf("NewEncryptedHeaderResolver: %v", err)
 	}
 	fallback, err := NewPlainHeaderResolver(DefaultFallbackHeader)
 	if err != nil {
@@ -37,11 +68,46 @@ func TestResolverChainHardFailsOnMatchedError(t *testing.T) {
 	}
 	chain := NewResolverChain(primary, fallback)
 	req := httptest.NewRequest("GET", "/", nil)
-	req.Header[DefaultWorkcodeHeader] = []string{"A", "B"}
+	req.Header.Set(DefaultWorkcodeHeader, "not-base64")
 	req.Header.Set(DefaultFallbackHeader, "W002")
 	got, matched, err := chain.Resolve(req)
 	if !matched || err == nil || got != "" {
 		t.Fatalf("expected hard fail, got workcode=%q matched=%v err=%v", got, matched, err)
+	}
+}
+
+func TestReadGatewayConfig(t *testing.T) {
+	db, err := store.NewDBStore("sqlite", "file::memory:?cache=shared")
+	if err != nil {
+		t.Fatalf("NewDBStore: %v", err)
+	}
+	defer db.Close()
+	if err := db.Migrate(context.Background()); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	if err := scope.SaveSetting(context.Background(), db, "", "", GatewayConfigNamespace, map[string]interface{}{
+		"headerName":     "x-db-encrypted",
+		"secretKey":      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		"fallbackHeader": "x-db-plain",
+	}); err != nil {
+		t.Fatalf("SaveSetting: %v", err)
+	}
+	cfg, err := ReadGatewayConfig(context.Background(), db, GatewayConfigOverrides{})
+	if err != nil {
+		t.Fatalf("ReadGatewayConfig: %v", err)
+	}
+	if cfg.HeaderName != "X-Db-Encrypted" || cfg.SecretKey != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" || cfg.FallbackHeader != "X-Db-Plain" {
+		t.Fatalf("unexpected db cfg: %+v", cfg)
+	}
+	cfg, err = ReadGatewayConfig(context.Background(), db, GatewayConfigOverrides{
+		SecretKey:      "cccccccccccccccccccccccccccccccc",
+		FallbackHeader: "x-env-plain",
+	})
+	if err != nil {
+		t.Fatalf("ReadGatewayConfig overrides: %v", err)
+	}
+	if cfg.SecretKey != "cccccccccccccccccccccccccccccccc" || cfg.FallbackHeader != "X-Env-Plain" {
+		t.Fatalf("unexpected override cfg: %+v", cfg)
 	}
 }
 

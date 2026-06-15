@@ -2,20 +2,28 @@ package enterpriseauth
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
+	"github.com/fastclaw-ai/fastclaw/internal/scope"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 	"github.com/fastclaw-ai/fastclaw/internal/users"
 )
 
 const (
-	ProviderCorpGateway   = users.AuthSourceCorpGateway
-	DefaultWorkcodeHeader = "X-Workcode"
-	DefaultFallbackHeader = "X-Employee-Workcode"
-	StatusActive          = users.StatusActive
+	ProviderCorpGateway      = users.AuthSourceCorpGateway
+	GatewayConfigNamespace   = "enterpriseauth.gateway"
+	DefaultWorkcodeHeader    = "X-EIPGW-USERID"
+	DefaultFallbackHeader    = "iv-user"
+	DefaultGatewaySecretKey  = ""
+	gatewayHeaderNonceSize   = 12
+	gatewayHeaderTagSizeBits = 128
+	StatusActive             = users.StatusActive
 )
 
 var (
@@ -23,6 +31,31 @@ var (
 	ErrUserDisabled  = errors.New("enterpriseauth: user disabled")
 	ErrInvalidConfig = errors.New("enterpriseauth: invalid resolver configuration")
 )
+
+// GatewayConfig is the system-scope setting stored under
+// kind=setting/name=enterpriseauth.gateway.
+//
+// Example data:
+//
+//	{
+//	  "headerName": "X-EIPGW-USERID",
+//	  "secretKey":  "32-byte-secret-here",
+//	  "fallbackHeader": "iv-user"
+//	}
+type GatewayConfig struct {
+	HeaderName     string `json:"headerName"`
+	SecretKey      string `json:"secretKey"`
+	FallbackHeader string `json:"fallbackHeader"`
+}
+
+// GatewayConfigOverrides are bootstrap-time overrides sourced from env.
+// Non-empty values win over the DB row so operators can still pin secrets
+// from deployment manifests when they don't want runtime edits.
+type GatewayConfigOverrides struct {
+	HeaderName     string
+	SecretKey      string
+	FallbackHeader string
+}
 
 // WorkcodeResolver extracts one canonical workcode from a request.
 //
@@ -67,8 +100,84 @@ func (c *ResolverChain) Resolve(r *http.Request) (string, bool, error) {
 	return "", false, nil
 }
 
+// ReadGatewayConfig loads the system-scope enterprise gateway auth setting and
+// overlays any bootstrap-time overrides on top. Blank header names fall back to
+// the package defaults so a partially-populated row still works.
+func ReadGatewayConfig(ctx context.Context, st store.Store, overrides GatewayConfigOverrides) (GatewayConfig, error) {
+	cfg := GatewayConfig{
+		HeaderName:     DefaultWorkcodeHeader,
+		SecretKey:      DefaultGatewaySecretKey,
+		FallbackHeader: DefaultFallbackHeader,
+	}
+	if st != nil {
+		if err := scope.SettingInto(ctx, st, GatewayConfigNamespace, "", "", &cfg); err != nil {
+			return GatewayConfig{}, err
+		}
+	}
+	cfg = normalizeGatewayConfig(cfg)
+	if v := strings.TrimSpace(overrides.HeaderName); v != "" {
+		cfg.HeaderName = http.CanonicalHeaderKey(v)
+	}
+	if v := strings.TrimSpace(overrides.SecretKey); v != "" {
+		cfg.SecretKey = v
+	}
+	if v := strings.TrimSpace(overrides.FallbackHeader); v != "" {
+		cfg.FallbackHeader = http.CanonicalHeaderKey(v)
+	}
+	return cfg, nil
+}
+
+// ResolveConfiguredHeaders resolves one workcode using the current gateway
+// config. It only validates the encrypted resolver when the configured header
+// is actually present, so a missing/invalid secret does not break cookie or
+// apikey auth on unrelated requests.
+func ResolveConfiguredHeaders(req *http.Request, cfg GatewayConfig) (string, bool, error) {
+	if req == nil {
+		return "", false, nil
+	}
+	cfg = normalizeGatewayConfig(cfg)
+	if len(req.Header.Values(cfg.HeaderName)) > 0 {
+		if strings.TrimSpace(cfg.SecretKey) == "" {
+			return "", true, errors.New("enterpriseauth: gateway secret not configured")
+		}
+		resolver, err := NewEncryptedHeaderResolver(cfg.HeaderName, cfg.SecretKey)
+		if err != nil {
+			return "", true, err
+		}
+		return resolver.Resolve(req)
+	}
+	if len(req.Header.Values(cfg.FallbackHeader)) > 0 {
+		resolver, err := NewPlainHeaderResolver(cfg.FallbackHeader)
+		if err != nil {
+			return "", true, err
+		}
+		return resolver.Resolve(req)
+	}
+	return "", false, nil
+}
+
+func normalizeGatewayConfig(cfg GatewayConfig) GatewayConfig {
+	cfg.HeaderName = strings.TrimSpace(cfg.HeaderName)
+	if cfg.HeaderName == "" {
+		cfg.HeaderName = DefaultWorkcodeHeader
+	}
+	cfg.HeaderName = http.CanonicalHeaderKey(cfg.HeaderName)
+	cfg.SecretKey = strings.TrimSpace(cfg.SecretKey)
+	cfg.FallbackHeader = strings.TrimSpace(cfg.FallbackHeader)
+	if cfg.FallbackHeader == "" {
+		cfg.FallbackHeader = DefaultFallbackHeader
+	}
+	cfg.FallbackHeader = http.CanonicalHeaderKey(cfg.FallbackHeader)
+	return cfg
+}
+
 type PlainHeaderResolver struct {
 	headerName string
+}
+
+type EncryptedHeaderResolver struct {
+	headerName string
+	secretKey  string
 }
 
 func NewPlainHeaderResolver(headerName string) (*PlainHeaderResolver, error) {
@@ -95,6 +204,81 @@ func (r *PlainHeaderResolver) Resolve(req *http.Request) (string, bool, error) {
 		return "", true, fmt.Errorf("enterpriseauth: empty %s header", r.headerName)
 	}
 	return workcode, true, nil
+}
+
+func NewEncryptedHeaderResolver(headerName, secretKey string) (*EncryptedHeaderResolver, error) {
+	headerName = strings.TrimSpace(headerName)
+	secretKey = strings.TrimSpace(secretKey)
+	if headerName == "" || secretKey == "" {
+		return nil, ErrInvalidConfig
+	}
+	if len(secretKey) != 32 {
+		return nil, fmt.Errorf("enterpriseauth: gateway secret length should be 32, got %d", len(secretKey))
+	}
+	return &EncryptedHeaderResolver{
+		headerName: http.CanonicalHeaderKey(headerName),
+		secretKey:  secretKey,
+	}, nil
+}
+
+func (r *EncryptedHeaderResolver) Resolve(req *http.Request) (string, bool, error) {
+	if req == nil {
+		return "", false, nil
+	}
+	raw := req.Header.Values(r.headerName)
+	if len(raw) == 0 {
+		return "", false, nil
+	}
+	if len(raw) > 1 {
+		return "", true, fmt.Errorf("enterpriseauth: multiple values for header %s", r.headerName)
+	}
+	encrypted := strings.TrimSpace(raw[0])
+	if encrypted == "" {
+		return "", true, fmt.Errorf("enterpriseauth: empty %s header", r.headerName)
+	}
+	workcode, err := decryptGatewayWorkcode(encrypted, r.secretKey)
+	if err != nil {
+		return "", true, err
+	}
+	return workcode, true, nil
+}
+
+func decryptGatewayWorkcode(encryptedWorkcode, secretKey string) (string, error) {
+	if encryptedWorkcode == "" {
+		return "", errors.New("enterpriseauth: empty encrypted workcode")
+	}
+	if secretKey == "" {
+		return "", errors.New("enterpriseauth: empty gateway secret")
+	}
+	if len(secretKey) != 32 {
+		return "", fmt.Errorf("enterpriseauth: gateway secret length should be 32, got %d", len(secretKey))
+	}
+	data, err := base64.StdEncoding.DecodeString(encryptedWorkcode)
+	if err != nil {
+		return "", fmt.Errorf("enterpriseauth: base64 decode gateway workcode: %w", err)
+	}
+	if len(data) <= gatewayHeaderNonceSize {
+		return "", errors.New("enterpriseauth: encrypted gateway payload too short")
+	}
+	nonce := data[:gatewayHeaderNonceSize]
+	ciphertext := data[gatewayHeaderNonceSize:]
+	block, err := aes.NewCipher([]byte(secretKey))
+	if err != nil {
+		return "", fmt.Errorf("enterpriseauth: init aes cipher: %w", err)
+	}
+	gcm, err := cipher.NewGCMWithTagSize(block, gatewayHeaderTagSizeBits/8)
+	if err != nil {
+		return "", fmt.Errorf("enterpriseauth: init gcm cipher: %w", err)
+	}
+	plaintext, err := gcm.Open(nil, nonce, ciphertext, nil)
+	if err != nil {
+		return "", fmt.Errorf("enterpriseauth: decrypt gateway workcode: %w", err)
+	}
+	workcode := strings.TrimSpace(string(plaintext))
+	if workcode == "" {
+		return "", errors.New("enterpriseauth: decrypted workcode is empty")
+	}
+	return workcode, nil
 }
 
 type UserResolver struct {
