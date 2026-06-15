@@ -186,7 +186,7 @@ func (p *LifecyclePool) flushIfSupported(sc sandboxScope) {
 	p.syncSnapshot(context.Background(), sc, ex, "evict")
 }
 
-// syncSnapshot does the actual snapshot+diff+Put work. Pulled out of
+// syncSnapshot does the actual snapshot+diff+Put+Delete work. Pulled out of
 // flushIfSupported so post-exec sync (lazyExecutor.Exec) can reuse it
 // without re-fetching the executor through the inner pool. `cause` is a
 // log tag so we can tell evict-flushes from per-exec syncs in slog.
@@ -203,6 +203,8 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 		slog.Warn("sandbox sync: snapshot failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "error", err)
 		return
 	}
+
+	// --- upsert new / changed files ---
 	written := 0
 	for path, data := range files {
 		// Skip files that the store already has with identical size —
@@ -218,6 +220,29 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 		}
 		written++
 	}
+
+	// --- delete catalog entries for files removed from the sandbox ---
+	// SnapshotWorkspace only returns files that currently exist. Any
+	// catalog record whose path is absent from the snapshot was deleted
+	// inside the sandbox (e.g. `rm /workspace/my-docs/space-facts.md`).
+	// Without this step the workspace panel shows ghost entries forever.
+	existing, listErr := p.workspace.List(ctx, sc.agentID, sc.projectID, sc.sessionID)
+	if listErr == nil {
+		deleted := 0
+		for _, obj := range existing {
+			if _, stillPresent := files[obj.Path]; !stillPresent {
+				if err := p.workspace.Delete(ctx, sc.agentID, sc.projectID, sc.sessionID, obj.Path); err != nil {
+					slog.Warn("sandbox sync: delete failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", obj.Path, "error", err)
+					continue
+				}
+				deleted++
+			}
+		}
+		if deleted > 0 {
+			slog.Info("sandbox sync: removed deleted files from catalog", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "files", deleted)
+		}
+	}
+
 	if written > 0 {
 		slog.Info("sandbox synced to workspace store", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "files", written)
 	}
@@ -314,16 +339,25 @@ func (l *lazyExecutor) Exec(ctx context.Context, command string, timeout time.Du
 		return "", err
 	}
 	out, execErr := ex.Exec(ctx, command, timeout)
-	// Post-exec sync only for cloud sandboxes (RemoteWorkspace marker).
-	// Docker's /workspace is bind-mounted to host so files appear
-	// instantly with no sync needed; rerunning the snapshot+Put cycle
-	// after every exec would just churn the workspace.Store
-	// (especially expensive when it's S3-backed). E2B's /workspace
-	// lives inside the cloud sandbox; without this pull, files the
-	// skill writes (image-tool's /workspace/gen_xxx.webp) never
-	// reach the host and the UI shows broken images.
+	// Post-exec sync: push any new/changed files from the sandbox
+	// /workspace into the durable catalog so the UI panel can see them.
+	//
+	// Cloud sandboxes (RemoteWorkspace): files live only inside the remote
+	// box — without this pull they never reach the host workspace.Store
+	// that the UI and signed URLs read from.
+	//
+	// Docker (bind-mount, local): files appear on the host filesystem
+	// the moment exec returns, BUT the workspace panel reads the *catalog*
+	// (workspace.Store), not the raw filesystem. Without a catalog Put the
+	// UI shows nothing until idle eviction flushes (default 10 min).
+	// SnapshotWorkspace walks the bind-mount dir (already on host, fast
+	// local I/O) so calling it here is cheap. Size-based dedup inside
+	// syncSnapshot keeps re-uploads minimal.
+	//
+	// Condition: any executor that implements WorkspaceSnapshotter, which
+	// covers both Docker (bind-mount walk) and E2B/Boxlite (tar-over-exec).
 	// Best-effort — never overrides the exec result.
-	if _, remote := ex.(RemoteWorkspace); remote {
+	if _, ok := ex.(WorkspaceSnapshotter); ok {
 		l.pool.syncSnapshot(ctx, l.scope, ex, "post-exec")
 	}
 	return out, execErr

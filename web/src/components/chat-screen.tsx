@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { fileUrl, getAgent, getChatHistoryWithCursor, getChatSessions, getChatTodo, getMe, listAgentFiles, listProjects, renameChatSession, revealAgentWorkspace, sendChatStream, steerChat, uploadAgentFiles, getSkills, type ChatHistoryMessage, type ChatStreamEvent, type SkillInfo, type TodoItem, type ToolResultMetadata, type WorkspaceFile } from "@/lib/api";
 import { apiURL, appPath, routePath } from "@/lib/base-path";
-import { Bot, Send, Copy, Check, Pencil, Wrench, ChevronDown, ChevronRight, Download, X, File, FileText, FolderSearch, Image as ImageIcon, FileCode, Film, Music, Puzzle, SlidersHorizontal, ShieldCheck, Paperclip, Square, FolderOpen, RefreshCw, Eye, Code2, RotateCcw, ListChecks, Terminal } from "lucide-react";
+import { Bot, Send, Copy, Check, Pencil, Wrench, ChevronDown, ChevronRight, Download, X, File, FileText, Folder, FolderSearch, Image as ImageIcon, FileCode, Film, Music, Puzzle, SlidersHorizontal, ShieldCheck, Paperclip, Square, FolderOpen, RefreshCw, Eye, Code2, RotateCcw, ListChecks, Terminal } from "lucide-react";
 import Link from "next/link";
 import { ChatMarkdown } from "@/components/chat-markdown";
 
@@ -634,7 +634,7 @@ export function ChatScreen() {
     tools?: string[];
   }>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [filesSheetOpen, setFilesSheetOpen] = useState(false);
+  const [filesSheetOpen, setFilesSheetOpen] = useState(true);
   const [sessionTitle, setSessionTitle] = useState<string>("");
   const [attachments, setAttachments] = useState<File[]>([]);
   // Lightbox for clicking either an attachment thumbnail (compose box)
@@ -1221,26 +1221,14 @@ export function ChatScreen() {
           return;
         }
         const built = buildChatMessages(history);
-        try {
-          // listAgentFiles(agentId, sessionId) lets the backend pick
-          // the right prefix — projects/<pid>/ for project chats,
-          // sessions/<chat>/ for loose ones — so we don't have to
-          // hard-code `sessions/<sid>/` here. The hard-coded prefix
-          // missed every file in a project chat.
-          const sessionFiles: ProducedFile[] = (
-            await listAgentFiles(selectedAgent, sessionId)
-          )
-             .filter((f) => shouldSurfaceWorkspaceFile(f.path))
-            .map((f) => ({ id: f.id, path: f.path, size: f.size }));
-          if (sessionFiles.length > 0) {
-            for (let i = built.length - 1; i >= 0; i--) {
-              if (built[i].role === "agent" || built[i].role === "tool-group") {
-                built[i] = { ...built[i], files: sessionFiles };
-                break;
-              }
-            }
-          }
-        } catch { /* listing failed — fall back to no panel */ }
+        // NOTE: we intentionally do NOT attach workspace files to history messages
+        // on session reload. Calling listAgentFiles here returns ALL session files
+        // (including user-uploaded inputs), which causes two bugs:
+        //   1. Files from other turns appear under the wrong agent bubble.
+        //   2. User-uploaded inputs appear as agent-produced output in "YOUR FILES".
+        // The inline "YOUR FILES" panel is only populated on the live-send path
+        // where a pre/post-turn diff correctly isolates agent-produced files.
+        // The WorkspacePanel sidebar already shows all session files accurately.
         if (aborted) return;
         setMessages(built);
         setLoadedSessionId(sessionId);
@@ -3139,6 +3127,44 @@ function FilesPanel({ agentId, files, scope }: { agentId: string; files: Produce
   );
 }
 
+// Hierarchical tree model for the WorkspacePanel file list.
+type FileTreeEntry =
+  | { kind: "file"; name: string; file: WorkspaceFile }
+  | { kind: "dir"; name: string; displayPath: string; children: FileTreeEntry[] };
+
+// Build a nested tree from a flat, scope-prefixed file list.
+// stripWorkspaceScopePrefix converts "sessions/<sid>/my-docs/file.txt" → "my-docs/file.txt".
+function buildFileTree(files: WorkspaceFile[]): FileTreeEntry[] {
+  const root: FileTreeEntry[] = [];
+  for (const f of files) {
+    const rel = stripWorkspaceScopePrefix(f.path);
+    if (!rel) continue;
+    const parts = rel.split("/").filter(Boolean);
+    if (parts.length === 0) continue;
+    let level = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const existing = level.find(
+        (n): n is Extract<FileTreeEntry, { kind: "dir" }> =>
+          n.kind === "dir" && n.name === parts[i],
+      );
+      if (existing) {
+        level = existing.children;
+      } else {
+        const dir: Extract<FileTreeEntry, { kind: "dir" }> = {
+          kind: "dir",
+          name: parts[i],
+          displayPath: parts.slice(0, i + 1).join("/"),
+          children: [],
+        };
+        level.push(dir);
+        level = dir.children;
+      }
+    }
+    level.push({ kind: "file", name: parts[parts.length - 1], file: f });
+  }
+  return root;
+}
+
 const FILES_PANEL_MIN = 280;
 const FILES_PANEL_MAX = 640;
 const FILES_PANEL_DEFAULT = 280;
@@ -3170,6 +3196,7 @@ function WorkspacePanel({
   const [files, setFiles] = useState<WorkspaceFile[]>([]);
   const [loading, setLoading] = useState(false);
   const [previewing, setPreviewing] = useState<ProducedFile | null>(null);
+  const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set());
   // Self-hosted-only "open in Finder" affordance. We learn the deploy
   // mode from /api/me on mount; it doesn't change at runtime, so one
   // fetch per panel instance is enough. Hosted deployments leave this
@@ -3298,6 +3325,95 @@ function WorkspacePanel({
     return () => clearInterval(id);
   }, [agentId, sessionId, projectId]);
 
+  const fileTree = useMemo(() => buildFileTree(files), [files]);
+
+  // Initialize collapsed state: collapse all folders by default on first
+  // load so the workspace renders as a closed tree. We only set this
+  // when the tree first becomes available to avoid stomping user toggles.
+  useEffect(() => {
+    if (!fileTree || fileTree.length === 0) return;
+    setCollapsedDirs((prev) => {
+      if (prev.size > 0) return prev;
+      const dirs = new Set<string>();
+      const collect = (entries: FileTreeEntry[]) => {
+        for (const e of entries) {
+          if (e.kind === "dir") {
+            dirs.add(e.displayPath);
+            collect(e.children);
+          }
+        }
+      };
+      collect(fileTree);
+      return dirs;
+    });
+  }, [fileTree]);
+
+  // Recursive tree renderer — defined inside WorkspacePanel so it closes over
+  // agentId, collapsedDirs, setCollapsedDirs, setPreviewing (panel state).
+  function renderTreeEntries(entries: FileTreeEntry[], depth: number) {
+    return entries.map((entry) => {
+      if (entry.kind === "dir") {
+        const collapsed = collapsedDirs.has(entry.displayPath);
+        return (
+          <div key={`dir:${entry.displayPath}`}>
+            <button
+              type="button"
+              className="w-full flex items-center gap-1.5 rounded-md hover:bg-muted/40 transition-colors py-1.5 pr-3 text-left"
+              style={{ paddingLeft: `${12 + depth * 16}px` }}
+              onClick={() =>
+                setCollapsedDirs((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(entry.displayPath)) next.delete(entry.displayPath);
+                  else next.add(entry.displayPath);
+                  return next;
+                })
+              }
+            >
+              {collapsed ? (
+                <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+              )}
+              <Folder className="h-4 w-4 text-muted-foreground/80 shrink-0" />
+              <span className="text-sm text-foreground font-medium">{entry.name}</span>
+            </button>
+            {!collapsed && renderTreeEntries(entry.children, depth + 1)}
+          </div>
+        );
+      }
+      const f = entry.file;
+      const { icon: Icon } = fileKind(f.path);
+      const downloadUrl = fileUrl(agentId, f.id, true);
+      return (
+        <div
+          key={f.path}
+          className="group grid grid-cols-[1fr_auto_auto] items-center gap-3 py-2 pr-3 hover:bg-muted/40 rounded-md transition-colors"
+          style={{ paddingLeft: `${12 + depth * 16}px` }}
+        >
+          <button
+            onClick={() => setPreviewing({ id: f.id, path: f.path, size: f.size })}
+            className="flex items-center gap-2 min-w-0 text-left"
+            title="Open preview"
+          >
+            <Icon className="h-4 w-4 text-muted-foreground shrink-0" />
+            <span className="text-sm text-foreground truncate">{entry.name}</span>
+          </button>
+          <span className="text-[11px] text-muted-foreground/70 whitespace-nowrap">
+            {formatRelativeTime(f.modTime)}
+          </span>
+          <a
+            href={downloadUrl}
+            download={entry.name}
+            className="text-[11px] text-muted-foreground/70 whitespace-nowrap hover:text-foreground"
+            title="Download"
+          >
+            {formatBytes(f.size)}
+          </a>
+        </div>
+      );
+    });
+  }
+
   return (
     <>
       <aside
@@ -3383,37 +3499,7 @@ function WorkspacePanel({
                 <span>Modified</span>
                 <span>Size</span>
               </div>
-              {files.map((f) => {
-                const { icon: Icon } = fileKind(f.path);
-                const basename = f.path.split("/").pop() || f.path;
-                const downloadUrl = fileUrl(agentId, f.id, true);
-                return (
-                  <div
-                    key={f.path}
-                    className="group grid grid-cols-[1fr_auto_auto] items-center gap-3 px-3 py-2 hover:bg-muted/40 rounded-md transition-colors"
-                  >
-                    <button
-                      onClick={() => setPreviewing({ id: f.id, path: f.path, size: f.size })}
-                      className="flex items-center gap-2 min-w-0 text-left"
-                      title="Open preview"
-                    >
-                      <Icon className="h-4 w-4 text-muted-foreground shrink-0" />
-                      <span className="text-sm text-foreground truncate">{basename}</span>
-                    </button>
-                    <span className="text-[11px] text-muted-foreground/70 whitespace-nowrap">
-                      {formatRelativeTime(f.modTime)}
-                    </span>
-                    <a
-                      href={downloadUrl}
-                      download={basename}
-                      className="text-[11px] text-muted-foreground/70 whitespace-nowrap hover:text-foreground"
-                      title="Download"
-                    >
-                      {formatBytes(f.size)}
-                    </a>
-                  </div>
-                );
-              })}
+              {renderTreeEntries(fileTree, 0)}
             </div>
           )}
         </div>
