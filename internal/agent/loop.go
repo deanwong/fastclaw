@@ -2154,12 +2154,16 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 		}
 
 		// Fire BeforeToolCall hooks
+		toolStartByID := make(map[string]time.Time, len(resp.ToolCalls))
 		for _, tc := range resp.ToolCalls {
+			toolStart := time.Now()
+			toolStartByID[tc.ID] = toolStart
 			a.hooks.Run(ctx, &HookContext{
 				AgentName: a.name,
 				Point:     BeforeToolCall,
 				ToolName:  tc.Function.Name,
 				ToolArgs:  tc.Function.Arguments,
+				StartTime: toolStart,
 				Channel:   msg.Channel,
 				AccountID: msg.AccountID,
 				ChatID:    msg.ChatID,
@@ -2253,6 +2257,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 				ToolName:       r.toolName,
 				ToolResult:     resultContent,
 				Error:          r.err,
+				StartTime:      toolStartByID[tc.ID],
 				Channel:        msg.Channel,
 				AccountID:      msg.AccountID,
 				ChatID:         msg.ChatID,
@@ -2276,10 +2281,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 			// Registry.PriorFailure / web_fetch).
 			thisFailed := isFailedToolResult(r.err, resultContent)
 			if thisFailed {
-				summary := r.err.Error()
-				if summary == "" || summary == "<nil>" {
-					summary = firstNonEmptyLine(resultContent)
-				}
+				summary := toolFailureSummary(r.err, resultContent)
 				a.registry.RecordToolFailureWithContext(ctx, r.toolName, tc.Function.Arguments, summary)
 			} else {
 				// One call in this round produced a real result —
@@ -2438,6 +2440,15 @@ func isFailedToolResult(err error, content string) bool {
 		return true
 	}
 	return false
+}
+
+func toolFailureSummary(err error, content string) string {
+	if err != nil {
+		if summary := err.Error(); summary != "" && summary != "<nil>" {
+			return summary
+		}
+	}
+	return firstNonEmptyLine(content)
 }
 
 // firstNonEmptyLine returns the first non-empty line of s, trimmed
@@ -2922,8 +2933,11 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 		}
 
 		// Fire BeforeToolCall hooks
+		toolStartByID := make(map[string]time.Time, len(resp.ToolCalls))
 		for _, tc := range resp.ToolCalls {
-			a.hooks.Run(ctx, &HookContext{AgentName: a.name, Point: BeforeToolCall, ToolName: tc.Function.Name, ToolArgs: tc.Function.Arguments, Channel: msg.Channel, AccountID: msg.AccountID, ChatID: msg.ChatID, UserID: a.ownerUserID})
+			toolStart := time.Now()
+			toolStartByID[tc.ID] = toolStart
+			a.hooks.Run(ctx, &HookContext{AgentName: a.name, Point: BeforeToolCall, ToolName: tc.Function.Name, ToolArgs: tc.Function.Arguments, StartTime: toolStart, Channel: msg.Channel, AccountID: msg.AccountID, ChatID: msg.ChatID, UserID: a.ownerUserID})
 		}
 
 		// Execute tools concurrently via SDK engine
@@ -2933,7 +2947,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 		for idx, r := range results {
 			tc := resp.ToolCalls[idx]
 			resultContent, meta := extractToolMeta(r.result)
-			a.hooks.Run(ctx, &HookContext{AgentName: a.name, Point: AfterToolCall, ToolName: r.toolName, ToolResult: resultContent, Error: r.err, Channel: msg.Channel, AccountID: msg.AccountID, ChatID: msg.ChatID, UserID: a.ownerUserID, GoalSessionKey: turnState.GoalSessionKey, IsPlanMode: isPlanMode(msg.Params), Source: msg.Source})
+			a.hooks.Run(ctx, &HookContext{AgentName: a.name, Point: AfterToolCall, ToolName: r.toolName, ToolResult: resultContent, Error: r.err, StartTime: toolStartByID[tc.ID], Channel: msg.Channel, AccountID: msg.AccountID, ChatID: msg.ChatID, UserID: a.ownerUserID, GoalSessionKey: turnState.GoalSessionKey, IsPlanMode: isPlanMode(msg.Params), Source: msg.Source})
 
 			if r.err != nil {
 				slog.Warn("tool execution error", "agent", a.name, "name", r.toolName, "error", r.err)
