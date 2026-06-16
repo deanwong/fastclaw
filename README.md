@@ -162,9 +162,15 @@ table and is edited through the dashboard or `fastclaw agents config`.
 
 ## Configuration
 
-Bootstrap is **env-only**. Everything that needs to change at runtime
-(providers, models, channels, defaults, sandbox toggle) lives in the
-database and is edited through the dashboard or `fastclaw agents config`.
+Bootstrap is **env-only**. You can export vars in the shell as usual, or
+place them in a `.env` file and let FastClaw import them on startup.
+By default it reads `./.env`; set `FASTCLAW_ENV_FILE=/path/to/file.env`
+to use a different file. Existing process environment variables win over
+values from the dotenv file.
+
+Everything that needs to change at runtime (providers, models,
+channels, defaults, sandbox toggle) lives in the database and is edited
+through the dashboard or `fastclaw agents config`.
 
 | Env var | Default | What it does |
 |---|---|---|
@@ -185,6 +191,16 @@ Anything not on this list — providers, models, default model, skill
 catalog, channels, plugin config, scheduler — is configured at runtime
 through the web UI (`http://localhost:18953`) or the CLI (`fastclaw
 agents config`, `fastclaw provider`, `fastclaw skill`).
+
+Example `.env`:
+
+```bash
+FASTCLAW_PORT=18953
+FASTCLAW_BIND=all
+FASTCLAW_STORAGE_TYPE=postgres
+FASTCLAW_STORAGE_DSN=postgres://fastclaw:fastclaw@127.0.0.1:5432/fastclaw?sslmode=disable
+FASTCLAW_LOG_LEVEL=debug
+```
 
 ## Deployment
 

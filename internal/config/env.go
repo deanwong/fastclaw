@@ -1,8 +1,12 @@
 package config
 
 import (
+	"bufio"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
 )
 
 // EnvConfig is the bootstrap configuration: storage DSN, gateway port,
@@ -67,10 +71,21 @@ type EnvObservability struct {
 	LangfuseSecretKey string  // FASTCLAW_LANGFUSE_SECRET_KEY (or LANGFUSE_SECRET_KEY)
 }
 
+var loadDotEnvOnce sync.Once
+
 // LoadEnv reads the bootstrap configuration from FASTCLAW_* environment
 // variables. There is no config file: deployment-time settings are part
 // of the deployment manifest (systemd / docker-compose / k8s env).
+//
+// Before reading env vars, LoadEnv also attempts to import a dotenv file
+// into the process environment. By default it reads ".env" from the current
+// working directory; set FASTCLAW_ENV_FILE to point at a different file.
+// Existing process env vars keep precedence and are never overwritten.
 func LoadEnv() *EnvConfig {
+	loadDotEnvOnce.Do(func() {
+		_ = loadDotEnvFile()
+	})
+
 	cfg := &EnvConfig{
 		// Defaults — used when the env var isn't set. AutoMigrate=true
 		// makes a fresh sqlite install boot without manual schema steps.
@@ -182,6 +197,102 @@ func LoadEnv() *EnvConfig {
 	}
 
 	return cfg
+}
+
+func loadDotEnvFile() error {
+	path := strings.TrimSpace(os.Getenv("FASTCLAW_ENV_FILE"))
+	if path == "" {
+		path = ".env"
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Clean(path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "export ") {
+			line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+		}
+		key, val, ok := parseDotEnvLine(line)
+		if !ok || key == "" {
+			continue
+		}
+		if _, exists := os.LookupEnv(key); exists {
+			continue
+		}
+		_ = os.Setenv(key, val)
+	}
+	return scanner.Err()
+}
+
+func parseDotEnvLine(line string) (key, val string, ok bool) {
+	idx := strings.IndexByte(line, '=')
+	if idx <= 0 {
+		return "", "", false
+	}
+	key = strings.TrimSpace(line[:idx])
+	if key == "" {
+		return "", "", false
+	}
+	val = strings.TrimSpace(line[idx+1:])
+	if len(val) >= 2 {
+		if val[0] == '"' && val[len(val)-1] == '"' {
+			return key, parseDoubleQuotedDotEnvValue(val[1 : len(val)-1]), true
+		}
+		if val[0] == '\'' && val[len(val)-1] == '\'' {
+			return key, val[1 : len(val)-1], true
+		}
+	}
+	if hash := strings.Index(val, " #"); hash >= 0 {
+		val = strings.TrimSpace(val[:hash])
+	}
+	return key, val, true
+}
+
+func parseDoubleQuotedDotEnvValue(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	escaped := false
+	for _, r := range raw {
+		if escaped {
+			switch r {
+			case 'n':
+				b.WriteByte('\n')
+			case 'r':
+				b.WriteByte('\r')
+			case 't':
+				b.WriteByte('\t')
+			case '\\', '"':
+				b.WriteRune(r)
+			default:
+				b.WriteByte('\\')
+				b.WriteRune(r)
+			}
+			escaped = false
+			continue
+		}
+		if r == '\\' {
+			escaped = true
+			continue
+		}
+		b.WriteRune(r)
+	}
+	if escaped {
+		b.WriteByte('\\')
+	}
+	return b.String()
 }
 
 // applyObjectStoreEnv reads FASTCLAW_OBJECT_STORE_* env vars into cfg.
