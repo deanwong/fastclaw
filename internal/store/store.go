@@ -30,6 +30,7 @@ type Store interface {
 	GetUserByLogin(ctx context.Context, usernameOrEmail string) (*UserRecord, error)
 	GetUserByExternal(ctx context.Context, apikeyID, externalID string) (*UserRecord, error)
 	GetExternalIdentity(ctx context.Context, provider, externalID string) (*ExternalIdentityRecord, error)
+	GetExternalIdentityByUser(ctx context.Context, provider, userID string) (*ExternalIdentityRecord, error)
 	UpsertExternalIdentity(ctx context.Context, rec *ExternalIdentityRecord) error
 	ListUsers(ctx context.Context) ([]UserRecord, error)
 	UpdateUser(ctx context.Context, u *UserRecord) error

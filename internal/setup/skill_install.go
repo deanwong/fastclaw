@@ -3,12 +3,12 @@ package setup
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,21 +16,20 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
 	"github.com/fastclaw-ai/fastclaw/internal/skills"
+	"github.com/fastclaw-ai/fastclaw/internal/store"
+	"github.com/fastclaw-ai/fastclaw/internal/users"
 )
 
-// handleInstallSkill installs a skill from skills.sh, clawhub.ai, or a
-// specific GitHub repo. Body:
+// handleInstallSkill installs a skill from company SkillHub. Body:
 //
 //	{
-//	  "source": "skillssh" | "clawhub" | "github" | "" (auto),
+//	  "source": "skillhub" | "" (auto),
 //	  "name":   "<skill slug / folder name>",
-//	  "repo":   "owner/repo"  (github only),
 //	  "agent":  "<agent-id>"  (optional; if set, install into the agent's own
 //	                           skills dir and hot-reload it; otherwise install
 //	                           globally — admin only)
 //	}
 //
-// Source precedence when source is empty: skills.sh → clawhub.
 // Global installs (no `agent`) require the local/admin user — cloud users
 // cannot modify shared skills through this endpoint.
 func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
@@ -62,7 +61,12 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := runInstall(req.Source, req.Name, req.Repo, targetDir)
+	workcode, err := s.skillHubWorkcodeForRequest(r)
+	if err != nil {
+		jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	result, err := runInstall(r.Context(), req.Source, req.Name, req.Repo, workcode, targetDir)
 	if err != nil {
 		jsonResponse(w, http.StatusNotFound, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -154,36 +158,43 @@ func resolveInstallTarget(r *http.Request, agentID string) (string, error) {
 	return dir, nil
 }
 
-// runInstall dispatches to the right skills backend. When source is empty it
-// tries skills.sh then clawhub (skill-creator is a chat-level fallback, not a
-// registry — the agent tool offers it when both sources miss).
-func runInstall(source, name, repo, targetDir string) (*skills.Result, error) {
+// runInstall dispatches to SkillHub. Public registries are intentionally not
+// exposed through the Web API path in the company build.
+func runInstall(ctx context.Context, source, name, repo, workcode, targetDir string) (*skills.Result, error) {
 	switch source {
-	case "github":
-		if repo == "" {
-			return nil, fmt.Errorf("source=github requires 'repo'")
-		}
-		return skills.InstallFromGitHubRepo(repo, name, targetDir)
-	case "clawhub":
-		return skills.InstallFromClawHub(name, targetDir)
-	case "skillssh", "skills.sh":
-		results, err := skills.SearchSkillsSh(name)
-		if err != nil {
-			return nil, err
-		}
-		pick := skills.PickSkillsShExact(results, name)
-		if pick == nil || pick.SkillID != name {
-			return nil, fmt.Errorf("skill %q not found on skills.sh", name)
-		}
-		return skills.InstallFromSkillsSh(*pick, targetDir)
-	case "", "auto":
+	case "", "auto", "skillhub":
 		if repo != "" {
-			return skills.InstallFromGitHubRepo(repo, name, targetDir)
+			return nil, fmt.Errorf("github skill installs are disabled; use SkillHub")
 		}
-		return skills.InstallAuto(name, targetDir)
+		return skills.InstallFromSkillHub(ctx, name, "", workcode, targetDir)
 	default:
-		return nil, fmt.Errorf("unknown source %q", source)
+		return nil, fmt.Errorf("unsupported skill source %q; use skillhub", source)
 	}
+}
+
+func (s *Server) skillHubWorkcodeForRequest(r *http.Request) (string, error) {
+	ident, ok := auth.FromContext(r.Context())
+	if !ok || ident.EffectiveUserID() == "" {
+		return "", fmt.Errorf("unauthorized")
+	}
+	return s.skillHubWorkcodeForUser(r.Context(), ident.EffectiveUserID())
+}
+
+func (s *Server) skillHubWorkcodeForUser(ctx context.Context, userID string) (string, error) {
+	if s.dataStore == nil {
+		return "", fmt.Errorf("SkillHub requires enterprise user mapping")
+	}
+	rec, err := s.dataStore.GetExternalIdentityByUser(ctx, users.AuthSourceCorpGateway, userID)
+	if err != nil {
+		if err == store.ErrNotFound {
+			return "", fmt.Errorf("当前用户没有企业工号映射，无法访问 SkillHub")
+		}
+		return "", fmt.Errorf("lookup enterprise workcode: %w", err)
+	}
+	if strings.TrimSpace(rec.ExternalID) == "" {
+		return "", fmt.Errorf("当前用户没有企业工号映射，无法访问 SkillHub")
+	}
+	return strings.TrimSpace(rec.ExternalID), nil
 }
 
 // handleUploadSkill installs a skill from a user-supplied .zip file.
@@ -460,36 +471,29 @@ func sanitizeSkillName(name string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// handleSearchSkills returns search results. source=skillssh (default) hits
-// https://skills.sh; source=clawhub proxies clawhub.ai's search endpoint.
-// GET /api/skills/search?q=xxx&source=skillssh|clawhub
+// handleSearchSkills returns company SkillHub search results.
+// GET /api/skills/search?q=xxx&source=skillhub
 func (s *Server) handleSearchSkills(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query().Get("q")
 	source := r.URL.Query().Get("source")
 	if source == "" {
-		source = "skillssh"
+		source = "skillhub"
 	}
 
 	switch source {
-	case "skillssh", "skills.sh":
-		results, err := skills.SearchSkillsSh(query)
+	case "skillhub", "auto":
+		workcode, err := s.skillHubWorkcodeForRequest(r)
+		if err != nil {
+			jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		results, err := skills.SearchSkillHub(r.Context(), query, workcode)
 		if err != nil {
 			jsonResponse(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		jsonResponse(w, http.StatusOK, map[string]any{"source": "skills.sh", "results": results})
-	case "clawhub":
-		u := fmt.Sprintf("https://clawhub.ai/api/v1/search?q=%s&limit=20", url.QueryEscape(query))
-		resp, err := http.Get(u)
-		if err != nil {
-			jsonResponse(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
-		w.Header().Set("Content-Type", "application/json")
-		w.Write(body)
+		jsonResponse(w, http.StatusOK, map[string]any{"source": "skillhub", "results": results})
 	default:
-		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "unsupported source"})
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "unsupported source; use skillhub"})
 	}
 }

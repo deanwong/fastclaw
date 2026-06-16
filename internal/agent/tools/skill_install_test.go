@@ -22,7 +22,7 @@ func TestInstallSkillDefaultsToUserScope(t *testing.T) {
 	r.SetOwnerUserID("u-1")
 	r.SetUserSkillsRoot(userRoot)
 	r.SetWorkspaceStore(ws, "agent-1")
-	RegisterSkillInstall(r, agentSkills, nil)
+	RegisterSkillInstallWithWorkcodeResolver(r, agentSkills, nil, testWorkcodeResolver)
 
 	ctx := WithTurnState(context.Background(), &TurnState{
 		ChatterUserID: "u-1",
@@ -56,7 +56,7 @@ func TestInstallSkillAgentScopeRequiresAdmin(t *testing.T) {
 	r := NewRegistry(filepath.Join(root, "agent"), filepath.Join(root, "workspace"))
 	r.SetOwnerUserID("u-1")
 	r.SetWorkspaceStore(newMemoryWorkspaceStore(), "agent-1")
-	RegisterSkillInstall(r, agentSkills, nil)
+	RegisterSkillInstallWithWorkcodeResolver(r, agentSkills, nil, testWorkcodeResolver)
 
 	ctx := WithTurnState(context.Background(), &TurnState{
 		ChatterUserID: "u-1",
@@ -78,7 +78,7 @@ func TestInstallSkillAgentScopeInstallsForAdmin(t *testing.T) {
 	r := NewRegistry(filepath.Join(root, "agent"), filepath.Join(root, "workspace"))
 	r.SetOwnerUserID("u-1")
 	r.SetWorkspaceStore(ws, "agent-1")
-	RegisterSkillInstall(r, agentSkills, nil)
+	RegisterSkillInstallWithWorkcodeResolver(r, agentSkills, nil, testWorkcodeResolver)
 
 	ctx := WithTurnState(context.Background(), &TurnState{
 		ChatterUserID: "u-1",
@@ -103,8 +103,7 @@ func TestInstallSkillAgentScopeInstallsForAdmin(t *testing.T) {
 
 func stubSkillInstaller(t *testing.T) func() {
 	t.Helper()
-	origAuto := installSkillAuto
-	origGitHub := installSkillFromGitHub
+	origSkillHub := installFromSkillHub
 	installer := func(name, targetDir string) (*skills.Result, error) {
 		dir := filepath.Join(targetDir, name)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -120,14 +119,16 @@ func stubSkillInstaller(t *testing.T) func() {
 			FilesWritten: 1,
 		}, nil
 	}
-	installSkillAuto = installer
-	installSkillFromGitHub = func(_, name, targetDir string) (*skills.Result, error) {
+	installFromSkillHub = func(ctx context.Context, name, version, workcode, targetDir string) (*skills.Result, error) {
 		return installer(name, targetDir)
 	}
 	return func() {
-		installSkillAuto = origAuto
-		installSkillFromGitHub = origGitHub
+		installFromSkillHub = origSkillHub
 	}
+}
+
+func testWorkcodeResolver(context.Context, string) (string, error) {
+	return "workcode-1", nil
 }
 
 func skillInstallObjectKeys(m map[string]memoryWorkspaceObject) []string {

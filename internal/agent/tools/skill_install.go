@@ -11,9 +11,11 @@ import (
 )
 
 var (
-	installSkillAuto       = skills.InstallAuto
-	installSkillFromGitHub = skills.InstallFromGitHubRepo
+	searchSkillHub      = skills.SearchSkillHub
+	installFromSkillHub = skills.InstallFromSkillHub
 )
+
+type WorkcodeResolver func(ctx context.Context, userID string) (string, error)
 
 // RegisterSkillInstall wires the per-agent skill search and install tools
 // into registry r.
@@ -28,9 +30,13 @@ var (
 // re-scan its skills dir and expose the new skill on the next turn without
 // a restart. Pass nil to disable hot reload.
 func RegisterSkillInstall(r *Registry, agentSkillsDir string, onReload func()) {
+	RegisterSkillInstallWithWorkcodeResolver(r, agentSkillsDir, onReload, nil)
+}
+
+func RegisterSkillInstallWithWorkcodeResolver(r *Registry, agentSkillsDir string, onReload func(), resolveWorkcode WorkcodeResolver) {
 	r.Register(
 		"search_skills",
-		"Search for skills on skills.sh (primary registry) and clawhub.ai. Returns the top matches so you can pick one to install.",
+		"Search for skills in the company SkillHub. Returns the top matches so you can pick one to install.",
 		map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -51,22 +57,30 @@ func RegisterSkillInstall(r *Registry, agentSkillsDir string, onReload func()) {
 			if params.Query == "" {
 				return "", fmt.Errorf("query is required")
 			}
+			workcode, err := resolveSkillHubWorkcode(ctx, r, resolveWorkcode)
+			if err != nil {
+				return "", err
+			}
 
 			var b strings.Builder
-			sh, shErr := skills.SearchSkillsSh(params.Query)
-			if shErr == nil && len(sh) > 0 {
-				fmt.Fprintf(&b, "skills.sh (%d results):\n", len(sh))
+			results, searchErr := searchSkillHub(ctx, params.Query, workcode)
+			if searchErr == nil && len(results) > 0 {
+				fmt.Fprintf(&b, "SkillHub (%d results):\n", len(results))
 				limit := 10
-				if len(sh) < limit {
-					limit = len(sh)
+				if len(results) < limit {
+					limit = len(results)
 				}
-				for _, r := range sh[:limit] {
-					fmt.Fprintf(&b, "- %s (from %s, %d installs)\n", r.SkillID, r.Source, r.Installs)
+				for _, result := range results[:limit] {
+					if result.Version != "" {
+						fmt.Fprintf(&b, "- %s (%s, %d downloads; local dir %s)\n", result.ID, result.Version, result.Installs, result.SkillID)
+					} else {
+						fmt.Fprintf(&b, "- %s (%d downloads; local dir %s)\n", result.ID, result.Installs, result.SkillID)
+					}
 				}
-			} else if shErr != nil {
-				fmt.Fprintf(&b, "skills.sh search error: %v\n", shErr)
+			} else if searchErr != nil {
+				fmt.Fprintf(&b, "SkillHub search error: %v\n", searchErr)
 			} else {
-				b.WriteString("skills.sh: no matches\n")
+				b.WriteString("SkillHub: no matches\n")
 			}
 			return b.String(), nil
 		},
@@ -74,17 +88,17 @@ func RegisterSkillInstall(r *Registry, agentSkillsDir string, onReload func()) {
 
 	r.Register(
 		"install_skill",
-		"Install a skill. Use scope=\"user\" by default for skills requested during chat; it installs into the current user's personal skill bucket and follows them across agents. Use scope=\"agent\" only when the user explicitly asks to modify this agent's shared capabilities and the caller owns/admins this agent. Tries skills.sh first, then clawhub.ai. If neither has it, returns a not-found error — at that point ask the user whether to build a custom skill with the skill-creator skill instead of retrying.",
+		"Install a skill from the company SkillHub. Use scope=\"user\" by default for skills requested during chat; it installs into the current user's personal skill bucket and follows them across agents. Use scope=\"agent\" only when the user explicitly asks to modify this agent's shared capabilities and the caller owns/admins this agent.",
 		map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
 				"name": map[string]interface{}{
 					"type":        "string",
-					"description": "Skill name/slug (what you'd see listed on skills.sh or clawhub). For GitHub installs, use 'owner/repo' in the `repo` field instead.",
+					"description": "SkillHub skill name/slug.",
 				},
-				"repo": map[string]interface{}{
+				"version": map[string]interface{}{
 					"type":        "string",
-					"description": "Optional: GitHub 'owner/repo' to install from a specific repo instead of the public registries. When set, `name` is the skill folder inside the repo (omit for whole-repo skills).",
+					"description": "Optional SkillHub version. Omit to install the latest version.",
 				},
 				"scope": map[string]interface{}{
 					"type":        "string",
@@ -96,32 +110,28 @@ func RegisterSkillInstall(r *Registry, agentSkillsDir string, onReload func()) {
 		},
 		func(ctx context.Context, args json.RawMessage) (string, error) {
 			var params struct {
-				Name  string `json:"name"`
-				Repo  string `json:"repo"`
-				Scope string `json:"scope"`
+				Name    string `json:"name"`
+				Version string `json:"version"`
+				Scope   string `json:"scope"`
 			}
 			if err := json.Unmarshal(args, &params); err != nil {
 				return "", err
 			}
-			if params.Name == "" && params.Repo == "" {
-				return "", fmt.Errorf("name or repo is required")
+			if params.Name == "" {
+				return "", fmt.Errorf("name is required")
 			}
 			target, err := r.skillInstallTarget(ctx, params.Scope, agentSkillsDir)
 			if err != nil {
 				return "", err
 			}
-
-			var (
-				result *skills.Result
-			)
-			switch {
-			case params.Repo != "":
-				result, err = installSkillFromGitHub(params.Repo, params.Name, target.dir)
-			default:
-				result, err = installSkillAuto(params.Name, target.dir)
-			}
+			workcode, err := resolveSkillHubWorkcode(ctx, r, resolveWorkcode)
 			if err != nil {
-				return "", fmt.Errorf("%w — if the user still wants this capability, offer to build a custom skill using the skill-creator skill", err)
+				return "", err
+			}
+
+			result, err := installFromSkillHub(ctx, params.Name, params.Version, workcode, target.dir)
+			if err != nil {
+				return "", err
 			}
 			if target.owner != "" && r.workspaceStore != nil {
 				if err := skills.SyncSkillUp(ctx, r.workspaceStore, target.owner, result.Name, target.dir); err != nil {
@@ -144,6 +154,27 @@ func RegisterSkillInstall(r *Registry, agentSkillsDir string, onReload func()) {
 			return msg, nil
 		},
 	)
+}
+
+func resolveSkillHubWorkcode(ctx context.Context, r *Registry, resolve WorkcodeResolver) (string, error) {
+	if resolve == nil {
+		return "", fmt.Errorf("SkillHub workcode resolver not configured")
+	}
+	userID := ""
+	if r != nil {
+		userID = r.chatterUserIDFor(ctx)
+	}
+	if userID == "" {
+		return "", fmt.Errorf("current FastClaw user id not available for SkillHub")
+	}
+	workcode, err := resolve(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(workcode) == "" {
+		return "", fmt.Errorf("当前用户没有企业工号映射，无法访问 SkillHub")
+	}
+	return strings.TrimSpace(workcode), nil
 }
 
 type skillInstallTarget struct {

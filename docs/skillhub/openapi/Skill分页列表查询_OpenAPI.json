@@ -1,0 +1,425 @@
+{
+  "openapi": "3.0.1",
+  "info": {
+    "title": "OpenAPI definition",
+    "version": "v0"
+  },
+  "servers": [
+    {
+      "url": "http://10.102.101.94:8086",
+      "description": "Generated server url"
+    }
+  ],
+  "paths": {
+    "/ai_skillhub_service/api/v1/market/skills": {
+      "post": {
+        "tags": [
+          "Market技能市场"
+        ],
+        "summary": "Skill分页列表查询",
+        "description": "支持关键词、分类、环境筛选、排序和分页，私有技能按用户权限过滤",
+        "operationId": "newSkillList",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "request": {
+                    "$ref": "#/components/schemas/SkillListRequest"
+                  },
+                  "userId": {
+                    "type": "string",
+                    "name": "userId",
+                    "in": "query"
+                  }
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponseListSkillMetadataDTO"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "SkillListRequest": {
+      "type": "object",
+      "properties": {
+        "keyword": {
+          "type": "string",
+          "description": "搜索关键词（可选）",
+          "example": "天气",
+          "refType": null
+        },
+        "category": {
+          "type": "string",
+          "description": "分类筛选（可选）",
+          "example": "工具",
+          "refType": null
+        },
+        "secondCategory": {
+          "type": "string",
+          "description": "二级分类筛选（可选）",
+          "example": "天气",
+          "refType": null
+        },
+        "env": {
+          "type": "string",
+          "description": "环境筛选：test/prod/all，默认 all",
+          "example": "all",
+          "enum": [
+            "test",
+            "prod",
+            "all"
+          ],
+          "refType": null
+        },
+        "page": {
+          "minimum": 1,
+          "type": "integer",
+          "description": "页码，默认 1",
+          "format": "int32",
+          "example": 1,
+          "refType": null
+        },
+        "pageSize": {
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer",
+          "description": "每页数量，默认 20，最大 100",
+          "format": "int32",
+          "example": 20,
+          "refType": null
+        },
+        "tags": {
+          "type": "string",
+          "description": "标签筛选，JSON对象字符串",
+          "example": "{\"业务线\":\"FICC专区\"}",
+          "refType": null
+        },
+        "sort": {
+          "type": "string",
+          "description": "排序字段：downloads/updated/name，默认 downloads",
+          "example": "downloads",
+          "enum": [
+            "downloads",
+            "updated",
+            "name"
+          ],
+          "refType": null
+        },
+        "order": {
+          "type": "string",
+          "description": "排序方向：asc/desc，默认 desc",
+          "example": "desc",
+          "enum": [
+            "asc",
+            "desc"
+          ],
+          "refType": null
+        }
+      },
+      "description": "Skill 列表查询请求参数"
+    },
+    "ApiResponseListSkillMetadataDTO": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "响应码，200 表示成功，其他值表示各种错误",
+          "example": "200"
+        },
+        "message": {
+          "type": "string",
+          "description": "响应消息",
+          "example": "操作成功"
+        },
+        "data": {
+          "type": "array",
+          "description": "响应数据",
+          "items": {
+            "$ref": "#/components/schemas/SkillMetadataDTO"
+          }
+        },
+        "success": {
+          "type": "boolean",
+          "description": "是否成功",
+          "example": true
+        }
+      },
+      "description": "统一 API 响应封装类"
+    },
+    "SkillMetadataDTO": {
+      "type": "object",
+      "properties": {
+        "skillName": {
+          "type": "string",
+          "description": "Skill名称（含scope，如@ht-skills/weather-skill）",
+          "example": "@ht-skills/weather-skill",
+          "refType": null
+        },
+        "skillNameCn": {
+          "type": "string",
+          "description": "Skill名称中文版",
+          "example": "天气技能",
+          "refType": null
+        },
+        "displayName": {
+          "type": "string",
+          "description": "显示名称（不含scope）",
+          "example": "天气技能",
+          "refType": null
+        },
+        "description": {
+          "type": "string",
+          "description": "Skill描述",
+          "example": "提供天气查询功能的技能",
+          "refType": null
+        },
+        "descriptionCn": {
+          "type": "string",
+          "description": "Skill描述-cn",
+          "example": "提供天气查询功能的技能",
+          "refType": null
+        },
+        "category": {
+          "type": "string",
+          "description": "分类",
+          "example": "工具",
+          "refType": null
+        },
+        "secondCategory": {
+          "type": "string",
+          "description": "二级分类",
+          "example": "天气",
+          "refType": null
+        },
+        "tags": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "description": "标签列表"
+          },
+          "description": "标签列表",
+          "refType": null
+        },
+        "owner": {
+          "type": "string",
+          "description": "所有者工号",
+          "example": "k0892142",
+          "refType": null
+        },
+        "ownerName": {
+          "type": "string",
+          "description": "所有者姓名",
+          "example": "张三",
+          "refType": null
+        },
+        "businessOwnerId": {
+          "type": "string",
+          "description": "业务负责人工号",
+          "example": "k0892142",
+          "refType": null
+        },
+        "businessOwnerName": {
+          "type": "string",
+          "description": "业务负责人姓名",
+          "example": "张三",
+          "refType": null
+        },
+        "version": {
+          "type": "string",
+          "description": "版本号（当前环境的版本）",
+          "example": "1.0.0",
+          "refType": null
+        },
+        "latestVersion": {
+          "type": "string",
+          "description": "最新版本号",
+          "example": "1.0.0",
+          "refType": null
+        },
+        "author": {
+          "type": "string",
+          "description": "作者邮箱",
+          "example": "author@example.com",
+          "refType": null
+        },
+        "license": {
+          "type": "string",
+          "description": "许可证类型",
+          "example": "MIT",
+          "refType": null
+        },
+        "readme": {
+          "type": "string",
+          "description": "README文档内容",
+          "example": "这是一个技能的README文档",
+          "refType": null
+        },
+        "dependencies": {
+          "type": "string",
+          "description": "依赖包列表，JSON对象格式",
+          "example": "{\"axios\":\"^1.0.0\"}",
+          "refType": null
+        },
+        "envVars": {
+          "type": "string",
+          "description": "环境变量配置，JSON数组格式",
+          "example": "[{\"name\":\"API_KEY\",\"value\":\"secret\"}]",
+          "refType": null
+        },
+        "downloadCount": {
+          "type": "integer",
+          "description": "下载量（当前环境的下载量）",
+          "format": "int64",
+          "example": 1000,
+          "refType": null
+        },
+        "lastUpdated": {
+          "type": "string",
+          "description": "最后更新时间（当前环境的更新时间）",
+          "format": "date-time",
+          "refType": null
+        },
+        "versions": {
+          "type": "array",
+          "description": "版本列表",
+          "items": {
+            "$ref": "#/components/schemas/SkillVersionHistoryDTO"
+          },
+          "refType": "SkillVersionHistoryDTO"
+        },
+        "status": {
+          "type": "string",
+          "description": "状态",
+          "example": "published",
+          "enum": [
+            "published",
+            "draft",
+            "archived"
+          ],
+          "refType": null
+        },
+        "permission": {
+          "$ref": "#/components/schemas/SkillPermissionDTO",
+          "refType": "SkillPermissionDTO"
+        },
+        "permissionApplicationStatus": {
+          "type": "integer",
+          "description": "权限申请状态 用来标识用户是否发起对当前skill的权限申请(0-未申请, 1-申请中)",
+          "format": "int32",
+          "example": 0,
+          "enum": [
+            0,
+            1
+          ],
+          "refType": null
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "创建时间（当前环境的更新时间）",
+          "format": "date-time",
+          "refType": null
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "最后更新时间（当前环境的更新时间）",
+          "format": "date-time",
+          "refType": null
+        },
+        "publishedAt": {
+          "type": "string",
+          "description": "发布时间",
+          "format": "date-time",
+          "refType": null
+        },
+        "type": {
+          "type": "integer",
+          "description": "类型",
+          "format": "int32",
+          "refType": null
+        }
+      },
+      "description": "技能信息DTO"
+    },
+    "SkillVersionHistoryDTO": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "description": "版本号",
+          "example": "1.0.0",
+          "refType": null
+        },
+        "description": {
+          "type": "string",
+          "description": "该版本的描述",
+          "example": "修复了若干bug",
+          "refType": null
+        },
+        "descriptionCn": {
+          "type": "string",
+          "description": "Skill描述-cn",
+          "example": "提供天气查询功能的技能",
+          "refType": null
+        },
+        "publishedAt": {
+          "type": "string",
+          "description": "发布时间",
+          "format": "date-time",
+          "refType": null
+        }
+      },
+      "description": "Skill版本历史DTO"
+    },
+    "SkillPermissionDTO": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "description": "角色：0-所有者, 1-使用者, 2-查看者",
+          "example": "0",
+          "enum": [
+            "0",
+            "1",
+            "2"
+          ],
+          "refType": null
+        },
+        "grantedAt": {
+          "type": "string",
+          "description": "授权时间",
+          "format": "date-time",
+          "refType": null
+        },
+        "grantedBy": {
+          "type": "string",
+          "description": "授权人",
+          "example": "k0892142",
+          "refType": null
+        },
+        "grantedByName": {
+          "type": "string",
+          "description": "授权人姓名",
+          "example": "张三",
+          "refType": null
+        }
+      },
+      "description": "Skill权限关系DTO"
+    }
+  }
+}

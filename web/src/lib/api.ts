@@ -1478,20 +1478,21 @@ export async function deleteAgentSkill(agentId: string, name: string) {
   return res.json();
 }
 
-// Search results use skills.sh's shape; clawhub has a different shape but the
-// admin UI only wires skills.sh (primary registry). Callers that want clawhub
-// go through installSkill with source="clawhub".
+// Search results use the compact shape expected by the existing skill install
+// dialogs. The backend maps company SkillHub metadata into this structure.
 export interface SkillSearchResult {
-  id: string;       // "<owner>/<repo>/<skillId>"
+  id: string;
   skillId: string;  // folder name — also the slug passed to installSkill
   name: string;
-  source: string;   // "<owner>/<repo>"
+  source: string;
   installs: number;
+  version?: string;
+  description?: string;
 }
 
 export async function searchSkills(query: string): Promise<SkillSearchResult[]> {
   if (!query.trim()) return [];
-  const res = await apiFetch(`/api/skills/search?source=skillssh&q=${encodeURIComponent(query)}`);
+  const res = await apiFetch(`/api/skills/search?source=skillhub&q=${encodeURIComponent(query)}`);
   if (!res.ok) return [];
   const data = await res.json();
   return (data.results || []) as SkillSearchResult[];
@@ -1499,8 +1500,8 @@ export async function searchSkills(query: string): Promise<SkillSearchResult[]> 
 
 export interface InstallSkillRequest {
   name: string;
-  source?: "skillssh" | "clawhub" | "github" | "auto";
-  repo?: string;
+  source?: "skillhub" | "auto";
+  version?: string;
   agent?: string;  // omit for global install (admin only)
 }
 

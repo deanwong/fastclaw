@@ -29,7 +29,6 @@ import {
   Search,
   Loader2,
   Check,
-  ExternalLink,
   Settings,
   Upload,
   Files,
@@ -530,8 +529,9 @@ function InstallSkillDialog({
     try {
       // agent: agentId → backend installs into ~/.fastclaw/agents/<id>/skills
       const resp = await installSkill({
-        source: "skillssh",
-        name: r.skillId,
+        source: "skillhub",
+        name: r.id,
+        version: r.version,
         agent: agentId,
       });
       if (!resp.ok) {
@@ -552,7 +552,7 @@ function InstallSkillDialog({
         <DialogHeader>
           <DialogTitle>Install Skill for {agentName}</DialogTitle>
           <DialogDescription>
-            Search skills.sh and install into{" "}
+            Search SkillHub and install into{" "}
             <code className="font-mono text-xs">
               ~/.fastclaw/agents/{agentId}/skills/
             </code>
@@ -576,7 +576,7 @@ function InstallSkillDialog({
             <div className="flex flex-col items-center justify-center py-12 text-center">
               <Sparkles className="h-8 w-8 text-muted-foreground/40 mb-3" />
               <p className="text-sm text-muted-foreground">
-                Start typing to search skills.sh
+                Start typing to search SkillHub
               </p>
             </div>
           ) : searching ? (
@@ -595,13 +595,12 @@ function InstallSkillDialog({
           ) : (
             <>
               <p className="text-[10px] uppercase tracking-wider text-muted-foreground/70 mb-1.5 px-1">
-                Results from skills.sh
+                Results from SkillHub
               </p>
               <div className="space-y-1.5 py-1">
                 {visible.map((r) => {
                   const already = installedNames.has(r.skillId);
                   const busy = installingId === r.id;
-                  const detailUrl = `https://skills.sh/${r.id}`;
                   return (
                     <div
                       key={r.id}
@@ -612,21 +611,16 @@ function InstallSkillDialog({
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2">
-                          <p className="text-sm font-medium truncate">{r.skillId}</p>
-                          <span className="text-[10px] text-muted-foreground">
-                            {r.installs.toLocaleString()} installs
-                          </span>
+                          <p className="text-sm font-medium truncate">{r.name || r.skillId}</p>
+                          {r.installs > 0 && (
+                            <span className="text-[10px] text-muted-foreground">
+                              {r.installs.toLocaleString()} downloads
+                            </span>
+                          )}
                         </div>
-                        <a
-                          href={detailUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground font-mono truncate"
-                          title={`View on skills.sh: ${r.id}`}
-                        >
-                          {r.source}
-                          <ExternalLink className="h-3 w-3 shrink-0" />
-                        </a>
+                        <p className="text-xs text-muted-foreground truncate">
+                          {r.description || r.name || r.source}
+                        </p>
                       </div>
                       <Button
                         size="sm"

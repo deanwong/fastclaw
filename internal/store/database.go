@@ -1772,6 +1772,21 @@ func (d *DBStore) GetExternalIdentity(ctx context.Context, provider, externalID 
 	return rec, nil
 }
 
+func (d *DBStore) GetExternalIdentityByUser(ctx context.Context, provider, userID string) (*ExternalIdentityRecord, error) {
+	if provider == "" || userID == "" {
+		return nil, ErrNotFound
+	}
+	row := d.db.QueryRowContext(ctx,
+		fmt.Sprintf(`SELECT `+externalIdentityColumns+` FROM external_identities WHERE provider = %s AND user_id = %s LIMIT 1`,
+			d.ph(1), d.ph(2)),
+		provider, userID)
+	rec, err := scanExternalIdentity(row)
+	if err != nil {
+		return nil, scanErr(err)
+	}
+	return rec, nil
+}
+
 func (d *DBStore) UpsertExternalIdentity(ctx context.Context, rec *ExternalIdentityRecord) error {
 	if rec == nil {
 		return errors.New("store.UpsertExternalIdentity: record is required")

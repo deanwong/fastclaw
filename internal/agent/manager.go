@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/session"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 	"github.com/fastclaw-ai/fastclaw/internal/usage"
+	"github.com/fastclaw-ai/fastclaw/internal/users"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
@@ -251,6 +253,21 @@ func (m *Manager) buildAgent(rc config.ResolvedAgent, prov provider.Provider, mb
 		ag.ReloadWorkspaceFiles()
 	}
 	if m.opts.dataStore != nil {
+		tools.RegisterSkillInstallWithWorkcodeResolver(
+			ag.registry,
+			rc.Home+"/skills",
+			ag.ReloadWorkspaceFiles,
+			func(ctx context.Context, userID string) (string, error) {
+				rec, err := m.opts.dataStore.GetExternalIdentityByUser(ctx, users.AuthSourceCorpGateway, userID)
+				if err != nil {
+					if err == store.ErrNotFound {
+						return "", fmt.Errorf("当前用户没有企业工号映射，无法访问 SkillHub")
+					}
+					return "", fmt.Errorf("lookup enterprise workcode: %w", err)
+				}
+				return rec.ExternalID, nil
+			},
+		)
 		// Cron tools need the relational store to persist scheduled
 		// jobs; the closure also reads channel/chatID off the registry
 		// at execute time (bindSession stamps them per-turn) so the

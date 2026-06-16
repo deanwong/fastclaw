@@ -1,0 +1,132 @@
+{
+  "openapi": "3.0.1",
+  "info": {
+    "title": "OpenAPI definition",
+    "version": "v0"
+  },
+  "servers": [
+    {
+      "url": "http://10.102.101.94:8086",
+      "description": "Generated server url"
+    }
+  ],
+  "paths": {
+    "/ai_skillhub_service/api/v1/skills/download/{skillName}/{version}": {
+      "post": {
+        "tags": [
+          "JFrog 管理"
+        ],
+        "summary": "下载技能包",
+        "description": "下载技能包文件或保存到本地目录，支持大账号鉴权豁免",
+        "operationId": "downloadSkill",
+        "parameters": [
+          {
+            "name": "skillName",
+            "in": "path",
+            "description": "技能名称",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "description": "版本号",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "requestBody",
+            "in": "query",
+            "description": "下载目录（可选）"
+          },
+          {
+            "name": "userId",
+            "in": "query",
+            "description": "用户工号（从请求属性获取）",
+            "required": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "requestBody": {
+                    "$ref": "#/components/schemas/SkillDownloadRequest"
+                  },
+                  "userId": {
+                    "type": "string",
+                    "description": "用户工号（从请求属性获取）",
+                    "name": "userId",
+                    "in": "query"
+                  },
+                  "clientId": {
+                    "type": "string",
+                    "name": "clientId",
+                    "in": "query"
+                  },
+                  "authUser": {
+                    "$ref": "#/components/schemas/AuthUserDTO"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "format": "byte"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "SkillDownloadRequest": {
+      "type": "object",
+      "properties": {
+        "clientId": {
+          "type": "string",
+          "refType": null
+        },
+        "downloadDir": {
+          "type": "string",
+          "refType": null
+        }
+      }
+    },
+    "AuthUserDTO": {
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "refType": null
+        },
+        "category": {
+          "type": "string",
+          "refType": null
+        },
+        "funcation": {
+          "type": "string",
+          "refType": null
+        }
+      }
+    }
+  }
+}

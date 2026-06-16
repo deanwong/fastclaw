@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
@@ -139,6 +140,39 @@ func TestAuthorizeSkillInstallTargetKeepsAgentInstallsOwnerScoped(t *testing.T) 
 				t.Fatalf("status = %d, want %d", rr.Code, tt.wantStatus)
 			}
 		})
+	}
+}
+
+func TestSkillHubWorkcodeForUserUsesCorpGatewayExternalIdentity(t *testing.T) {
+	ctx := context.Background()
+	s, st, accts := newSkillInstallAuthServer(t, ctx)
+	user := createSkillInstallTestUser(t, ctx, accts, "corp-user", users.RoleUser)
+	if err := st.UpsertExternalIdentity(ctx, &store.ExternalIdentityRecord{
+		Provider:     users.AuthSourceCorpGateway,
+		ExternalID:   "W12345",
+		UserID:       user.ID,
+		Status:       users.StatusActive,
+		LastSyncedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("UpsertExternalIdentity: %v", err)
+	}
+
+	got, err := s.skillHubWorkcodeForUser(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("skillHubWorkcodeForUser: %v", err)
+	}
+	if got != "W12345" {
+		t.Fatalf("workcode = %q, want W12345", got)
+	}
+}
+
+func TestSkillHubWorkcodeForUserErrorsWhenMappingMissing(t *testing.T) {
+	ctx := context.Background()
+	s, _, accts := newSkillInstallAuthServer(t, ctx)
+	user := createSkillInstallTestUser(t, ctx, accts, "missing-corp", users.RoleUser)
+
+	if _, err := s.skillHubWorkcodeForUser(ctx, user.ID); err == nil {
+		t.Fatal("skillHubWorkcodeForUser succeeded without corp_gateway mapping")
 	}
 }
 
