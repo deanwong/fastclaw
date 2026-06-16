@@ -248,6 +248,42 @@ type Store interface {
 	// ignored.
 	UpdateGoal(ctx context.Context, g *GoalRecord) error
 	DeleteGoal(ctx context.Context, goalID string) error
+	// ListActiveGoals returns all goals with status="active" for the given
+	// agent. Used at startup to resume goals that were mid-flight when the
+	// server was restarted.
+	ListActiveGoals(ctx context.Context, agentID string) ([]*GoalRecord, error)
+
+	// --- HITL requests (human-in-the-loop, per agent × turn) ---
+	//
+	// The agent calls request_human_input(...) which creates one row with
+	// status="pending" and blocks until the user submits a response (or
+	// the request times out). The frontend SSE stream delivers a
+	// "hitl_request" event; the user fills the form and POSTs to
+	// /api/agents/{id}/hitl/{requestId}; the handler sets status="submitted"
+	// which unblocks the polling tool.
+	CreateHITLRequest(ctx context.Context, r *HITLRequestRecord) error
+	GetHITLRequest(ctx context.Context, requestID string) (*HITLRequestRecord, error)
+	UpdateHITLRequest(ctx context.Context, r *HITLRequestRecord) error
+	// ListPendingHITLRequests returns any pending HITL requests for a
+	// session; used by the frontend to re-render the form on reconnect.
+	ListPendingHITLRequests(ctx context.Context, agentID, sessionKey string) ([]*HITLRequestRecord, error)
+
+	// --- Turn checkpoints (step-level persistence within a turn) ---
+	//
+	// After every completed tool call the agent writes one checkpoint row.
+	// On an unclean restart (crash mid-turn), the handler can read the
+	// completed steps back and inject them as "already done" context so
+	// the LLM doesn't re-execute expensive tool calls. DeleteTurnCheckpoints
+	// is called at turn end to keep the table small.
+	UpsertTurnCheckpoint(ctx context.Context, cp *TurnCheckpointRecord) error
+	ListTurnCheckpoints(ctx context.Context, agentID, sessionKey, turnNonce string) ([]*TurnCheckpointRecord, error)
+	// ListLatestTurnCheckpoints returns checkpoints from the most recent
+	// incomplete turn for a session (i.e., a turn whose PostTurn hook
+	// never ran to delete them — typically because the server crashed
+	// mid-turn). Used at HandleMessage startup to inject already-completed
+	// steps so the LLM doesn't re-execute expensive tool calls.
+	ListLatestTurnCheckpoints(ctx context.Context, agentID, sessionKey string) ([]*TurnCheckpointRecord, error)
+	DeleteTurnCheckpoints(ctx context.Context, agentID, sessionKey, turnNonce string) error
 
 	Close() error
 }
@@ -467,9 +503,9 @@ const (
 //   - kind says which family this row belongs to
 //   - (user_id, agent_id) says who owns it; the empty-string defaults
 //     give us four natural ownership levels:
-//     ('', '')   = system / global
-//     (X, '')    = user X's private config
-//     ('', Y)    = agent Y's "official" config (anyone using Y inherits)
+//     (”, ”)   = system / global
+//     (X, ”)    = user X's private config
+//     (”, Y)    = agent Y's "official" config (anyone using Y inherits)
 //     (X, Y)     = user X's per-agent override on agent Y (multi-tenant)
 //   - name is the lookup handle inside that family (provider key,
 //     channel type, or setting namespace)
@@ -569,6 +605,53 @@ type GoalRecord struct {
 
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// HITLRequestRecord is one human-in-the-loop pause point emitted by the
+// request_human_input tool. The agent creates the row (status=pending),
+// emits a "hitl_request" SSE event, and polls until the user POSTs a
+// response to /api/agents/{id}/hitl/{requestId} (status→submitted) or
+// the request exceeds its ExpiresAt (status→timeout).
+type HITLRequestRecord struct {
+	ID         string `json:"id"`
+	AgentID    string `json:"agentId"`
+	SessionKey string `json:"sessionKey"`
+	// TurnNonce ties this request to the specific turn that created it.
+	TurnNonce string `json:"turnNonce"`
+	// Prompt is the question shown to the human.
+	Prompt string `json:"prompt"`
+	// Schema is a JSON-encoded object describing the form fields. An
+	// empty string means free-text (single textarea). Example:
+	//   {"fields":[{"name":"email","label":"Email","type":"text","required":true}]}
+	Schema string `json:"schema,omitempty"`
+	// Status is one of: pending | submitted | timeout | cancelled.
+	Status string `json:"status"`
+	// Response is the JSON-encoded value submitted by the human.
+	Response  string    `json:"response,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+// TurnCheckpointRecord captures one completed tool call within a turn.
+// Written by the AfterToolCall hook so that if the server crashes
+// mid-turn, the next HandleMessage can skip already-executed steps
+// by injecting these results back into the LLM context.
+// Rows are deleted by DeleteTurnCheckpoints at turn completion.
+type TurnCheckpointRecord struct {
+	ID         string `json:"id"`
+	AgentID    string `json:"agentId"`
+	SessionKey string `json:"sessionKey"`
+	// TurnNonce is a random hex string generated once per turn,
+	// stamped on all checkpoints from that turn. Allows atomic
+	// "get everything from this turn" and "clean up this turn".
+	TurnNonce string `json:"turnNonce"`
+	// StepIndex is the 0-based call order within the turn.
+	StepIndex  int       `json:"stepIndex"`
+	ToolName   string    `json:"toolName"`
+	ToolArgs   string    `json:"toolArgs"`   // JSON
+	ToolResult string    `json:"toolResult"` // plain text
+	CreatedAt  time.Time `json:"createdAt"`
 }
 
 // CronJobRecord holds a scheduled job. agent_id is mandatory; user_id is

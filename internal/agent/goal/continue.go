@@ -47,10 +47,34 @@ func TryFireContinuation(ctx context.Context, st Store, mb *bus.MessageBus, agen
 			"agent_id", agentID, "session_key", sessionKey, "goal_id", g.ID)
 		return
 	}
-	if !Publish(mb, g, ContinuationPrompt(g)) {
-		slog.Warn("goal continue: bus full, dropped continuation",
-			"agent_id", agentID, "session_key", sessionKey)
+	PublishWithRetry(context.WithoutCancel(ctx), mb, g, ContinuationPrompt(g),
+		"goal continue", agentID, sessionKey)
+}
+
+// PublishWithRetry attempts to publish a goal message onto the bus. If the
+// bus is full (all 100 slots taken), it retries up to 3 times with 500ms
+// backoff before giving up and logging a warning. Called from background
+// goroutines (PostTurn, startup) where a small delay is acceptable.
+func PublishWithRetry(ctx context.Context, mb *bus.MessageBus, g *Goal, prompt, logPrefix, agentID, sessionKey string) {
+	const maxAttempts = 3
+	const backoff = 500 * time.Millisecond
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if Publish(mb, g, prompt) {
+			return
+		}
+		slog.Warn(logPrefix+": bus full, retrying",
+			"agent_id", agentID, "session_key", sessionKey,
+			"attempt", attempt, "max", maxAttempts)
+		if attempt < maxAttempts {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+		}
 	}
+	slog.Warn(logPrefix+": bus full after retries, continuation dropped — goal remains active and will resume on next restart or /goal resume",
+		"agent_id", agentID, "session_key", sessionKey)
 }
 
 // Publish pushes a goal-context prompt (continuation or budget-limit

@@ -193,6 +193,22 @@
   }
 }
 
+/* Typing dots — three dots that fade in and out with staggered delay */
+@keyframes typing-bounce {
+  0%, 60%, 100% {
+    opacity: 0.2;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-4px);
+  }
+}
+
+.typing-dot {
+  animation: typing-bounce 1.2s ease-in-out infinite;
+}
+
 @keyframes fade-in-up {
   from {
     opacity: 0;

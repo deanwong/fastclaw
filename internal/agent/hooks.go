@@ -56,6 +56,17 @@ type HookContext struct {
 	// outside a chat context.
 	GoalSessionKey string
 
+	// TurnNonce is a random hex string minted once at the start of
+	// each HandleMessage call. It ties together all checkpoints from
+	// the same turn so DeleteTurnCheckpoints can clean them up
+	// atomically at turn end. Also used by HITL rows.
+	TurnNonce string
+
+	// ToolCallIndex is the 0-based ordinal of the tool call within
+	// the current turn. Incremented by the agent loop before firing
+	// AfterToolCall so checkpoint rows get a deterministic StepIndex.
+	ToolCallIndex int
+
 	// IsPlanMode reports whether this turn ran in plan-mode (model
 	// emits a plan, doesn't act). Goal trigger hooks gate on this so
 	// a plan-only turn doesn't auto-fire a continuation behind the

@@ -53,6 +53,12 @@ export interface SessionRenderState {
   /** True while sendChatStream is in flight for this session. */
   sending: boolean;
   /**
+   * True when a /goal (or similar slash command) has queued a background
+   * continuation that has not yet produced its first SSE event. Shows the
+   * typing-dots indicator while keeping the composer unlocked.
+   */
+  queued: boolean;
+  /**
    * Set to the sessionId after the history fetch resolves. The SSE
    * subscribe effect uses this as a gate so it never opens before the
    * cursor (subscribeSince) has been set correctly.
@@ -86,6 +92,7 @@ function makeDefaultRender(): SessionRenderState {
   return {
     messages: [],
     sending: false,
+    queued: false,
     loadedSessionId: null,
     todoItems: [],
     todoVisible: false,
@@ -196,10 +203,13 @@ class ChatSessionStoreClass {
     if (next === prev) return;
     this.renderMap.set(sessionId, next);
 
-    // Keep status snapshot in sync for the sidebar.
-    if (prev.sending !== next.sending) {
+    // Keep status snapshot in sync for the sidebar. A session is
+    // "active" (shows a pulsing dot) while either streaming or queued.
+    const prevActive = !!(prev.sending || prev.queued);
+    const nextActive = !!(next.sending || next.queued);
+    if (prevActive !== nextActive) {
       const m = new Map(this._statusSnapshot);
-      if (next.sending) {
+      if (nextActive) {
         m.set(sessionId, true);
       } else {
         m.delete(sessionId);

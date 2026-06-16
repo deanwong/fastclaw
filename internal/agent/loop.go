@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -123,6 +124,10 @@ type Agent struct {
 	// and hook are simply not registered, so a missing store silently
 	// degrades to "feature off" rather than crashing.
 	goalStore goal.Store
+
+	// checkpointStore is the durable step-checkpoint store, wired when
+	// a full data store is available. Nil = checkpointing disabled.
+	checkpointStore store.Store
 
 	// runtimeTracer is the observability tracer for this agent.
 	// Defaults to a noop tracer (never nil). Wire it at boot via
@@ -784,6 +789,143 @@ func (a *Agent) streamChatToResponse(ctx context.Context, messages []provider.Me
 // HookRegistry returns the agent's hook registry for external hook registration.
 func (a *Agent) HookRegistry() *HookRegistry {
 	return a.hooks
+}
+
+// newTurnNonce generates a short random hex string that uniquely identifies
+// one HandleMessage call. Used to group turn checkpoints and HITL requests.
+func newTurnNonce() string {
+	b := make([]byte, 8)
+	if _, err := cryptorand.Read(b); err != nil {
+		// Fallback: use time if crypto/rand is unavailable (should never happen).
+		return fmt.Sprintf("%016x", time.Now().UnixNano())
+	}
+	return fmt.Sprintf("%x", b)
+}
+
+// WireCheckpoint wires the turn-level step-checkpoint feature. After each
+// tool call, one TurnCheckpointRecord is written so the completed steps
+// survive a server crash. The checkpoint is deleted when the turn completes
+// normally via a PostTurn hook.
+//
+// Checkpoints are written ONLY for goal-driven turns (Source ==
+// bus.SourceGoalContext). Regular user turns are short enough that
+// restarting from scratch is acceptable; checkpointing every tool call
+// for every chat message adds DB writes with no recovery benefit.
+func (a *Agent) WireCheckpoint(st store.Store) {
+	if st == nil {
+		return
+	}
+	a.checkpointStore = st
+
+	// AfterToolCall: persist the completed step — goal turns only.
+	a.hooks.Register(AfterToolCall, func(ctx context.Context, hc *HookContext) {
+		if hc.TurnNonce == "" || hc.GoalSessionKey == "" {
+			return // not in a web chat turn; skip
+		}
+		// Skip regular user turns — only checkpoint goal continuations
+		// where long-running crash recovery is actually meaningful.
+		if hc.Source != bus.SourceGoalContext {
+			return
+		}
+		cp := &store.TurnCheckpointRecord{
+			ID:         fmt.Sprintf("tcp-%s-%d", hc.TurnNonce, hc.ToolCallIndex),
+			AgentID:    a.agentID,
+			SessionKey: hc.GoalSessionKey,
+			TurnNonce:  hc.TurnNonce,
+			StepIndex:  hc.ToolCallIndex,
+			ToolName:   hc.ToolName,
+			ToolArgs:   hc.ToolArgs,
+			ToolResult: hc.ToolResult,
+		}
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		if err := st.UpsertTurnCheckpoint(writeCtx, cp); err != nil {
+			slog.Warn("turn checkpoint write failed",
+				"agent", a.agentID, "session", hc.GoalSessionKey,
+				"turn_nonce", hc.TurnNonce, "step", hc.ToolCallIndex, "error", err)
+		}
+	})
+
+	// PostTurn: clean up checkpoints for the completed goal turn.
+	a.hooks.Register(PostTurn, func(ctx context.Context, hc *HookContext) {
+		if hc.TurnNonce == "" || hc.GoalSessionKey == "" {
+			return
+		}
+		if hc.Source != bus.SourceGoalContext {
+			return // nothing was written; nothing to clean up
+		}
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		if err := st.DeleteTurnCheckpoints(cleanCtx, a.agentID, hc.GoalSessionKey, hc.TurnNonce); err != nil {
+			slog.Warn("turn checkpoint cleanup failed",
+				"agent", a.agentID, "session", hc.GoalSessionKey,
+				"turn_nonce", hc.TurnNonce, "error", err)
+		}
+	})
+}
+
+// WireHITL registers the request_human_input tool on this agent.
+// createFn, pollFn, and emitFn are constructed here as closures that
+// close over st (the data store) and the agent's SSE emitter.
+func (a *Agent) WireHITL(st store.Store) {
+	if st == nil {
+		return
+	}
+
+	createFn := tools.HITLCreateFn(func(ctx context.Context, id, sessionKey, turnNonce, prompt, schema string, expiresAt time.Time) error {
+		rec := &store.HITLRequestRecord{
+			ID:         id,
+			AgentID:    a.agentID,
+			SessionKey: sessionKey,
+			TurnNonce:  turnNonce,
+			Prompt:     prompt,
+			Schema:     schema,
+			Status:     "pending",
+			ExpiresAt:  expiresAt,
+		}
+		return st.CreateHITLRequest(ctx, rec)
+	})
+
+	pollFn := tools.HITLPollFn(func(ctx context.Context, requestID string) (string, error) {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-ticker.C:
+				rec, err := st.GetHITLRequest(ctx, requestID)
+				if err != nil {
+					return "", fmt.Errorf("hitl poll: %w", err)
+				}
+				switch rec.Status {
+				case "submitted":
+					return rec.Response, nil
+				case "timeout", "cancelled":
+					return "", context.DeadlineExceeded
+				}
+				// Still pending — continue polling.
+				if time.Now().After(rec.ExpiresAt) {
+					rec.Status = "timeout"
+					_ = st.UpdateHITLRequest(context.WithoutCancel(ctx), rec)
+					return "", context.DeadlineExceeded
+				}
+			}
+		}
+	})
+
+	emitFn := tools.HITLEventEmitter(func(ctx context.Context, requestID, prompt, schema string) {
+		emitEvent(ctx, ChatEvent{
+			Type: "hitl_request",
+			Data: map[string]any{
+				"requestId": requestID,
+				"prompt":    prompt,
+				"schema":    schema,
+			},
+		})
+	})
+
+	tools.RegisterHITLTool(a.registry, createFn, pollFn, emitFn)
 }
 
 // WireGoals turns the /goal feature on for this Agent. Side effects:
@@ -1813,6 +1955,21 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	// the stream closes immediately and the typing indicator vanishes
 	// while the model is still warming up.
 	if result := a.handleSlashCommand(msg); result.handled {
+		// Persist the user's command into session history when a background
+		// continuation is queued (e.g. /goal). Without this the original
+		// message is never written to session_messages — after the
+		// continuation's `done` triggers a history reload the command bubble
+		// disappears from the chat. Normal slash commands (/help, /status)
+		// don't need this because their reply is self-explanatory; only
+		// silent continuations that own the visual reply need it.
+		if result.continuationQueued {
+			chatterUID := a.chatterUserID(msg)
+			ctx = store.WithChatterUserID(ctx, chatterUID)
+			sess := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
+			sess.SetChatter(chatterUID)
+			userMsg := buildUserMessage(msg)
+			sess.Append(userMsg)
+		}
 		prepSpan.End(nil)
 		if result.reply != "" {
 			emitEvent(ctx, ChatEvent{Type: "content", Data: map[string]any{"content": result.reply}})
@@ -1886,6 +2043,9 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	turnState.ChatterUserID = chatterUID
 	turnState.SkillDirs = skillDirs
 	turnState.SkillsSummary = skillsSummary
+	// Mint a per-turn nonce so AfterToolCall checkpoints from this turn
+	// share a common identifier that can be cleaned up at turn end.
+	turnState.TurnNonce = newTurnNonce()
 	ctx = tools.WithTurnState(ctx, turnState)
 
 	// Steering: mark a turn in-flight so messages arriving mid-run are
@@ -1943,7 +2103,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 		slog.Info("context compacted", "agent", a.name, "log_file", compactResult.LogFile)
 	}
 
-	messages := make([]provider.Message, 0, len(sessionMsgs)+4)
+	messages := make([]provider.Message, 0, len(sessionMsgs)+6)
 	messages = append(messages, provider.Message{Role: "system", Content: systemPrompt})
 	if hints := renderChannelHints(msg, a.splitReplies); hints != "" {
 		messages = append(messages, provider.Message{Role: "system", Content: hints})
@@ -1962,6 +2122,42 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	if reminder := renderChatbotPersistenceReminder(a.promptMode, a.displayName, chatterMem.LoadUserFile(), chatterMem.LoadMemory()); reminder != "" {
 		messages = append(messages, provider.Message{Role: "system", Content: reminder})
 	}
+
+	// Checkpoint recovery: if the server crashed mid-turn for this session,
+	// any turn_checkpoints rows with the previous turn nonce are still in the
+	// DB (PostTurn never ran to clean them up). Inject them as a system
+	// message so the LLM knows what was already accomplished and can continue
+	// from where the task left off without re-executing expensive tool calls.
+	if a.checkpointStore != nil {
+		cpCtx, cpCancel := context.WithTimeout(ctx, 2*time.Second)
+		priorSteps, cpErr := a.checkpointStore.ListLatestTurnCheckpoints(cpCtx, a.agentID, sess.SessionKey())
+		cpCancel()
+		if cpErr == nil && len(priorSteps) > 0 {
+			var sb strings.Builder
+			sb.WriteString("## Checkpoint recovery — steps already completed in the interrupted prior turn\n\n")
+			sb.WriteString("The following tool calls were successfully executed before the server was interrupted. ")
+			sb.WriteString("Do NOT re-execute them. Continue the task from where it left off.\n\n")
+			for _, step := range priorSteps {
+				args := step.ToolArgs
+				if len(args) > 300 {
+					args = args[:300] + "…"
+				}
+				result := step.ToolResult
+				if len(result) > 400 {
+					result = result[:400] + "…"
+				}
+				sb.WriteString(fmt.Sprintf("- Step %d: `%s`(%s)\n  → %s\n\n",
+					step.StepIndex, step.ToolName, args, result))
+			}
+			messages = append(messages, provider.Message{Role: "system", Content: sb.String()})
+			// Clean up — we've injected the context, the new turn nonce
+			// will generate fresh checkpoints from step 0.
+			_ = a.checkpointStore.DeleteTurnCheckpoints(ctx, a.agentID, sess.SessionKey(), priorSteps[0].TurnNonce)
+			slog.Info("checkpoint recovery: injected prior steps",
+				"agent", a.agentID, "session", sess.SessionKey(), "steps", len(priorSteps))
+		}
+	}
+
 	messages = append(messages, sessionMsgs...)
 
 	toolDefs := a.registry.DefinitionsForMode(builtinAllowForMode(a.promptMode))
@@ -2250,12 +2446,14 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 			tc := resp.ToolCalls[idx]
 			resultContent, meta := extractToolMeta(r.result)
 
-			// Hook: AfterToolCall
+			// Hook: AfterToolCall — includes TurnNonce and ToolCallIndex
+			// so the checkpoint hook can write a step record.
 			a.hooks.Run(ctx, &HookContext{
 				AgentName:      a.name,
 				Point:          AfterToolCall,
 				ToolName:       r.toolName,
 				ToolResult:     resultContent,
+				ToolArgs:       tc.Function.Arguments,
 				Error:          r.err,
 				StartTime:      toolStartByID[tc.ID],
 				Channel:        msg.Channel,
@@ -2263,6 +2461,8 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 				ChatID:         msg.ChatID,
 				UserID:         a.ownerUserID,
 				GoalSessionKey: turnState.GoalSessionKey,
+				TurnNonce:      turnState.TurnNonce,
+				ToolCallIndex:  totalToolCalls - 1,
 				IsPlanMode:     isPlanMode(msg.Params),
 				Source:         msg.Source,
 			})
@@ -2406,6 +2606,13 @@ func joinReplyParts(parts []string) string {
 func goalSessionKeyFromContext(ctx context.Context) string {
 	if ts := tools.TurnStateFromContext(ctx); ts != nil {
 		return ts.GoalSessionKey
+	}
+	return ""
+}
+
+func turnNonceFromContext(ctx context.Context) string {
+	if ts := tools.TurnStateFromContext(ctx); ts != nil {
+		return ts.TurnNonce
 	}
 	return ""
 }
@@ -2570,6 +2777,7 @@ func (a *Agent) runPostTurn(ctx context.Context, msg bus.InboundMessage, message
 		ChatID:         msg.ChatID,
 		Source:         msg.Source,
 		GoalSessionKey: goalSessionKeyFromContext(ctx),
+		TurnNonce:      turnNonceFromContext(ctx),
 		IsPlanMode:     isPlanMode(msg.Params),
 	})
 
@@ -2673,6 +2881,14 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	// but silent" — see the HandleMessage twin. Still emit a Done
 	// chunk so callers waiting on the stream don't hang.
 	if result := a.handleSlashCommand(msg); result.handled {
+		if result.continuationQueued {
+			chatterUID := a.chatterUserID(msg)
+			ctx = store.WithChatterUserID(ctx, chatterUID)
+			sess := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
+			sess.SetChatter(chatterUID)
+			userMsg := buildUserMessage(msg)
+			sess.Append(userMsg)
+		}
 		if result.reply != "" && a.obsCfg.Capture.Output {
 			streamTurnHandle.SetOutput(observability.RedactText(truncateObsText(result.reply, 2000), a.obsCfg.Redaction))
 		}
@@ -2704,6 +2920,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	turnState.ChatterUserID = chatterUID
 	turnState.SkillDirs = skillDirs
 	turnState.SkillsSummary = skillsSummary
+	turnState.TurnNonce = newTurnNonce()
 	ctx = tools.WithTurnState(ctx, turnState)
 
 	// Same orphan-tool_use safety net as HandleMessage. The streaming path

@@ -196,7 +196,11 @@ type TurnState struct {
 	Executor       sandbox.Executor
 	SkillDirs      []string
 	SkillsSummary  string
-	failures       *turnFailureState
+	// TurnNonce is a random hex string minted once per HandleMessage
+	// call. It uniquely identifies a single turn so checkpoint rows and
+	// HITL requests can be grouped and cleaned up together.
+	TurnNonce string
+	failures  *turnFailureState
 }
 
 // WithTurnState binds per-turn state to ctx.

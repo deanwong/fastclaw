@@ -1105,6 +1105,9 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 					}
 					if env.Event.Type == "turn_pending" {
 						turnPending = true
+						// Forward so client can unlock composer even when
+						// agentDone raced with turn_pending in the buffer.
+						forwardEvent(w, flusher, env)
 						continue
 					}
 					if env.Event.Type == "done" {
@@ -1138,6 +1141,8 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 			}
 			if env.Event.Type == "turn_pending" {
 				turnPending = true
+				// Also forward so the client can unlock the composer.
+				forwardEvent(w, flusher, env)
 				continue
 			}
 			forwardEvent(w, flusher, env)
@@ -1343,6 +1348,60 @@ func (s *Server) handleChatSubscribe(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+// handleChatGoal returns the active goal (if any) for a session.
+// Returns {goal: null} when no goal exists. Used by the frontend to
+// surface a "Goal active — paused" badge when the background loop
+// has stopped without completing.
+//
+//	GET /api/chat/goal?agentId=<id>&sessionId=<sid>
+func (s *Server) handleChatGoal(w http.ResponseWriter, r *http.Request) {
+	agentID := r.URL.Query().Get("agentId")
+	sessionID := r.URL.Query().Get("sessionId")
+	if agentID == "" || sessionID == "" {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "agentId and sessionId required"})
+		return
+	}
+	if s.dataStore == nil {
+		jsonResponse(w, http.StatusOK, map[string]any{"goal": nil})
+		return
+	}
+	// Resolve session_key (may be a legacy chat_id).
+	ident, ok := auth.FromContext(r.Context())
+	if !ok {
+		jsonResponse(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		return
+	}
+	uid := ident.EffectiveUserID()
+	// LookupSessionTriple gives us the session_key from the URL token.
+	// We need the canonical session_key to query agent_goals.
+	sessionKey := sessionID
+	if ch, _, ci, err := s.dataStore.LookupSessionTriple(r.Context(), uid, agentID, sessionID); err == nil && ci != "" {
+		_ = ch
+		sessionKey = sessionID // URL token IS the session_key in the web path
+	}
+	g, err := s.dataStore.GetGoalBySession(r.Context(), agentID, sessionKey)
+	if err != nil {
+		jsonResponse(w, http.StatusOK, map[string]any{"goal": nil})
+		return
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{
+		"goal": map[string]any{
+			"id":         g.ID,
+			"objective":  g.Objective,
+			"status":     g.Status,
+			"tokensUsed": g.TokensUsed,
+			"tokenBudget": func() interface{} {
+				if g.TokenBudget != nil {
+					return *g.TokenBudget
+				}
+				return nil
+			}(),
+			"createdAt": g.CreatedAt,
+			"updatedAt": g.UpdatedAt,
+		},
+	})
 }
 
 // handleChatTodo reads the per-session todo.md the agent maintains and

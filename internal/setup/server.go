@@ -265,6 +265,7 @@ func (s *Server) Run(ctx context.Context) error {
 	mux.HandleFunc("POST /api/chat/steer", auth(s.handleChatSteer))
 	mux.HandleFunc("GET /api/chat/history", auth(s.handleChatHistory))
 	mux.HandleFunc("GET /api/chat/todo", auth(s.handleChatTodo))
+	mux.HandleFunc("GET /api/chat/goal", auth(s.handleChatGoal))
 	mux.HandleFunc("GET /api/chat/sessions", auth(s.handleChatSessions))
 	mux.HandleFunc("PUT /api/chat/sessions/{key}", auth(s.handleRenameSession))
 	mux.HandleFunc("DELETE /api/chat/sessions/{key}", auth(s.handleDeleteSession))
@@ -272,6 +273,14 @@ func (s *Server) Run(ctx context.Context) error {
 	// Long-lived SSE subscription so cron-fired (and other async)
 	// messages reach the open chat panel without a manual refresh.
 	mux.HandleFunc("GET /api/chat/subscribe", auth(s.handleChatSubscribe))
+
+	// HITL (human-in-the-loop) — used by the request_human_input tool.
+	// GET  returns the current request state + schema (for frontend form rendering).
+	// POST records the human's response, unblocking the polling tool.
+	// GET  /api/agents/{id}/hitl  lists pending requests for a session.
+	mux.HandleFunc("GET /api/agents/{id}/hitl", auth(s.handleListPendingHITLRequests))
+	mux.HandleFunc("GET /api/agents/{id}/hitl/{requestId}", auth(s.handleGetHITLRequest))
+	mux.HandleFunc("POST /api/agents/{id}/hitl/{requestId}", auth(s.handleSubmitHITLResponse))
 
 	// Agents
 	mux.HandleFunc("GET /api/agents", auth(s.handleListAgents))

@@ -1477,6 +1477,44 @@ func (d *DBStore) migrationSQL() []string {
 			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 		)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_goals_session ON agent_goals (agent_id, session_key)`,
+		// hitl_requests backs the request_human_input tool: one row per
+		// agent-initiated pause point awaiting human input. Status flows:
+		//   pending → submitted (user POSTed a response)
+		//   pending → timeout   (ExpiresAt reached before submission)
+		//   pending → cancelled  (user aborted the turn / Stop button)
+		// The SSE event hub fans the "hitl_request" event to the browser;
+		// the frontend renders the form and POSTs to /api/agents/{id}/hitl/{id}.
+		`CREATE TABLE IF NOT EXISTS hitl_requests (
+			id TEXT PRIMARY KEY,
+			agent_id TEXT NOT NULL,
+			session_key TEXT NOT NULL,
+			turn_nonce TEXT NOT NULL DEFAULT '',
+			prompt TEXT NOT NULL,
+			schema TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending',
+			response TEXT NOT NULL DEFAULT '',
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			expires_at TIMESTAMP NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_hitl_requests_session ON hitl_requests (agent_id, session_key, status)`,
+		// turn_checkpoints stores completed tool calls within an in-flight
+		// turn. Written by the AfterToolCall hook; deleted at turn end.
+		// The UNIQUE (agent_id, session_key, turn_nonce, step_index)
+		// constraint makes UpsertTurnCheckpoint idempotent on retry.
+		`CREATE TABLE IF NOT EXISTS turn_checkpoints (
+			id TEXT PRIMARY KEY,
+			agent_id TEXT NOT NULL,
+			session_key TEXT NOT NULL,
+			turn_nonce TEXT NOT NULL,
+			step_index INTEGER NOT NULL,
+			tool_name TEXT NOT NULL,
+			tool_args TEXT NOT NULL DEFAULT '',
+			tool_result TEXT NOT NULL DEFAULT '',
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			UNIQUE (agent_id, session_key, turn_nonce, step_index)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_turn_checkpoints_turn ON turn_checkpoints (agent_id, session_key, turn_nonce)`,
 		// token_usage_daily is the per-(day, user, agent, session,
 		// provider, model) counter behind the admin Usage dashboard.
 		// Every successful LLM Chat / ChatStream lands one row via
@@ -3368,6 +3406,202 @@ func (d *DBStore) DeleteGoal(ctx context.Context, goalID string) error {
 	_, err := d.db.ExecContext(ctx,
 		fmt.Sprintf(`DELETE FROM agent_goals WHERE id = %s`, d.ph(1)), goalID)
 	return err
+}
+
+func (d *DBStore) ListActiveGoals(ctx context.Context, agentID string) ([]*GoalRecord, error) {
+	rows, err := d.db.QueryContext(ctx,
+		fmt.Sprintf(`SELECT `+goalSelectCols+` FROM agent_goals WHERE agent_id = %s AND status = 'active' ORDER BY created_at ASC`,
+			d.ph(1)),
+		agentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var goals []*GoalRecord
+	for rows.Next() {
+		var g GoalRecord
+		var tokenBudget sql.NullInt64
+		if err := rows.Scan(&g.ID, &g.AgentID, &g.SessionKey, &g.OwnerUserID,
+			&g.Channel, &g.AccountID, &g.ChatID, &g.ProjectID,
+			&g.Objective, &g.Status,
+			&tokenBudget, &g.TokensUsed, &g.CreatedAt, &g.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if tokenBudget.Valid {
+			g.TokenBudget = &tokenBudget.Int64
+		}
+		goals = append(goals, &g)
+	}
+	return goals, rows.Err()
+}
+
+// ─── HITL requests ────────────────────────────────────────────────────────────
+
+const hitlSelectCols = `id, agent_id, session_key, turn_nonce, prompt, schema, status, response, created_at, updated_at, expires_at`
+
+func scanHITLRequest(row *sql.Row) (*HITLRequestRecord, error) {
+	var r HITLRequestRecord
+	if err := row.Scan(&r.ID, &r.AgentID, &r.SessionKey, &r.TurnNonce,
+		&r.Prompt, &r.Schema, &r.Status, &r.Response,
+		&r.CreatedAt, &r.UpdatedAt, &r.ExpiresAt); err != nil {
+		return nil, scanErr(err)
+	}
+	return &r, nil
+}
+
+func (d *DBStore) CreateHITLRequest(ctx context.Context, r *HITLRequestRecord) error {
+	now := time.Now().UTC()
+	if r.CreatedAt.IsZero() {
+		r.CreatedAt = now
+	}
+	if r.UpdatedAt.IsZero() {
+		r.UpdatedAt = now
+	}
+	if r.Status == "" {
+		r.Status = "pending"
+	}
+	_, err := d.db.ExecContext(ctx,
+		fmt.Sprintf(`INSERT INTO hitl_requests (id, agent_id, session_key, turn_nonce, prompt, schema, status, response, created_at, updated_at, expires_at)
+			VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)`,
+			d.ph(1), d.ph(2), d.ph(3), d.ph(4), d.ph(5), d.ph(6), d.ph(7), d.ph(8), d.ph(9), d.ph(10), d.ph(11)),
+		r.ID, r.AgentID, r.SessionKey, r.TurnNonce, r.Prompt, r.Schema,
+		r.Status, r.Response, r.CreatedAt, r.UpdatedAt, r.ExpiresAt)
+	return err
+}
+
+func (d *DBStore) GetHITLRequest(ctx context.Context, requestID string) (*HITLRequestRecord, error) {
+	row := d.db.QueryRowContext(ctx,
+		fmt.Sprintf(`SELECT `+hitlSelectCols+` FROM hitl_requests WHERE id = %s`, d.ph(1)),
+		requestID)
+	return scanHITLRequest(row)
+}
+
+func (d *DBStore) UpdateHITLRequest(ctx context.Context, r *HITLRequestRecord) error {
+	r.UpdatedAt = time.Now().UTC()
+	res, err := d.db.ExecContext(ctx,
+		fmt.Sprintf(`UPDATE hitl_requests SET status = %s, response = %s, updated_at = %s WHERE id = %s`,
+			d.ph(1), d.ph(2), d.ph(3), d.ph(4)),
+		r.Status, r.Response, r.UpdatedAt, r.ID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (d *DBStore) ListPendingHITLRequests(ctx context.Context, agentID, sessionKey string) ([]*HITLRequestRecord, error) {
+	rows, err := d.db.QueryContext(ctx,
+		fmt.Sprintf(`SELECT `+hitlSelectCols+` FROM hitl_requests WHERE agent_id = %s AND session_key = %s AND status = 'pending' ORDER BY created_at ASC`,
+			d.ph(1), d.ph(2)),
+		agentID, sessionKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var reqs []*HITLRequestRecord
+	for rows.Next() {
+		var r HITLRequestRecord
+		if err := rows.Scan(&r.ID, &r.AgentID, &r.SessionKey, &r.TurnNonce,
+			&r.Prompt, &r.Schema, &r.Status, &r.Response,
+			&r.CreatedAt, &r.UpdatedAt, &r.ExpiresAt); err != nil {
+			return nil, err
+		}
+		reqs = append(reqs, &r)
+	}
+	return reqs, rows.Err()
+}
+
+// ─── Turn checkpoints ─────────────────────────────────────────────────────────
+
+func (d *DBStore) UpsertTurnCheckpoint(ctx context.Context, cp *TurnCheckpointRecord) error {
+	if cp.CreatedAt.IsZero() {
+		cp.CreatedAt = time.Now().UTC()
+	}
+	if d.dialect == "postgres" {
+		_, err := d.db.ExecContext(ctx,
+			fmt.Sprintf(`INSERT INTO turn_checkpoints (id, agent_id, session_key, turn_nonce, step_index, tool_name, tool_args, tool_result, created_at)
+				VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+				ON CONFLICT (agent_id, session_key, turn_nonce, step_index) DO UPDATE
+				SET tool_result = EXCLUDED.tool_result`,
+				d.ph(1), d.ph(2), d.ph(3), d.ph(4), d.ph(5), d.ph(6), d.ph(7), d.ph(8), d.ph(9)),
+			cp.ID, cp.AgentID, cp.SessionKey, cp.TurnNonce, cp.StepIndex,
+			cp.ToolName, cp.ToolArgs, cp.ToolResult, cp.CreatedAt)
+		return err
+	}
+	// SQLite: INSERT OR REPLACE
+	_, err := d.db.ExecContext(ctx,
+		`INSERT OR REPLACE INTO turn_checkpoints (id, agent_id, session_key, turn_nonce, step_index, tool_name, tool_args, tool_result, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		cp.ID, cp.AgentID, cp.SessionKey, cp.TurnNonce, cp.StepIndex,
+		cp.ToolName, cp.ToolArgs, cp.ToolResult, cp.CreatedAt)
+	return err
+}
+
+func (d *DBStore) ListTurnCheckpoints(ctx context.Context, agentID, sessionKey, turnNonce string) ([]*TurnCheckpointRecord, error) {
+	rows, err := d.db.QueryContext(ctx,
+		fmt.Sprintf(`SELECT id, agent_id, session_key, turn_nonce, step_index, tool_name, tool_args, tool_result, created_at
+			FROM turn_checkpoints WHERE agent_id = %s AND session_key = %s AND turn_nonce = %s ORDER BY step_index ASC`,
+			d.ph(1), d.ph(2), d.ph(3)),
+		agentID, sessionKey, turnNonce)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var cps []*TurnCheckpointRecord
+	for rows.Next() {
+		var cp TurnCheckpointRecord
+		if err := rows.Scan(&cp.ID, &cp.AgentID, &cp.SessionKey, &cp.TurnNonce,
+			&cp.StepIndex, &cp.ToolName, &cp.ToolArgs, &cp.ToolResult, &cp.CreatedAt); err != nil {
+			return nil, err
+		}
+		cps = append(cps, &cp)
+	}
+	return cps, rows.Err()
+}
+
+func (d *DBStore) DeleteTurnCheckpoints(ctx context.Context, agentID, sessionKey, turnNonce string) error {
+	_, err := d.db.ExecContext(ctx,
+		fmt.Sprintf(`DELETE FROM turn_checkpoints WHERE agent_id = %s AND session_key = %s AND turn_nonce = %s`,
+			d.ph(1), d.ph(2), d.ph(3)),
+		agentID, sessionKey, turnNonce)
+	return err
+}
+
+func (d *DBStore) ListLatestTurnCheckpoints(ctx context.Context, agentID, sessionKey string) ([]*TurnCheckpointRecord, error) {
+	// Fetch checkpoints from the most recent incomplete turn (keyed by
+	// the turn_nonce with the latest created_at). These are turns whose
+	// PostTurn hook never fired to delete them — i.e. the server crashed
+	// or was killed mid-turn. The LLM can use these to skip re-executing
+	// already-completed steps.
+	rows, err := d.db.QueryContext(ctx,
+		fmt.Sprintf(`SELECT id, agent_id, session_key, turn_nonce, step_index, tool_name, tool_args, tool_result, created_at
+			FROM turn_checkpoints
+			WHERE agent_id = %s AND session_key = %s
+			  AND turn_nonce = (
+			      SELECT turn_nonce FROM turn_checkpoints
+			      WHERE agent_id = %s AND session_key = %s
+			      ORDER BY created_at DESC LIMIT 1
+			  )
+			ORDER BY step_index ASC`,
+			d.ph(1), d.ph(2), d.ph(3), d.ph(4)),
+		agentID, sessionKey, agentID, sessionKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var cps []*TurnCheckpointRecord
+	for rows.Next() {
+		var cp TurnCheckpointRecord
+		if err := rows.Scan(&cp.ID, &cp.AgentID, &cp.SessionKey, &cp.TurnNonce,
+			&cp.StepIndex, &cp.ToolName, &cp.ToolArgs, &cp.ToolResult, &cp.CreatedAt); err != nil {
+			return nil, err
+		}
+		cps = append(cps, &cp)
+	}
+	return cps, rows.Err()
 }
 
 // scanGoal reads one row (from QueryRow) into a GoalRecord. Returns

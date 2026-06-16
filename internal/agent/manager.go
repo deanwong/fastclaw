@@ -1,10 +1,12 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
 
+	"github.com/fastclaw-ai/fastclaw/internal/agent/goal"
 	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
@@ -162,6 +164,16 @@ func NewManager(resolved []config.ResolvedAgent, prov provider.Provider, mb *bus
 		}
 	}
 
+	// Re-fire continuations for any goals that were active when the
+	// server last shut down. Must run AFTER buildAgent (all WireGoals
+	// calls) so the per-agent goalStore is ready to handle the
+	// resumed turns.
+	if m.opts.dataStore != nil {
+		for _, ag := range m.agents {
+			goal.ResumeActiveGoals(context.Background(), m.opts.dataStore, mb, ag.agentID)
+		}
+	}
+
 	return m, nil
 }
 
@@ -266,6 +278,15 @@ func (m *Manager) buildAgent(rc config.ResolvedAgent, prov provider.Provider, mb
 		// Same dataStore guard as cron because both features need the
 		// relational store; agents without one degrade quietly.
 		ag.WireGoals(m.opts.dataStore)
+		// Turn-level checkpoints: write a DB row after every tool call
+		// so the completed steps survive a server crash. Rows are
+		// cleaned up at turn end via the PostTurn hook registered
+		// inside WireCheckpoint.
+		ag.WireCheckpoint(m.opts.dataStore)
+		// HITL (human-in-the-loop): request_human_input tool creates a
+		// hitl_requests row, emits an SSE event, and polls until the
+		// human POSTs a response via /api/agents/{id}/hitl/{requestId}.
+		ag.WireHITL(m.opts.dataStore)
 		// Stamp on Agent too so runtime checks (e.g. the autoPersist
 		// cadence gate that counts session_messages instead of relying
 		// on an in-memory counter that restart-clears) can hit the

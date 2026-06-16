@@ -1042,7 +1042,9 @@ export interface ChatStreamEvent {
     | "steer"
     | "error"
     | "done"
-    | "subagent_progress";
+    | "subagent_progress"
+    | "hitl_request"   // agent is paused, waiting for human input
+    | "turn_pending";  // slash command fired background continuation; unlock composer
   // Per-session monotonic sequence assigned by chat_events. Lets the
   // chat page dedupe events arriving on both the active POST stream
   // and the parallel /api/chat/subscribe SSE connection. -1 means
@@ -1069,6 +1071,10 @@ export interface ChatStreamEvent {
     max?: number;
     phase?: "thinking" | "running" | "final-delivery" | "done";
     tools?: string[];
+    // hitl_request payload — only populated when type === "hitl_request".
+    requestId?: string;
+    prompt?: string;
+    schema?: string;
   };
 }
 
@@ -1135,7 +1141,9 @@ export async function sendChatStream(
       try {
         const evt = JSON.parse(line.slice(6)) as ChatStreamEvent;
         onEvent(evt);
-        if (evt.type === "done") {
+        if (evt.type === "done" || evt.type === "turn_pending") {
+          // turn_pending: /goal or similar queued a background continuation;
+          // the subscribe SSE takes over. Unlock the composer immediately.
           finished = true;
         }
       } catch { /* skip malformed frames */ }
@@ -1889,4 +1897,61 @@ export function fileUrl(
   if (opts?.projectId) params.set("projectId", opts.projectId);
   const qs = params.toString();
   return apiURL(`/api/agents/${agentId}/files/${encoded}${qs ? "?" + qs : ""}`);
+}
+
+// ─── HITL (human-in-the-loop) ────────────────────────────────────────────────
+
+/** A form field descriptor inside HITLRequest.schema. */
+export interface HITLFieldSpec {
+  name: string;
+  label: string;
+  type: "text" | "textarea" | "select" | "checkbox";
+  options?: string[];        // for type=select
+  required?: boolean;
+  placeholder?: string;
+  defaultValue?: string;
+}
+
+/** Decoded schema from the SSE hitl_request event. */
+export interface HITLSchema {
+  fields?: HITLFieldSpec[];
+}
+
+/** Full pending HITL request state returned by GET /api/agents/{id}/hitl/{requestId}. */
+export interface HITLRequest {
+  id: string;
+  sessionKey: string;
+  turnNonce: string;
+  prompt: string;
+  /** Raw JSON string of HITLSchema, or "" for free text. */
+  schema: string;
+  status: "pending" | "submitted" | "timeout" | "cancelled";
+  response?: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export async function getHITLRequest(agentId: string, requestId: string): Promise<HITLRequest | null> {
+  const res = await apiFetch(`/api/agents/${encodeURIComponent(agentId)}/hitl/${encodeURIComponent(requestId)}`);
+  if (!res.ok) return null;
+  return res.json();
+}
+
+/** Submit the human's response for a HITL request. Response is a flat
+ *  key→value object matching the schema fields (or {"response": text} for
+ *  free-text). Returns true on success. */
+export async function submitHITLResponse(
+  agentId: string,
+  requestId: string,
+  response: Record<string, unknown>,
+): Promise<boolean> {
+  const res = await apiFetch(
+    `/api/agents/${encodeURIComponent(agentId)}/hitl/${encodeURIComponent(requestId)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(response),
+    },
+  );
+  return res.ok;
 }

@@ -6,7 +6,8 @@ import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { useAgentIdFromURL } from "@/hooks/use-agent-id";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { fileUrl, getAgent, getChatHistoryWithCursor, getChatSessions, getChatTodo, getMe, listAgentFiles, listProjects, renameChatSession, revealAgentWorkspace, sendChatStream, steerChat, uploadAgentFiles, getSkills, type ChatHistoryMessage, type ChatStreamEvent, type SkillInfo, type TodoItem, type ToolResultMetadata, type WorkspaceFile } from "@/lib/api";
+import { fileUrl, getAgent, getChatHistoryWithCursor, getChatSessions, getChatTodo, getMe, listAgentFiles, listProjects, renameChatSession, revealAgentWorkspace, sendChatStream, steerChat, submitHITLResponse, uploadAgentFiles, getSkills, type ChatHistoryMessage, type ChatStreamEvent, type HITLRequest, type SkillInfo, type TodoItem, type ToolResultMetadata, type WorkspaceFile } from "@/lib/api";
+import { HITLForm } from "@/components/hitl-form";
 import { apiURL, appPath, routePath } from "@/lib/base-path";
 import { Bot, Send, Copy, Check, Pencil, Wrench, ChevronDown, ChevronRight, Download, X, File, FileText, Folder, FolderSearch, Image as ImageIcon, FileCode, Film, Music, Puzzle, SlidersHorizontal, ShieldCheck, Paperclip, Square, FolderOpen, RefreshCw, Eye, Code2, RotateCcw, ListChecks, Terminal } from "lucide-react";
 import Link from "next/link";
@@ -634,6 +635,7 @@ export function ChatScreen() {
   const {
     messages,
     sending,
+    queued,
     loadedSessionId,
     todoItems,
     todoVisible,
@@ -643,6 +645,20 @@ export function ChatScreen() {
   const [filesSheetOpen, setFilesSheetOpen] = useState(true);
   const [sessionTitle, setSessionTitle] = useState<string>("");
   const [attachments, setAttachments] = useState<File[]>([]);
+  // HITL (human-in-the-loop): when the agent calls request_human_input(),
+  // the SSE stream emits a "hitl_request" event. We store the request
+  // here and render HITLForm instead of the normal composer until the
+  // user submits or the request expires.
+  const [hitlRequest, setHitlRequest] = useState<HITLRequest | null>(null);
+  // activeGoal: populated after history load when the session has an
+  // active or paused goal. Shows a resume banner when sending is false.
+  const [activeGoal, setActiveGoal] = useState<{
+    id: string;
+    objective: string;
+    status: string;
+    tokensUsed: number;
+    tokenBudget?: number | null;
+  } | null>(null);
   // Lightbox for clicking either an attachment thumbnail (compose box)
   // or an inline image in a sent message bubble. `null` = closed.
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
@@ -854,6 +870,34 @@ export function ChatScreen() {
     const since = chatSessionStore.getInternal(sid).subscribeSince;
     const url = apiURL(`/api/chat/subscribe?agentId=${encodeURIComponent(selectedAgent)}&sessionId=${encodeURIComponent(sid)}&since=${since}`);
     const es = new EventSource(url, { withCredentials: true });
+
+    // Local state for live tool-call group rendering inside the subscribe
+    // SSE handler. Goal continuations are background turns that flow entirely
+    // through this SSE connection; they need the same tool-group state that
+    // handleSend's callback maintains for user-initiated turns.
+    let bgGroupId = "";
+    let bgCalls: { id: string; name: string; arguments: string; result?: string; metadata?: ToolResultMetadata }[] = [];
+    let bgContent = "";
+    const bgStartNewGroup = () => {
+      bgGroupId = `bg-tg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      bgCalls = [];
+      bgContent = "";
+    };
+    bgStartNewGroup();
+
+    // Activate the "sending" indicator (animated dots, sidebar status dot,
+    // beforeunload guard) for background continuation turns. Called on the
+    // first substantive event of a new turn.
+    const activateSending = () => {
+      // Clear any queued marker — a substantive background event means
+      // the continuation has started and we should show the live
+      // streaming indicator.
+      const s = chatSessionStore.getSession(sid);
+      if (!s.sending || s.queued) {
+        chatSessionStore.patchSession(sid, { sending: true, queued: false, todoVisible: false });
+      }
+    };
+
     es.onmessage = (ev) => {
       let data: {
         seq?: number;
@@ -861,13 +905,20 @@ export function ChatScreen() {
         text?: string;
         data?: {
           content?: string;
+          delta?: string;
           message?: string;
           metadata?: ToolResultMetadata;
-          // subagent_progress fields
+          id?: string;
+          name?: string;
+          arguments?: string;
+          result?: string;
           iteration?: number;
           max?: number;
           phase?: "thinking" | "running" | "final-delivery" | "done";
           tools?: string[];
+          requestId?: string;
+          prompt?: string;
+          schema?: string;
         };
       };
       try {
@@ -881,31 +932,43 @@ export function ChatScreen() {
         const sInternal = chatSessionStore.getInternal(sid);
         if (seq >= 0 && seq <= sInternal.maxSeq) return; // already rendered via POST stream
         // CAREFUL: do NOT bump maxSeq before the switch. This handler
-        // intentionally drops tool_call / tool_result during catch-up
-        // (the post-`done` history reload renders them properly) — but
-        // a pre-switch bump would mark those seqs as "rendered" and the
-        // parallel POST sendChatStream callback would dedup-skip the
-        // very same events when it tries to actually render them. Bump
-        // only inside cases that really took ownership of this seq.
+        // intentionally handles tool_call / tool_result for background
+        // continuation turns (goal loop). The bump only happens inside
+        // cases that took ownership of the event.
         const claim = () => {
           if (seq >= 0) chatSessionStore.getInternal(sid).maxSeq = seq;
         };
         switch (data.type) {
+          case "content_delta": {
+            // Goal continuations stream content_delta via the hub.
+            // Skip when the POST stream's streamingMsgId is set (POST stream handles it).
+            const delta = data.data?.delta || "";
+            if (!delta) break;
+            if (sInternal.streamingMsgId) break;
+            activateSending();
+            // content_delta has seq=-1 (not persisted); claim() is a no-op but harmless.
+            claim();
+            chatSessionStore.updateMessages(sid, (prev) => {
+              if (sInternal.transientBubbleId) {
+                const idx = prev.findIndex((m) => m.id === sInternal.transientBubbleId);
+                if (idx >= 0) {
+                  const updated = [...prev];
+                  updated[idx] = { ...updated[idx], content: (updated[idx].content || "") + delta };
+                  return updated;
+                }
+              }
+              const id = `bg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+              sInternal.transientBubbleId = id;
+              bgContent += delta;
+              return [...prev, { id, role: "agent", content: delta, timestamp: Date.now() }];
+            });
+            break;
+          }
           case "content": {
             const content = data.data?.content || "";
             const meta = data.data?.metadata;
             if (!content && !meta) break;
-            // The active POST sendChatStream is rendering this turn
-            // via content_delta into streamingMsgId. Both
-            // subscriptions sit on the same hub, so the `content`
-            // event reaches both handlers; if subscribe wins the
-            // race it would create a duplicate transient bubble
-            // before the POST callback can dedup. Bail when the
-            // POST handler is mid-stream — it will seal the bubble
-            // itself when it processes the event.
-            //
-            // Metadata-only events (no content) still go through so
-            // a forced-final-delivery retro-stamp lands.
+            // POST stream is actively rendering this turn — let it handle the seal.
             if (sInternal.streamingMsgId && content) {
               const id = sInternal.streamingMsgId;
               sInternal.streamingMsgId = null;
@@ -923,7 +986,13 @@ export function ChatScreen() {
               });
               break;
             }
+            activateSending();
             claim();
+            // After a tool group round, a new `content` event starts fresh.
+            if (bgCalls.length > 0 && bgCalls.every((c) => c.result !== undefined)) {
+              bgStartNewGroup();
+            }
+            bgContent = content;
             chatSessionStore.updateMessages(sid, (prev) => {
               if (sInternal.transientBubbleId) {
                 const idx = prev.findIndex((m) => m.id === sInternal.transientBubbleId);
@@ -937,9 +1006,6 @@ export function ChatScreen() {
                   return updated;
                 }
               }
-              // Metadata-only retro-stamp event with no transient
-              // bubble: attach to the most recent agent bubble so the
-              // badge sticks across an active subscribe session.
               if (!content && meta) {
                 for (let i = prev.length - 1; i >= 0; i--) {
                   if (prev[i].role === "agent") {
@@ -950,9 +1016,60 @@ export function ChatScreen() {
                 }
                 return prev;
               }
-              const id = `resume-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+              const id = `bg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
               sInternal.transientBubbleId = id;
               return [...prev, { id, role: "agent", content, timestamp: Date.now(), metadata: meta }];
+            });
+            break;
+          }
+          case "tool_call": {
+            // Live tool_call for background continuation turns. Render
+            // the tool group immediately so the user sees progress.
+            activateSending();
+            claim();
+            sInternal.streamingMsgId = null;
+            sInternal.transientBubbleId = null; // content bubble has ended
+            if (bgCalls.length > 0 && bgCalls.every((c) => c.result !== undefined)) {
+              bgStartNewGroup();
+            }
+            bgCalls.push({
+              id: data.data?.id || "",
+              name: data.data?.name || "",
+              arguments: data.data?.arguments || "{}",
+            });
+            const bgGroupIdSnap = bgGroupId;
+            const bgCallsSnap = [...bgCalls];
+            chatSessionStore.updateMessages(sid, (prev) => {
+              const idx = prev.findIndex((m) => m.id === bgGroupIdSnap);
+              if (idx >= 0) {
+                const updated = [...prev];
+                updated[idx] = { ...updated[idx], toolCalls: bgCallsSnap };
+                return updated;
+              }
+              return [
+                ...prev,
+                { id: bgGroupIdSnap, role: "tool-group" as const, content: "", timestamp: Date.now(), toolCalls: bgCallsSnap },
+              ];
+            });
+            break;
+          }
+          case "tool_result": {
+            // Live tool_result for background continuation turns.
+            activateSending();
+            claim();
+            const tc = bgCalls.find((c) => c.id === (data.data?.id || ""));
+            if (tc) {
+              tc.result = data.data?.result || "";
+              if (data.data?.metadata) tc.metadata = data.data.metadata;
+            }
+            const bgGroupIdSnap2 = bgGroupId;
+            const bgCallsSnap2 = [...bgCalls];
+            chatSessionStore.updateMessages(sid, (prev) => {
+              const idx = prev.findIndex((m) => m.id === bgGroupIdSnap2);
+              if (idx < 0) return prev;
+              const updated = [...prev];
+              updated[idx] = { ...updated[idx], toolCalls: bgCallsSnap2 };
+              return updated;
             });
             break;
           }
@@ -963,10 +1080,13 @@ export function ChatScreen() {
               ...prev,
               { id: `e-${Date.now()}`, role: "agent", content: `Error: ${msg}`, timestamp: Date.now() },
             ]);
+            chatSessionStore.patchSession(sid, { sending: false, queued: false, subagentProgress: null });
+            bgStartNewGroup();
             break;
           }
           case "subagent_progress": {
             claim();
+            activateSending();
             if (data.data?.phase === "done") {
               chatSessionStore.patchSession(sid, { subagentProgress: null });
             } else {
@@ -986,50 +1106,83 @@ export function ChatScreen() {
             applySteerEvent(sid, data.data?.content || "");
             break;
           }
-          case "done": {
+          case "hitl_request": {
             claim();
-            // Defensive clear — content events should already have
-            // sealed the streaming bubble, but a turn that errors out
-            // before the trailing `content` event lands would leave
-            // the id dangling and cause the next turn's first
-            // content_delta to write into the stale id.
-            sInternal.streamingMsgId = null;
-            // Only reload history when we actually built a transient
-            // bubble from subscribe-replayed content events (i.e. the
-            // user reloaded mid-turn and we need to swap the
-            // placeholder for the canonical message saved in
-            // session_messages). When the active POST stream rendered
-            // the turn directly, transient bubble is null — a reload
-            // here would clobber any rendered error bubbles too,
-            // because LLM-error turns never write an assistant
-            // message to session_messages.
-            if (sInternal.transientBubbleId) {
-              sInternal.transientBubbleId = null;
-              getChatHistoryWithCursor(selectedAgent, sid)
-                .then(({ history, latestEventSeq }) => {
-                  const si = chatSessionStore.getInternal(sid);
-                  if (latestEventSeq > si.maxSeq) si.maxSeq = latestEventSeq;
-                  si.subscribeSince = latestEventSeq;
-                  chatSessionStore.patchSession(sid, {
-                    messages: buildChatMessages(history),
-                  });
-                })
-                .catch(() => {});
-            }
-            // Tell the sidebar to refresh — the new turn may have
-            // produced an updated session title.
-            if (typeof window !== "undefined") {
-              window.dispatchEvent(
-                new CustomEvent("fastclaw:sessions-changed", {
-                  detail: { agentId: selectedAgent },
-                }),
-              );
+            const requestId = data.data?.requestId || "";
+            const prompt = data.data?.prompt || "";
+            const schema = data.data?.schema || "";
+            if (requestId) {
+              setHitlRequest({
+                id: requestId,
+                sessionKey: sid,
+                turnNonce: "",
+                prompt,
+                schema,
+                status: "pending",
+                expiresAt: new Date(Date.now() + 300_000).toISOString(),
+                createdAt: new Date().toISOString(),
+              });
             }
             break;
           }
-          // tool_call / tool_result during catch-up are skipped here —
-          // the next history reload (on `done`) will render them
-          // properly via buildChatMessages.
+          case "done": {
+            claim();
+            setHitlRequest(null);
+            sInternal.streamingMsgId = null;
+            // Mark turn as complete — clears dots, sidebar indicator, beforeunload.
+            chatSessionStore.patchSession(sid, {
+              sending: false,
+              queued: false,
+              subagentProgress: null,
+              todoVisible: false,
+            });
+            bgStartNewGroup(); // reset tool group state for next turn
+            // Always reload history on done so the canonical DB record
+            // replaces any transient/live bubbles. This covers:
+            //  - goal continuation turns (live tool groups → canonical history)
+            //  - user turns where the POST stream rendered directly
+            //  - error turns (no assistant message in DB, keep existing bubbles if any)
+            getChatHistoryWithCursor(selectedAgent, sid)
+              .then(({ history, latestEventSeq }) => {
+                const si = chatSessionStore.getInternal(sid);
+                if (latestEventSeq > si.maxSeq) si.maxSeq = latestEventSeq;
+                si.subscribeSince = latestEventSeq;
+                sInternal.transientBubbleId = null;
+                if (history && history.length > 0) {
+                  chatSessionStore.patchSession(sid, { messages: buildChatMessages(history) });
+                }
+              })
+              .catch(() => {});
+            // Reload sessions + fire workspace refresh.
+            if (typeof window !== "undefined") {
+              window.dispatchEvent(new CustomEvent("fastclaw:sessions-changed", {
+                detail: { agentId: selectedAgent },
+              }));
+            }
+            // Re-fetch goal status so the banner reflects the new state
+            // (goal may have been marked complete this turn).
+            if (selectedAgent) {
+              fetch(apiURL(`/api/chat/goal?agentId=${encodeURIComponent(selectedAgent)}&sessionId=${encodeURIComponent(sid)}`), { credentials: "same-origin" })
+                .then(r => r.ok ? r.json() : null)
+                .then(data => {
+                  const g = data?.goal;
+                  if (g && (g.status === "active" || g.status === "paused")) {
+                    setActiveGoal({ id: g.id, objective: g.objective, status: g.status, tokensUsed: g.tokensUsed, tokenBudget: g.tokenBudget });
+                  } else {
+                    setActiveGoal(null);
+                  }
+                })
+                .catch(() => {});
+            }
+            break;
+          }
+          case "turn_pending": {
+            // Background continuation was queued by a slash command.
+            // sendChatStream already set sending: false. Belt-and-suspenders.
+            chatSessionStore.patchSession(sid, { sending: false, queued: true });
+            bgStartNewGroup();
+            break;
+          }
         }
         return;
       }
@@ -1217,6 +1370,12 @@ export function ChatScreen() {
       }),
     });
 
+    // Always clear any stale HITL form when switching sessions. It will
+    // be restored from the DB below if a pending request exists.
+    setHitlRequest(null);
+    // Clear goal banner on session switch.
+    setActiveGoal(null);
+
     // Refresh todo.md alongside the history fetch — but never overwrite
     // a live todo state mid-stream.
     getChatTodo(selectedAgent, sid)
@@ -1267,6 +1426,44 @@ export function ChatScreen() {
           messages: built,
           loadedSessionId: sid,
         });
+        // Restore any pending HITL request for this session. By fetching
+        // from the DB after history loads, we survive session switches and
+        // page refreshes — the form re-appears whenever a request is still
+        // pending.
+        if (selectedAgent) {
+          fetch(`/api/agents/${encodeURIComponent(selectedAgent)}/hitl?sessionId=${encodeURIComponent(sid)}`, { credentials: "same-origin" })
+            .then(r => r.ok ? r.json() : null)
+            .then(data => {
+              if (chatSessionStore.getInternal(sid).historyGen !== gen) return;
+              const pending = Array.isArray(data?.requests) ? data.requests[0] : null;
+              if (pending && pending.status === "pending") {
+                setHitlRequest({
+                  id: pending.id,
+                  sessionKey: sid,
+                  turnNonce: pending.turnNonce || "",
+                  prompt: pending.prompt || "",
+                  schema: pending.schema || "",
+                  status: "pending",
+                  expiresAt: pending.expiresAt || new Date(Date.now() + 300_000).toISOString(),
+                  createdAt: pending.createdAt || new Date().toISOString(),
+                });
+              }
+            })
+            .catch(() => {});
+          // Fetch the active goal status so we can show a resume banner.
+          fetch(apiURL(`/api/chat/goal?agentId=${encodeURIComponent(selectedAgent)}&sessionId=${encodeURIComponent(sid)}`), { credentials: "same-origin" })
+            .then(r => r.ok ? r.json() : null)
+            .then(data => {
+              if (chatSessionStore.getInternal(sid).historyGen !== gen) return;
+              const g = data?.goal;
+              if (g && (g.status === "active" || g.status === "paused")) {
+                setActiveGoal({ id: g.id, objective: g.objective, status: g.status, tokensUsed: g.tokensUsed, tokenBudget: g.tokenBudget });
+              } else {
+                setActiveGoal(null);
+              }
+            })
+            .catch(() => {});
+        }
       })
       .catch(() => {
         if (chatSessionStore.getInternal(sid).historyGen !== gen) return;
@@ -1291,6 +1488,31 @@ export function ChatScreen() {
     if (!stickToBottomRef.current) return;
     messagesEndRef.current?.scrollIntoView({ behavior: "auto" });
   }, [messages]);
+
+  // Watch ALL sessions for active streaming (not just current session).
+  // This means the beforeunload warning fires even when the user has
+  // switched to a different session than the one that is sending.
+  const allSessionStatuses = useSyncExternalStore(
+    chatSessionStore.subscribeAny,
+    chatSessionStore.getStatusSnapshot,
+  );
+  const anySessionSending = allSessionStatuses.size > 0;
+
+  // Warn the user before they navigate away or close the tab while ANY
+  // session has an active stream. The browser shows a generic "Changes
+  // you made may not be saved" dialog — we cannot customise the wording
+  // in modern browsers, but the presence of the prompt itself is enough
+  // to prevent accidental task termination.
+  useEffect(() => {
+    if (!anySessionSending) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      // Legacy way to trigger the browser's built-in dialog on older browsers.
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [anySessionSending]);
 
   // Watch the scroll container so we know whether to keep auto-scrolling
   // as new content arrives. 64px slack absorbs streaming jitter — without
@@ -1462,6 +1684,10 @@ export function ChatScreen() {
     chatSessionStore.patchSession(sid, { sending: true });
     const ac = new AbortController();
     chatSessionStore.getInternal(sid).abort = ac;
+    // Track whether this send ended with a background continuation queued
+    // (turn_pending). If so, the subscribe SSE owns the `sending` state
+    // for the continuation; the finally block must not clear it.
+    let continuationQueued = false;
 
     // Snapshot the workspace before the turn so `done` can attach files
     // newly created by exec. Existing files are intentionally not attached
@@ -1493,6 +1719,10 @@ export function ChatScreen() {
 
     const turnFiles: ProducedFile[] = [];
     const seenPaths = new Set<string>();
+    // sessionBroadcastFired: fire fastclaw:sessions-changed once on the
+    // first event so the sidebar shows this session immediately (the session
+    // row is saved to DB inside sess.Append before the first event fires).
+    let sessionBroadcastFired = false;
 
     try {
       await sendChatStream(selectedAgent, sid, fullText, (evt: ChatStreamEvent) => {
@@ -1723,6 +1953,25 @@ export function ChatScreen() {
             applySteerEvent(sid, evt.data?.content || "");
             break;
           }
+          case "hitl_request": {
+            // Agent paused and is waiting for human input.
+            const requestId = (evt.data as { requestId?: string } | undefined)?.requestId || "";
+            const prompt = (evt.data as { prompt?: string } | undefined)?.prompt || "";
+            const schema = (evt.data as { schema?: string } | undefined)?.schema || "";
+            if (requestId) {
+              setHitlRequest({
+                id: requestId,
+                sessionKey: sid,
+                turnNonce: "",
+                prompt,
+                schema,
+                status: "pending",
+                expiresAt: new Date(Date.now() + 300_000).toISOString(),
+                createdAt: new Date().toISOString(),
+              });
+            }
+            break;
+          }
           case "error": {
             // Surface backend errors as a chat bubble. Without this the
             // turn just hangs — the model failed (provider 4xx/5xx,
@@ -1734,6 +1983,27 @@ export function ChatScreen() {
               { id: `e-${Date.now()}`, role: "agent", content: `Error: ${msg}`, timestamp: Date.now() },
             ]);
             break;
+          }
+          case "turn_pending": {
+            // A slash command (e.g. /goal) queued a background continuation.
+            // The continuation runs autonomously via the subscribe SSE.
+            // Unlock the composer immediately so the user can interact.
+            continuationQueued = true;
+            // Mark this session as queued so the UI can show the typing
+            // indicator immediately while leaving the composer unlocked.
+            chatSessionStore.patchSession(sid, { sending: false, queued: true });
+            break;
+          }
+        }
+        // Fire sessions-changed on the very first event of a new session.
+        // By this point, sess.Append(userMsg) has been called server-side,
+        // which persists the session row to DB. The sidebar can now show it.
+        if (!sessionBroadcastFired) {
+          sessionBroadcastFired = true;
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("fastclaw:sessions-changed", {
+              detail: { agentId: selectedAgent },
+            }));
           }
         }
       }, ac.signal, imageDataUrls, projectIdHint);
@@ -1858,11 +2128,20 @@ export function ChatScreen() {
       }
     } finally {
       chatSessionStore.getInternal(sid).abort = null;
-      chatSessionStore.patchSession(sid, {
-        sending: false,
-        todoVisible: false,
-        subagentProgress: null,
-      });
+      if (!continuationQueued) {
+        // Normal turn end — clear sending, queued, and progress indicators.
+        chatSessionStore.patchSession(sid, {
+          sending: false,
+          queued: false,
+          todoVisible: false,
+          subagentProgress: null,
+        });
+      }
+      // If a continuation was queued, the subscribe SSE owns sending state.
+      // It will set sending: true when the continuation starts and
+      // sending: false when it receives `done`.
+      // Clear any pending HITL form — the turn is done.
+      setHitlRequest(null);
       // Only focus the textarea if this session is currently active.
       if (sid === sessionId) {
         textareaRef.current?.focus();
@@ -2414,10 +2693,14 @@ export function ChatScreen() {
               }
             })()}
 
-            {sending && (
+            {(sending || queued) && !hitlRequest && (
               <div className="flex justify-start">
-                <div className="bg-muted rounded-2xl rounded-bl-md px-4 py-2.5 text-sm text-muted-foreground">
-                  Thinking...
+                <div className="bg-muted rounded-2xl rounded-bl-md px-4 py-3">
+                  <div className="flex items-center gap-1.5">
+                    <span className="typing-dot inline-block h-2 w-2 rounded-full bg-muted-foreground/60" style={{ animationDelay: "0ms" }} />
+                    <span className="typing-dot inline-block h-2 w-2 rounded-full bg-muted-foreground/60" style={{ animationDelay: "200ms" }} />
+                    <span className="typing-dot inline-block h-2 w-2 rounded-full bg-muted-foreground/60" style={{ animationDelay: "400ms" }} />
+                  </div>
                 </div>
               </div>
             )}
@@ -2425,6 +2708,40 @@ export function ChatScreen() {
             <div ref={messagesEndRef} />
           </div>
         </div>
+
+        {/* Goal status banner — shown when a goal is active/paused but the agent
+            is not currently streaming (stuck or paused manually). Prompts the
+            user to type /goal resume to kick it back off. */}
+        {activeGoal && !sending && !queued && !hitlRequest && (
+          <div className="shrink-0 px-4 pt-2">
+            <div className="mx-auto max-w-2xl">
+              <div className={`rounded-lg border px-3 py-2 text-xs flex items-start gap-2 ${
+                activeGoal.status === "active"
+                  ? "border-amber-500/40 bg-amber-500/8 text-amber-700 dark:text-amber-300"
+                  : "border-border bg-muted/40 text-muted-foreground"
+              }`}>
+                <span className="mt-0.5 shrink-0">
+                  {activeGoal.status === "active" ? "⚠️" : "⏸"}
+                </span>
+                <div className="flex-1 min-w-0">
+                  <span className="font-medium">
+                    {activeGoal.status === "active"
+                      ? "Goal paused (agent stopped unexpectedly)"
+                      : "Goal paused"}
+                  </span>
+                  <span className="ml-1 opacity-80 truncate">— {activeGoal.objective}</span>
+                  <span className="ml-2 opacity-60">
+                    Type <code className="px-1 rounded bg-black/10 dark:bg-white/10">/goal resume</code> to continue
+                    {activeGoal.status === "active" && " or "}
+                    {activeGoal.status === "active" && <code className="px-1 rounded bg-black/10 dark:bg-white/10">/goal clear</code>}
+                    {activeGoal.status === "active" && " to cancel"}
+                    {activeGoal.tokenBudget && ` · ${activeGoal.tokensUsed.toLocaleString()} / ${activeGoal.tokenBudget.toLocaleString()} tokens used`}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Live progress panel: agent maintains a per-session `todo.md`
             checklist and we render it here right above the composer so
@@ -2435,7 +2752,22 @@ export function ChatScreen() {
           <TodoPanel items={todoItems} active={sending} />
         )}
 
-        {/* Input */}
+        {/* Input — replaced by the HITL form when the agent is waiting for human input */}
+        {hitlRequest ? (
+          <HITLForm
+            request={hitlRequest}
+            agentId={selectedAgent || ""}
+            onSubmit={async (requestId, response) => {
+              if (!selectedAgent) return;
+              const ok = await submitHITLResponse(selectedAgent, requestId, response);
+              if (ok) {
+                // Optimistically clear the form; the tool will unblock
+                // and the turn will continue normally.
+                setHitlRequest(null);
+              }
+            }}
+          />
+        ) : (
         <div className="shrink-0 px-4 pb-6 pt-2">
           <div className="mx-auto max-w-2xl relative">
             {isReadOnlyChannel && (
@@ -2680,6 +3012,7 @@ export function ChatScreen() {
             </div>
           </div>
         </div>
+        )}
         {lightboxSrc && (
           <div
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6 cursor-zoom-out"

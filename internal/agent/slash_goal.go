@@ -123,15 +123,37 @@ func (a *Agent) slashGoalPause(msg bus.InboundMessage) slashResult {
 }
 
 func (a *Agent) slashGoalResume(msg bus.InboundMessage) slashResult {
-	res := a.transitionGoal(msg, goal.StatusPaused, goal.StatusActive, "Not paused.")
-	// Empty reply == success path; non-empty == wrongStateMsg or
-	// error. Fire the next continuation only on success.
-	if res.handled && res.reply == "" {
-		key := a.resolveSessionKey(msg)
-		goal.TryFireContinuation(context.Background(), a.goalStore, a.messageBus, a.name, key)
-		res.continuationQueued = true
+	key := a.resolveSessionKey(msg)
+	if key == "" {
+		return slashResult{handled: true, reply: "No session context."}
 	}
-	return res
+	g, err := a.goalStore.GetGoalBySession(context.Background(), a.name, key)
+	if errors.Is(err, goal.ErrNotFound) || g == nil {
+		return slashResult{handled: true, reply: "No goal set."}
+	}
+	if err != nil {
+		return slashResult{handled: true, reply: fmt.Sprintf("Error reading goal: %v", err)}
+	}
+	switch g.Status {
+	case goal.StatusPaused:
+		// Standard resume: flip to active then fire continuation.
+		res := a.transitionGoal(msg, goal.StatusPaused, goal.StatusActive, "Not paused.")
+		if res.handled && res.reply == "" {
+			goal.TryFireContinuation(context.Background(), a.goalStore, a.messageBus, a.name, key)
+			res.continuationQueued = true
+		}
+		return res
+	case goal.StatusActive:
+		// Goal is active but stuck (bus drop, timeout, crash).
+		// Re-fire continuation without changing status.
+		goal.TryFireContinuation(context.Background(), a.goalStore, a.messageBus, a.name, key)
+		return slashResult{handled: true, reply: "", continuationQueued: true}
+	default:
+		return slashResult{
+			handled: true,
+			reply:   fmt.Sprintf("Goal is %s — use `/goal clear` to start fresh.", g.Status),
+		}
+	}
 }
 
 // transitionGoal centralizes the "load goal → check it's in the
@@ -187,4 +209,3 @@ func (a *Agent) clearGoalForSession(sessionKey string) {
 	}
 	_ = a.goalStore.DeleteGoal(context.Background(), g.ID)
 }
-

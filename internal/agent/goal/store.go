@@ -28,4 +28,8 @@ type Store interface {
 	GetGoalBySession(ctx context.Context, agentID, sessionKey string) (*Goal, error)
 	UpdateGoal(ctx context.Context, g *Goal) error
 	DeleteGoal(ctx context.Context, goalID string) error
+	// ListActiveGoals returns every goal with status="active" for agentID.
+	// Used by ResumeActiveGoals at startup to re-fire continuations for
+	// goals that were mid-flight when the server was restarted.
+	ListActiveGoals(ctx context.Context, agentID string) ([]*Goal, error)
 }
