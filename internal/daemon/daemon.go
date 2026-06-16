@@ -3,12 +3,18 @@ package daemon
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+)
+
+const (
+	defaultLogRotateMaxBytes = 50 * 1024 * 1024
+	defaultLogRotateBackups  = 5
 )
 
 // Paths returns the daemon directory paths under ~/.fastclaw.
@@ -18,9 +24,9 @@ func Paths() (pidFile, logFile, logDir string, err error) {
 		return "", "", "", err
 	}
 	base := filepath.Join(home, ".fastclaw")
-	logDir = filepath.Join(base, "logs")
 	pidFile = filepath.Join(base, "fastclaw.pid")
-	logFile = filepath.Join(logDir, "gateway.log")
+	logFile = resolveLogFile(base)
+	logDir = filepath.Dir(logFile)
 	return
 }
 
@@ -137,37 +143,51 @@ func RunLoop(port int) error {
 	const maxBackoff = 30 * time.Second
 	const stableThreshold = 60 * time.Second
 
+	maxBytes, maxBackups := loadLogRotationConfig()
+	logWriter, err := newRotatingFileWriter(logFile, maxBytes, maxBackups)
+	if err != nil {
+		return fmt.Errorf("open rotating log file: %w", err)
+	}
+	defer logWriter.Close()
+
 	consecutiveCrashes := 0
 	backoff := time.Second
 
 	for {
 		startTime := time.Now()
 
-		fmt.Fprintf(os.Stderr, "[daemon] starting gateway (port %d) at %s\n", port, startTime.Format(time.RFC3339))
+		fmt.Fprintf(logWriter, "[daemon] starting gateway (port %d) at %s\n", port, startTime.Format(time.RFC3339))
 
 		cmd := exec.Command(bin, "gateway", "--port", strconv.Itoa(port))
-		// Inherit stdout/stderr (already redirected to log file)
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-
-		// Open log file for appending context
-		lf, _ := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-		if lf != nil {
-			cmd.Stdout = lf
-			cmd.Stderr = lf
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			return fmt.Errorf("gateway stdout pipe: %w", err)
+		}
+		stderr, err := cmd.StderrPipe()
+		if err != nil {
+			return fmt.Errorf("gateway stderr pipe: %w", err)
 		}
 
-		err := cmd.Run()
+		if err := cmd.Start(); err != nil {
+			return fmt.Errorf("start gateway: %w", err)
+		}
 
-		if lf != nil {
-			lf.Close()
+		copyDone := make(chan error, 2)
+		go func() { _, cErr := io.Copy(logWriter, stdout); copyDone <- cErr }()
+		go func() { _, cErr := io.Copy(logWriter, stderr); copyDone <- cErr }()
+
+		err = cmd.Wait()
+		for i := 0; i < 2; i++ {
+			if copyErr := <-copyDone; copyErr != nil {
+				fmt.Fprintf(logWriter, "[daemon] log stream error: %v\n", copyErr)
+			}
 		}
 
 		elapsed := time.Since(startTime)
 
 		if err == nil {
 			// Clean exit
-			fmt.Fprintf(os.Stderr, "[daemon] gateway exited cleanly\n")
+			fmt.Fprintf(logWriter, "[daemon] gateway exited cleanly\n")
 			return nil
 		}
 
@@ -175,7 +195,7 @@ func RunLoop(port int) error {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
 			if isCleanShutdown(exitErr) {
-				fmt.Fprintln(os.Stderr, "[daemon] gateway received shutdown signal, stopping")
+				fmt.Fprintln(logWriter, "[daemon] gateway received shutdown signal, stopping")
 				return nil
 			}
 		}
@@ -192,7 +212,7 @@ func RunLoop(port int) error {
 			return fmt.Errorf("gateway crashed %d consecutive times, giving up", maxRestarts)
 		}
 
-		fmt.Fprintf(os.Stderr, "[daemon] gateway crashed after %s (attempt %d/%d), restarting in %s\n",
+		fmt.Fprintf(logWriter, "[daemon] gateway crashed after %s (attempt %d/%d), restarting in %s\n",
 			elapsed.Round(time.Second), consecutiveCrashes, maxRestarts, backoff)
 
 		time.Sleep(backoff)
@@ -315,4 +335,11 @@ func isProcessAlive(pid int) bool {
 	// Signal 0 checks if process exists without actually signaling
 	err = signalProcess(proc, "CHECK")
 	return err == nil
+}
+
+func resolveLogFile(base string) string {
+	if v := strings.TrimSpace(os.Getenv("FASTCLAW_LOG_FILE")); v != "" {
+		return filepath.Clean(os.ExpandEnv(v))
+	}
+	return filepath.Join(base, "logs", "gateway.log")
 }

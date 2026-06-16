@@ -208,11 +208,16 @@ FASTCLAW_LOG_LEVEL=debug
 
 ```bash
 fastclaw                    # foreground (^C to stop)
-fastclaw daemon start       # background (logs at ~/.fastclaw/daemon.log)
+fastclaw daemon start       # background (logs at ~/.fastclaw/logs/gateway.log)
 fastclaw daemon status
 fastclaw daemon stop
 fastclaw daemon install     # register as a launchd / systemd service
 ```
+
+`FASTCLAW_LOG_FILE` overrides the daemon log path. In daemon mode, the
+wrapper also rotates logs locally with defaults of `50MB` per file and
+`5` backups; override with `FASTCLAW_LOG_MAX_SIZE_MB` and
+`FASTCLAW_LOG_MAX_BACKUPS`.
 
 ### Manage agents from the CLI (`fastclaw agents …`)
 

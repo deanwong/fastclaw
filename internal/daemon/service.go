@@ -56,9 +56,9 @@ var launchdPlistTemplate = template.Must(template.New("plist").Parse(`<?xml vers
     <key>KeepAlive</key>
     <true/>
     <key>StandardOutPath</key>
-    <string>{{.LogDir}}/gateway.stdout.log</string>
+    <string>{{.LogFile}}</string>
     <key>StandardErrorPath</key>
-    <string>{{.LogDir}}/gateway.stderr.log</string>
+    <string>{{.LogFile}}</string>
     <key>WorkingDirectory</key>
     <string>{{.HomeDir}}</string>
 </dict>
@@ -85,8 +85,8 @@ func installLaunchd() error {
 		return err
 	}
 
-	logDir := filepath.Join(home, ".fastclaw", "logs")
-	if err := os.MkdirAll(logDir, 0o755); err != nil {
+	logFile := resolveLogFile(filepath.Join(home, ".fastclaw"))
+	if err := os.MkdirAll(filepath.Dir(logFile), 0o755); err != nil {
 		return fmt.Errorf("create log dir: %w", err)
 	}
 
@@ -102,12 +102,12 @@ func installLaunchd() error {
 	data := struct {
 		Label      string
 		BinaryPath string
-		LogDir     string
+		LogFile    string
 		HomeDir    string
 	}{
 		Label:      launchdLabel,
 		BinaryPath: bin,
-		LogDir:     logDir,
+		LogFile:    logFile,
 		HomeDir:    home,
 	}
 
@@ -172,8 +172,8 @@ Restart=always
 RestartSec=5
 Environment=HOME={{.HomeDir}}
 WorkingDirectory={{.HomeDir}}
-StandardOutput=append:{{.LogDir}}/gateway.stdout.log
-StandardError=append:{{.LogDir}}/gateway.stderr.log
+StandardOutput=append:{{.LogFile}}
+StandardError=append:{{.LogFile}}
 
 [Install]
 WantedBy=default.target
@@ -199,8 +199,8 @@ func installSystemd() error {
 		return err
 	}
 
-	logDir := filepath.Join(home, ".fastclaw", "logs")
-	if err := os.MkdirAll(logDir, 0o755); err != nil {
+	logFile := resolveLogFile(filepath.Join(home, ".fastclaw"))
+	if err := os.MkdirAll(filepath.Dir(logFile), 0o755); err != nil {
 		return fmt.Errorf("create log dir: %w", err)
 	}
 
@@ -216,11 +216,11 @@ func installSystemd() error {
 	data := struct {
 		BinaryPath string
 		HomeDir    string
-		LogDir     string
+		LogFile    string
 	}{
 		BinaryPath: bin,
 		HomeDir:    home,
-		LogDir:     logDir,
+		LogFile:    logFile,
 	}
 
 	var buf strings.Builder
