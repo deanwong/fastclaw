@@ -1185,6 +1185,11 @@ export function ChatScreen() {
     // in-flight.
     const sid = sessionId;
 
+    // Snapshot whether this session has an active stream RIGHT NOW.
+    // If so we must not clobber the live bubbles or clear progress state —
+    // handleSend is still writing into the store for this session.
+    const activelyStreaming = chatSessionStore.getSession(sid).sending;
+
     // Reset internal bookkeeping for this session (seq dedup, SSE cursor,
     // transient bubble). These live in the store's internal map so they
     // are session-scoped and won't bleed across sessions.
@@ -1196,21 +1201,28 @@ export function ChatScreen() {
     internal.subscribeSince = -1;
     internal.transientBubbleId = null;
 
-    // Reset renderable state: close the SSE gate, clear todo / progress.
-    // Background sessions: their state is stored in the map and will be
-    // shown when the user switches back. We still reset them because the
-    // user explicitly navigated here, implying they want fresh data.
+    // Close the SSE gate (will reopen once the history fetch sets the
+    // correct subscribeSince cursor). For an active stream we still close
+    // and reopen so the SSE reconnects with the right since= value, but
+    // we intentionally leave the progress state intact.
     chatSessionStore.patchSession(sid, {
       loadedSessionId: null,
-      todoItems: [],
-      todoVisible: false,
-      subagentProgress: null,
+      // Only wipe progress state when nothing is actively running.
+      // If the user switches away and back mid-stream we must keep the
+      // todo panel, subagent indicator, and streamed messages visible.
+      ...(!activelyStreaming && {
+        todoItems: [],
+        todoVisible: false,
+        subagentProgress: null,
+      }),
     });
 
-    // Refresh todo.md alongside the history fetch.
+    // Refresh todo.md alongside the history fetch — but never overwrite
+    // a live todo state mid-stream.
     getChatTodo(selectedAgent, sid)
       .then((todo) => {
         if (chatSessionStore.getInternal(sid).historyGen !== gen) return;
+        if (chatSessionStore.getSession(sid).sending) return; // stream owns todo state
         chatSessionStore.patchSession(sid, { todoItems: todo.items });
       })
       .catch(() => {});
@@ -1222,6 +1234,19 @@ export function ChatScreen() {
         const internal2 = chatSessionStore.getInternal(sid);
         if (latestEventSeq > internal2.maxSeq) internal2.maxSeq = latestEventSeq;
         internal2.subscribeSince = latestEventSeq;
+
+        // CRITICAL: if the session is actively streaming, do NOT replace
+        // the messages array with stale DB history. The handleSend callback
+        // is still writing live deltas to the store via captured bubble IDs;
+        // overwriting messages here destroys those IDs so all subsequent
+        // updateMessages calls become silent no-ops, leaving the user
+        // staring at old history (possibly with a previous "(stopped)" entry).
+        // Just open the SSE gate so it reconnects with the correct cursor.
+        if (chatSessionStore.getSession(sid).sending) {
+          chatSessionStore.patchSession(sid, { loadedSessionId: sid });
+          return;
+        }
+
         if (!history || history.length === 0) {
           chatSessionStore.patchSession(sid, {
             messages: [],
@@ -1245,6 +1270,12 @@ export function ChatScreen() {
       })
       .catch(() => {
         if (chatSessionStore.getInternal(sid).historyGen !== gen) return;
+        if (chatSessionStore.getSession(sid).sending) {
+          // Stream is still live — just open the SSE gate without touching messages.
+          chatSessionStore.getInternal(sid).subscribeSince = 0;
+          chatSessionStore.patchSession(sid, { loadedSessionId: sid });
+          return;
+        }
         chatSessionStore.patchSession(sid, {
           messages: [],
           loadedSessionId: sid,
