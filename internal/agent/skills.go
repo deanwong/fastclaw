@@ -19,6 +19,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+const camoufoxSkillName = "camoufox-cli"
+
 // skillSetFingerprint returns a stable SHA-256 hex digest of a skill set's
 // (name, layer) pairs in sorted order. Used to detect changes across turns
 // and to tag skill.catalog_refresh observations.
@@ -225,16 +227,7 @@ func (sl *SkillsLoader) LoadSkills() []Skill {
 
 	skillsMap := make(map[string]Skill)
 
-	disabled := make(map[string]bool, len(sl.skillsCfg.Disabled))
-	for _, name := range sl.skillsCfg.Disabled {
-		disabled[name] = true
-	}
-	// Also check global entries for enabled: false
-	for name, entry := range sl.globalCfg.Entries {
-		if !entry.Enabled {
-			disabled[name] = true
-		}
-	}
+	disabled := sl.DisabledSkills()
 
 	// Layer 4 (lowest): extra dirs from config
 	for _, dir := range sl.globalCfg.Load.ExtraDirs {
@@ -326,7 +319,7 @@ func (sl *SkillsLoader) BuildSkillsSummary(skills []Skill) string {
 		return ""
 	}
 	var sb strings.Builder
-	sb.WriteString(skillsDirective)
+	sb.WriteString(sl.skillsDirective())
 	alwaysLoad := sl.alwaysLoadSet()
 	inline := make([]Skill, 0)
 
@@ -355,6 +348,30 @@ func (sl *SkillsLoader) BuildSkillsSummary(skills []Skill) string {
 		sb.WriteString("</always_loaded_skills>")
 	}
 	return sb.String()
+}
+
+// DisabledSkills returns the effective disabled skill names for this loader.
+func (sl *SkillsLoader) DisabledSkills() map[string]bool {
+	disabled := make(map[string]bool, len(sl.skillsCfg.Disabled)+len(sl.globalCfg.Entries))
+	for _, name := range sl.skillsCfg.Disabled {
+		if name != "" {
+			disabled[name] = true
+		}
+	}
+	for name, entry := range sl.globalCfg.Entries {
+		if !entry.Enabled {
+			disabled[name] = true
+		}
+	}
+	return disabled
+}
+
+func (sl *SkillsLoader) skillsDirective() string {
+	disabled := sl.DisabledSkills()
+	if disabled[camoufoxSkillName] {
+		return strings.ReplaceAll(skillsDirective, camoufoxSandboxCapability, "")
+	}
+	return skillsDirective
 }
 
 func (sl *SkillsLoader) alwaysLoadSet() map[string]bool {
@@ -409,7 +426,7 @@ func firstSentence(s string) string {
 const skillsDirective = `<skill_usage_rules>
 The skills listed below are pre-installed for this agent. Only the catalog is always in context. Before using a skill, call the "load_skill" tool with its name to load the full SKILL.md instructions, then follow those instructions exactly. If an always-loaded skill is included inline below, you may use those inline instructions directly.
 
-The sandbox image already has: python3 + pip, uv + uvx, node + npm + npx, the camoufox-cli anti-detect browser (run as ` + "`camoufox-cli open <url>`" + ` then ` + "`camoufox-cli snapshot -i`" + ` for refs; Camoufox/Firefox is pre-downloaded), git, curl, requests / pillow / beautifulsoup4 / lxml. DO NOT reinstall any of these — wasted tool calls and timeouts. If you see "command not found", check the spelling before reaching for npm/pip.
+` + camoufoxSandboxCapability + `The sandbox image already has: python3 + pip, uv + uvx, node + npm + npx, git, curl, requests / pillow / beautifulsoup4 / lxml. DO NOT reinstall any of these — wasted tool calls and timeouts. If you see "command not found", check the spelling before reaching for npm/pip.
 
 HTML preview: when the user asks to see / preview a web artifact, write the final HTML into the workspace and tell them the filename — the chat UI auto-renders .html files in a sandboxed iframe (CSS, JS, images, fonts work; cross-origin fetch from null origin does not). For source projects with a package.json (React, Vue, Vite, Next, …), run the project's build first (` + "`pnpm i && pnpm build`" + ` or the documented command) and point at the resulting ` + "`dist/index.html`" + ` (or equivalent). Live dev servers (` + "`vite dev`" + `, ` + "`next dev`" + `, ` + "`npm run dev`" + `) are NOT reachable from the browser — do not start them; they will hang and waste turns.
 
@@ -421,6 +438,8 @@ When the listed skills don't cover what the user asked for, follow this order BE
 
 Skipping step 1 to "save time" is not allowed — it costs one tool call and prevents reinventing wheels the community has already published.
 </skill_usage_rules>`
+
+const camoufoxSandboxCapability = "The sandbox image already has the camoufox-cli anti-detect browser (run as `camoufox-cli open <url>` then `camoufox-cli snapshot -i` for refs; Camoufox/Firefox is pre-downloaded).\n\n"
 
 // SkillEnvVars returns environment variables for a specific skill from global config.
 func (sl *SkillsLoader) SkillEnvVars(skillName string) map[string]string {

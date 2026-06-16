@@ -102,3 +102,41 @@ ALWAYS_LOAD_BODY_SHOULD_APPEAR`
 		t.Fatalf("summary should inline explicitly always-loaded skill:\n%s", summary)
 	}
 }
+
+func TestGlobalSkillEntryDisabledHidesSkillAndDirective(t *testing.T) {
+	t.Setenv("FASTCLAW_HOME", t.TempDir())
+	home := t.TempDir()
+	skillDir := filepath.Join(home, "skills", "camoufox-cli")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := `---
+name: camoufox-cli
+description: Browser automation.
+---
+
+body`
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	loader := NewSkillsLoaderWithGlobal(
+		home,
+		t.TempDir(),
+		"",
+		config.SkillsConfig{},
+		config.SkillsCfg{
+			Entries: map[string]config.SkillEntryCfg{
+				"camoufox-cli": {Enabled: false},
+			},
+		},
+	)
+	summary := loader.BuildSkillsSummary(loader.LoadSkills())
+
+	if strings.Contains(summary, "camoufox-cli") {
+		t.Fatalf("summary should not mention disabled camoufox-cli:\n%s", summary)
+	}
+	if !loader.DisabledSkills()["camoufox-cli"] {
+		t.Fatal("DisabledSkills should include camoufox-cli")
+	}
+}

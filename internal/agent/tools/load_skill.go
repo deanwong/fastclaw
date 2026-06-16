@@ -15,6 +15,15 @@ type loadSkillArgs struct {
 
 // RegisterLoadSkill registers the load_skill tool that reads full SKILL.md content.
 func RegisterLoadSkill(r *Registry, skillDirs []string) {
+	RegisterLoadSkillWithDisabled(r, skillDirs, nil)
+}
+
+// RegisterLoadSkillWithDisabled registers load_skill and blocks disabled
+// skill names even if their files still exist on disk.
+func RegisterLoadSkillWithDisabled(r *Registry, skillDirs []string, disabledSkills map[string]bool) {
+	if r != nil {
+		r.disabledSkills = cloneBoolMap(disabledSkills)
+	}
 	r.Register("load_skill", "Load the full content of a skill by name. Use this when you need detailed instructions for a specific skill.", map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
@@ -42,6 +51,11 @@ func makeLoadSkill(r *Registry, skillDirs []string) ToolFunc {
 		if args.Name == "" {
 			return "", fmt.Errorf("skill name is required")
 		}
+		if r != nil {
+			if disabled := r.disabledSkillsFor(ctx); disabled[args.Name] {
+				return "", fmt.Errorf("skill %q is disabled", args.Name)
+			}
+		}
 
 		// Search through directories in priority order
 		for _, dir := range skillDirs {
@@ -59,6 +73,17 @@ func makeLoadSkill(r *Registry, skillDirs []string) ToolFunc {
 
 		return "", fmt.Errorf("skill %q not found", args.Name)
 	}
+}
+
+func cloneBoolMap(in map[string]bool) map[string]bool {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 // wrapSkillContentInternal prefixes SKILL.md content with an explicit

@@ -82,3 +82,30 @@ func TestLoadSkillUsesDirectoryPrecedence(t *testing.T) {
 		t.Fatalf("load_skill should not include lower-priority skill:\n%s", got)
 	}
 }
+
+func TestLoadSkillRejectsDisabledSkill(t *testing.T) {
+	home := t.TempDir()
+	skillDir := filepath.Join(home, "skills", "camoufox-cli")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("disabled body"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRegistry(t.TempDir(), t.TempDir())
+	RegisterLoadSkillWithDisabled(r, []string{filepath.Join(home, "skills")}, map[string]bool{
+		"camoufox-cli": true,
+	})
+	rawArgs, err := json.Marshal(map[string]string{"name": "camoufox-cli"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.GetFunc("load_skill")(context.Background(), rawArgs)
+	if err == nil {
+		t.Fatalf("load_skill should reject disabled skill, got %q", got)
+	}
+	if !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("error = %v, want disabled", err)
+	}
+}
