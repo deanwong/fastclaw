@@ -67,6 +67,7 @@ import {
 import { ChatRowActions } from "@/components/chat-row-actions";
 import { useLocale } from "@/i18n";
 import { routePath } from "@/lib/base-path";
+import { chatSessionStore } from "@/lib/chat-session-store";
 
 // NavProjectsList is the "Projects" section of the agent sidebar. Each
 // project expands inline to show its child chats; clicking "+ New chat"
@@ -80,6 +81,75 @@ import { routePath } from "@/lib/base-path";
 
 export interface ProjectChatItem extends SessionItem {
   projectId?: string;
+}
+
+// Extracted into its own component so hooks are called at component level
+// (not inside a .map() in the parent), respecting React's rules of hooks.
+function ProjectSessionList({
+  sessions,
+  agentId,
+  isOnChatRoute,
+  activeSessionKey,
+  onOpenSession,
+  onMoved,
+}: {
+  sessions: ProjectChatItem[];
+  agentId: string;
+  isOnChatRoute: boolean;
+  activeSessionKey: string | null;
+  onOpenSession: (id: string) => void;
+  onMoved: () => void;
+}) {
+  // Read the streaming status snapshot once for this render. Subscribing
+  // to `subscribeAny` means this component re-renders whenever any
+  // session's `sending` flag changes. That's at most twice per turn
+  // (start + finish) and only for sessions in the current project's
+  // expanded list — a negligible cost.
+  const statuses = React.useSyncExternalStore(
+    chatSessionStore.subscribeAny,
+    chatSessionStore.getStatusSnapshot,
+  );
+  return (
+    <SidebarMenuSub>
+      {sessions.map((s) => {
+        const active = isOnChatRoute && activeSessionKey === s.id;
+        const isSending = statuses.get(s.id) === true;
+        return (
+          <SidebarMenuSubItem
+            key={s.id}
+            draggable
+            onDragStart={(e) => {
+              e.dataTransfer.setData(CHAT_DRAG_MIME, s.id);
+              e.dataTransfer.effectAllowed = "move";
+            }}
+          >
+            <SidebarMenuSubButton
+              isActive={active}
+              onClick={(e) => {
+                e.preventDefault();
+                onOpenSession(s.id);
+              }}
+              className="pr-8 py-1.5"
+            >
+              <div className="flex-1 truncate leading-tight py-0.5">{s.title || s.id}</div>
+              {isSending && (
+                <span
+                  aria-label="Running"
+                  className="shrink-0 h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse mr-1"
+                />
+              )}
+            </SidebarMenuSubButton>
+            <ChatRowActions
+              agentId={agentId}
+              session={{ id: s.id, title: s.title }}
+              onChanged={onMoved}
+              variant="menu-sub-item"
+            />
+          </SidebarMenuSubItem>
+        );
+      })}
+    </SidebarMenuSub>
+  );
 }
 
 export function NavProjectsList({
@@ -457,41 +527,14 @@ function ProjectRow({
         </DropdownMenuContent>
       </DropdownMenu>
       {open && sessions.length > 0 && (
-        <SidebarMenuSub>
-          {sessions.map((s) => {
-            const active = isOnChatRoute && activeSessionKey === s.id;
-            return (
-              <SidebarMenuSubItem
-                key={s.id}
-                draggable
-                onDragStart={(e) => {
-                  e.dataTransfer.setData(CHAT_DRAG_MIME, s.id);
-                  e.dataTransfer.effectAllowed = "move";
-                }}
-              >
-                <SidebarMenuSubButton
-                  isActive={active}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onOpenSession(s.id);
-                  }}
-                  // Reserve room on the right so the title doesn't slip
-                  // under the absolutely-positioned actions chip on
-                  // hover. pr-7 ≈ width of the 5-unit chip + gutter.
-                  className="pr-7"
-                >
-                  <span className="truncate">{s.title || s.id}</span>
-                </SidebarMenuSubButton>
-                <ChatRowActions
-                  agentId={agentId}
-                  session={{ id: s.id, title: s.title }}
-                  onChanged={onMoved}
-                  variant="menu-sub-item"
-                />
-              </SidebarMenuSubItem>
-            );
-          })}
-        </SidebarMenuSub>
+        <ProjectSessionList
+          sessions={sessions}
+          agentId={agentId}
+          isOnChatRoute={isOnChatRoute}
+          activeSessionKey={activeSessionKey}
+          onOpenSession={onOpenSession}
+          onMoved={onMoved}
+        />
       )}
     </SidebarMenuItem>
   );

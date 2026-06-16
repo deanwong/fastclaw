@@ -15,6 +15,7 @@ import { ChannelIcon, channelLabel } from "@/components/channel-icon";
 import { ChatRowActions } from "@/components/chat-row-actions";
 import { useLocale } from "@/i18n";
 import { routePath } from "@/lib/base-path";
+import { chatSessionStore } from "@/lib/chat-session-store";
 
 // MIME type carried in dataTransfer for chat-session drags. Custom
 // type so we don't react to unrelated drops (text dragged in from
@@ -207,6 +208,15 @@ function SessionRow({
   onOpen: () => void;
   onChanged: () => void;
 }) {
+  // Subscribe to streaming status for this specific session so the
+  // sidebar shows a live indicator without causing other rows to
+  // re-render. The store only notifies when `sending` changes.
+  const statuses = React.useSyncExternalStore(
+    chatSessionStore.subscribeAny,
+    chatSessionStore.getStatusSnapshot,
+  );
+  const isSending = statuses.get(session.id) === true;
+
   const onDragStart = (e: React.DragEvent) => {
     e.dataTransfer.setData(CHAT_DRAG_MIME, session.id);
     e.dataTransfer.effectAllowed = "move";
@@ -217,6 +227,7 @@ function SessionRow({
         isActive={active}
         tooltip={`${channelLabel(session.channel)} · ${session.title}`}
         onClick={onOpen}
+        className="pr-8 py-2" // Reserve right padding for action menu
       >
         {session.thumbnailUrl ? (
           // eslint-disable-next-line @next/next/no-img-element
@@ -228,7 +239,17 @@ function SessionRow({
         ) : (
           <ChannelIcon channel={session.channel} />
         )}
-        <span className="truncate">{session.title || session.id}</span>
+        <div className="flex-1 truncate leading-tight py-0.5">{session.title || session.id}</div>
+        {/* Streaming status dot — visible when this session has an
+            in-flight sendChatStream, even if the user has switched to
+            a different session. A subtle pulse animation so it reads
+            as "live" without being distracting. */}
+        {isSending && (
+          <span
+            aria-label="Running"
+            className="shrink-0 h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse mr-1"
+          />
+        )}
       </SidebarMenuButton>
       <ChatRowActions
         agentId={agentId}
