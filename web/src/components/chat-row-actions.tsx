@@ -92,16 +92,13 @@ export function ChatRowActions({
   // the h-7 sub-button. The two trigger flavors live here so callers
   // don't have to know either layout's details.
   //
-  // The sub-item variant uses right:-20px so the chip pokes out past
-  // the SidebarMenuSub's mx-3.5 (14px margin) PLUS px-2.5 (10px
-  // padding) inset and ends up flush with the parent project row's
-  // `...` action (which sits at right:4px). 14 + 10 - 4 = 20 →
-  // right:-20px. Without this escape the sub chip sits ~20px to the
-  // left of the parent's chip.
+  // Refined for cleaner spacing (Google AI mode inspired): 
+  // Moved the sub item trigger out of negative absolute positioning when possible. 
+  // It now sits at right: 0.5rem (right-2) to avoid overlapping the title text.
   const triggerClass =
     variant === "menu-sub-item"
-      ? "absolute top-1 right-[-20px] flex h-5 w-5 items-center justify-center rounded-md text-sidebar-foreground outline-hidden transition-opacity hover:bg-sidebar-accent hover:text-sidebar-accent-foreground aria-expanded:opacity-100 md:opacity-0 group-hover/menu-sub-item:opacity-100 group-focus-within/menu-sub-item:opacity-100 [&>svg]:size-4"
-      : "absolute top-1.5 right-1 flex aspect-square w-5 items-center justify-center rounded-md p-0 text-sidebar-foreground outline-hidden transition-transform hover:bg-sidebar-accent hover:text-sidebar-accent-foreground aria-expanded:opacity-100 md:opacity-0 group-hover/menu-item:opacity-100 group-focus-within/menu-item:opacity-100 [&>svg]:size-4";
+      ? "absolute top-1/2 -translate-y-1/2 right-1 flex h-6 w-6 items-center justify-center rounded-md text-sidebar-foreground outline-hidden transition-opacity hover:bg-sidebar-accent hover:text-sidebar-accent-foreground aria-expanded:opacity-100 md:opacity-0 group-hover/menu-sub-item:opacity-100 group-focus-within/menu-sub-item:opacity-100 [&>svg]:size-4"
+      : "absolute top-1/2 -translate-y-1/2 right-1 flex aspect-square w-6 items-center justify-center rounded-md p-0 text-sidebar-foreground outline-hidden transition-transform hover:bg-sidebar-accent hover:text-sidebar-accent-foreground aria-expanded:opacity-100 md:opacity-0 group-hover/menu-item:opacity-100 group-focus-within/menu-item:opacity-100 [&>svg]:size-4";
 
   return (
     <>

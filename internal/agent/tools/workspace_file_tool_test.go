@@ -48,6 +48,34 @@ func TestFileToolsReadAfterWriteUsesSameWorkspaceScope(t *testing.T) {
 	}
 }
 
+func TestWriteFileWorkspaceAbsolutePathUsesWorkspaceStore(t *testing.T) {
+	ctx := context.Background()
+	store := newMemoryWorkspaceStore()
+	reg := NewRegistry(t.TempDir(), t.TempDir())
+	reg.SetWorkspaceStore(store, "agent-1")
+	turn := reg.NewTurnState()
+	turn.SessionID = "session-1"
+	ctx = WithTurnState(ctx, turn)
+
+	writeArgs, err := json.Marshal(map[string]string{
+		"path":    "/workspace/hello.rs",
+		"content": "fn main() {}",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.GetFunc("write_file")(ctx, writeArgs); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok := store.objects[store.key("agent-1", "", "session-1", "hello.rs")]; !ok {
+		t.Fatalf("expected /workspace path to be stored as workspace-relative hello.rs")
+	}
+	if _, ok := store.objects[store.key("agent-1", "", "session-1", "/workspace/hello.rs")]; ok {
+		t.Fatalf("absolute /workspace path leaked into workspace store key")
+	}
+}
+
 func TestFileToolsReadAfterWriteUsesCatalogBackedWorkspaceScope(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
@@ -93,6 +121,52 @@ func TestFileToolsReadAfterWriteUsesCatalogBackedWorkspaceScope(t *testing.T) {
 	if got != "hello from catalog" {
 		t.Fatalf("read_file = %q", got)
 	}
+}
+
+func TestWriteFileWorkspaceAbsolutePathAppearsInCatalogList(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	db, err := store.NewDBStore("sqlite", "file:"+filepath.Join(root, "workspace.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := workspace.NewRuntime(db, workspace.NewLocalBlobStore(filepath.Join(root, "blobs")), filepath.Join(root, "materialized"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+
+	reg := NewRegistry(t.TempDir(), t.TempDir())
+	reg.SetWorkspaceStore(rt.Store, "agent-1")
+	turn := reg.NewTurnState()
+	turn.SessionID = "session-1"
+	ctx = WithTurnState(ctx, turn)
+
+	writeArgs, err := json.Marshal(map[string]string{
+		"path":    "/workspace/hello.rs",
+		"content": "fn main() {}",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.GetFunc("write_file")(ctx, writeArgs); err != nil {
+		t.Fatal(err)
+	}
+
+	objs, err := rt.Store.List(ctx, "agent-1", "", "session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, obj := range objs {
+		if obj.Path == "hello.rs" {
+			return
+		}
+	}
+	t.Fatalf("hello.rs not found in workspace catalog list: %#v", objs)
 }
 
 func TestWorkspaceSyncDoesNotDeleteCatalogFilesMissingFromMaterializedCache(t *testing.T) {

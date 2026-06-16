@@ -1,13 +1,14 @@
 "use client";
 
-import { useEffect, useState, useRef, useCallback, useMemo } from "react";
+import { useEffect, useState, useRef, useCallback, useMemo, useSyncExternalStore } from "react";
+import { chatSessionStore } from "@/lib/chat-session-store";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { useAgentIdFromURL } from "@/hooks/use-agent-id";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { fileUrl, getAgent, getChatHistoryWithCursor, getChatSessions, getChatTodo, getMe, listAgentFiles, listProjects, renameChatSession, revealAgentWorkspace, sendChatStream, steerChat, uploadAgentFiles, getSkills, type ChatHistoryMessage, type ChatStreamEvent, type SkillInfo, type TodoItem, type ToolResultMetadata, type WorkspaceFile } from "@/lib/api";
 import { apiURL, appPath, routePath } from "@/lib/base-path";
-import { Bot, Send, Copy, Check, Pencil, Wrench, ChevronDown, ChevronRight, Download, X, File, FileText, FolderSearch, Image as ImageIcon, FileCode, Film, Music, Puzzle, SlidersHorizontal, ShieldCheck, Paperclip, Square, FolderOpen, RefreshCw, Eye, Code2, RotateCcw, ListChecks, Terminal } from "lucide-react";
+import { Bot, Send, Copy, Check, Pencil, Wrench, ChevronDown, ChevronRight, Download, X, File, FileText, Folder, FolderSearch, Image as ImageIcon, FileCode, Film, Music, Puzzle, SlidersHorizontal, ShieldCheck, Paperclip, Square, FolderOpen, RefreshCw, Eye, Code2, RotateCcw, ListChecks, Terminal } from "lucide-react";
 import Link from "next/link";
 import { ChatMarkdown } from "@/components/chat-markdown";
 
@@ -194,8 +195,13 @@ function isTodoScratchFile(path: string): boolean {
   return /(^|\/)todo\.md$/i.test(path);
 }
 
+function isInternalWorkspaceFile(path: string): boolean {
+  const rel = stripWorkspaceScopePrefix(path);
+  return rel === ".fastclaw-materialized-ready" || rel === ".session-marker";
+}
+
 function shouldSurfaceWorkspaceFile(path: string): boolean {
-  return !isSystemFile(path) && !isTodoScratchFile(path);
+  return !isSystemFile(path) && !isTodoScratchFile(path) && !isInternalWorkspaceFile(path);
 }
 
 function stripWorkspaceScopePrefix(path: string): string {
@@ -610,31 +616,31 @@ export function ChatScreen() {
     () => urlSessionId || generateSessionId(),
   );
   const [sessions, setSessions] = useState<ChatSession[]>([]);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
-  const [sending, setSending] = useState(false);
-  // todo.md state for the current session — agent maintains the file,
-  // we re-fetch on every write_file/edit_file event that touches
-  // todo.md plus once at mount. Empty `items` hides the panel.
-  const [todoItems, setTodoItems] = useState<TodoItem[]>([]);
-  // Tracks whether the current session still has a live task whose
-  // todo.md should be surfaced as progress. We intentionally decouple
-  // this from `todoItems.length`: the file persists after completion,
-  // but the panel should not.
-  const [todoVisible, setTodoVisible] = useState(false);
-  // Last subagent_progress event from the active delegate_task run.
-  // Cleared when the subagent reports phase="done" or when sending
-  // turns off, so it never lingers across turns. Only one subagent
-  // runs at a time (delegate_task is registered serial) so we don't
-  // need to key this by tool_call_id.
-  const [subagentProgress, setSubagentProgress] = useState<null | {
-    iteration?: number;
-    max?: number;
-    phase?: "thinking" | "running" | "final-delivery" | "done";
-    tools?: string[];
-  }>(null);
+
+  // ── Per-session state via external store ──────────────────────────────────
+  // All stream callbacks (sendChatStream, SSE) capture their sessionId at
+  // call time and write to the store with that id. This means background
+  // sessions continue accumulating their own state while a different session
+  // is displayed — no more bleed between sessions.
+  const subscribeActiveSession = useCallback(
+    (notify: () => void) => chatSessionStore.subscribeSession(sessionId, notify),
+    [sessionId],
+  );
+  const getActiveSnapshot = useCallback(
+    () => chatSessionStore.getSession(sessionId),
+    [sessionId],
+  );
+  const {
+    messages,
+    sending,
+    loadedSessionId,
+    todoItems,
+    todoVisible,
+    subagentProgress,
+  } = useSyncExternalStore(subscribeActiveSession, getActiveSnapshot);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [filesSheetOpen, setFilesSheetOpen] = useState(false);
+  const [filesSheetOpen, setFilesSheetOpen] = useState(true);
   const [sessionTitle, setSessionTitle] = useState<string>("");
   const [attachments, setAttachments] = useState<File[]>([]);
   // Lightbox for clicking either an attachment thumbnail (compose box)
@@ -665,48 +671,11 @@ export function ChatScreen() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Dedupe events arriving on both the active POST stream and the
-  // parallel /api/chat/subscribe SSE — both subscribe to the same
-  // chat-events hub on the server. Tracks the highest seq we've
-  // already rendered for the current session.
-  const maxSeqRef = useRef<number>(-1);
-  // Resume cursor handed to /api/chat/subscribe so a freshly reloaded
-  // page replays only deltas it didn't see. Captured from the chat
-  // history endpoint, refreshed when sessionId changes.
-  const subscribeSinceRef = useRef<number>(-1);
-  // Transient assistant bubble created from subscribe-replayed content
-  // events (i.e. when the user reloaded mid-turn and we're catching up
-  // before the agent's "done" lands). Cleared on the next history
-  // reload, which replaces the placeholder with the canonical message
-  // pulled from session_messages.
-  const transientBubbleIdRef = useRef<string | null>(null);
-  // streamingMsgIdRef holds the id of the assistant bubble currently
-  // accreting content_delta chunks via the active POST sendChatStream.
-  // Shared with the parallel /api/chat/subscribe SSE handler so that
-  // handler can detect "POST stream owns this turn" and skip its own
-  // bubble-creation path for the trailing `content` event — both
-  // handlers see the same content event from the hub, and if subscribe
-  // wins the race the dedup-by-seq guard won't fire on the POST side,
-  // producing a duplicate bubble. The ref is reset to null at startNewGroup
-  // and when a tool_call rolls the bubble into a tool-group.
-  const streamingMsgIdRef = useRef<string | null>(null);
-  // AbortController for the in-flight chat stream so the Stop button can
-  // cancel both the upload and the SSE connection. Reset on every new turn.
-  const abortRef = useRef<AbortController | null>(null);
-
-  // Gates the EventSource effect: holds the sessionId whose history has
-  // been fetched and whose `subscribeSinceRef` is now accurate. Without
-  // this gate, the SSE effect (declared earlier and therefore run first)
-  // would open `/api/chat/subscribe?since=-1` before the history fetch
-  // resolved — server-side that means "replay every session_event" and
-  // for a long deep-research chat the replay floods the client AND ties
-  // up the EventSource HTTP connection slot. Stack a few of those across
-  // rapid project↔chat navigations and the browser's 6-conn-per-origin
-  // limit pins everything `pending`, the page goes white, and clicks
-  // stop registering. Storing the loaded sessionId (not just a boolean)
-  // keeps the gate honest if sessionId changes again before history
-  // catches up.
-  const [loadedSessionId, setLoadedSessionId] = useState<string | null>(null);
+  // NOTE: maxSeqRef, subscribeSinceRef, transientBubbleIdRef,
+  // streamingMsgIdRef, and abortRef have been moved to the per-session
+  // internal state in chatSessionStore (accessed via
+  // chatSessionStore.getInternal(sessionId)). This ensures that two
+  // concurrently-streaming sessions never share bookkeeping state.
 
   // Slash-command menu state. The menu opens when the textarea holds a
   // token beginning with `/` at the caret; selecting a skill swaps that
@@ -732,12 +701,16 @@ export function ChatScreen() {
   useEffect(() => {
     if (lastAgentRef.current === selectedAgent) return;
     lastAgentRef.current = selectedAgent;
-    setMessages([]);
+    // Reset visible chat state for the current session — the new agent
+    // will have different history. Use the store so the reset is
+    // session-scoped and any in-flight background stream for the previous
+    // agent's session is not affected.
+    chatSessionStore.resetSession(sessionId);
     setSessions([]);
     setSessionTitle("");
     setAgentName("");
     setAttachments([]);
-  }, [selectedAgent]);
+  }, [selectedAgent, sessionId]);
 
   // Resolve the agent's display name once. The chat title and any
   // future header bits should show "Chat with My Helper", not the
@@ -849,7 +822,7 @@ export function ChatScreen() {
     loadSessions(selectedAgent);
   }, [selectedAgent, loadSessions]);
 
-  // Live + replay subscription. Two job:
+  // Live + replay subscription. Two jobs:
   //
   //   1. Cron-fired (and other async) plain text messages routed
   //      through the server's WebChannel — these arrive with shape
@@ -862,15 +835,24 @@ export function ChatScreen() {
   //
   // Dedupe across this connection AND the parallel POST sendChatStream
   // (both subscribe to the same hub server-side) by skipping events
-  // whose seq is <= maxSeqRef.
+  // whose seq is <= the session's maxSeq in the store.
+  //
+  // NOTE: `loadedSessionId` comes from the active session's store state
+  // (via useSyncExternalStore). Changing from null → sessionId causes
+  // React to re-render and re-evaluate this effect's deps, which gates
+  // the EventSource open until after the history cursor is set.
   useEffect(() => {
     if (!selectedAgent || !sessionId) return;
     // Wait for the history fetch to land for THIS sessionId before
-    // opening the SSE — see the loadedSessionId comment for the
-    // browser-connection-pool failure mode this prevents.
+    // opening the SSE — see the loadedSessionId gate comment.
     if (loadedSessionId !== sessionId) return;
-    const since = subscribeSinceRef.current;
-    const url = apiURL(`/api/chat/subscribe?agentId=${encodeURIComponent(selectedAgent)}&sessionId=${encodeURIComponent(sessionId)}&since=${since}`);
+
+    // Capture the session id at effect-creation time. All store writes
+    // use this captured `sid` so this handler correctly targets its own
+    // session even if the user switches away while an event is in flight.
+    const sid = sessionId;
+    const since = chatSessionStore.getInternal(sid).subscribeSince;
+    const url = apiURL(`/api/chat/subscribe?agentId=${encodeURIComponent(selectedAgent)}&sessionId=${encodeURIComponent(sid)}&since=${since}`);
     const es = new EventSource(url, { withCredentials: true });
     es.onmessage = (ev) => {
       let data: {
@@ -896,8 +878,9 @@ export function ChatScreen() {
       // Shape A: ChatStreamEvent (in-flight turn deltas).
       if (typeof data.type === "string") {
         const seq = typeof data.seq === "number" ? data.seq : -1;
-        if (seq >= 0 && seq <= maxSeqRef.current) return; // already rendered via POST stream
-        // CAREFUL: do NOT bump maxSeqRef before the switch. This handler
+        const sInternal = chatSessionStore.getInternal(sid);
+        if (seq >= 0 && seq <= sInternal.maxSeq) return; // already rendered via POST stream
+        // CAREFUL: do NOT bump maxSeq before the switch. This handler
         // intentionally drops tool_call / tool_result during catch-up
         // (the post-`done` history reload renders them properly) — but
         // a pre-switch bump would mark those seqs as "rendered" and the
@@ -905,7 +888,7 @@ export function ChatScreen() {
         // very same events when it tries to actually render them. Bump
         // only inside cases that really took ownership of this seq.
         const claim = () => {
-          if (seq >= 0) maxSeqRef.current = seq;
+          if (seq >= 0) chatSessionStore.getInternal(sid).maxSeq = seq;
         };
         switch (data.type) {
           case "content": {
@@ -913,7 +896,7 @@ export function ChatScreen() {
             const meta = data.data?.metadata;
             if (!content && !meta) break;
             // The active POST sendChatStream is rendering this turn
-            // via content_delta into streamingMsgIdRef. Both
+            // via content_delta into streamingMsgId. Both
             // subscriptions sit on the same hub, so the `content`
             // event reaches both handlers; if subscribe wins the
             // race it would create a duplicate transient bubble
@@ -923,11 +906,11 @@ export function ChatScreen() {
             //
             // Metadata-only events (no content) still go through so
             // a forced-final-delivery retro-stamp lands.
-            if (streamingMsgIdRef.current && content) {
-              const id = streamingMsgIdRef.current;
-              streamingMsgIdRef.current = null;
+            if (sInternal.streamingMsgId && content) {
+              const id = sInternal.streamingMsgId;
+              sInternal.streamingMsgId = null;
               claim();
-              setMessages((prev) => {
+              chatSessionStore.updateMessages(sid, (prev) => {
                 const idx = prev.findIndex((m) => m.id === id);
                 if (idx < 0) return prev;
                 const updated = [...prev];
@@ -941,9 +924,9 @@ export function ChatScreen() {
               break;
             }
             claim();
-            setMessages((prev) => {
-              if (transientBubbleIdRef.current) {
-                const idx = prev.findIndex((m) => m.id === transientBubbleIdRef.current);
+            chatSessionStore.updateMessages(sid, (prev) => {
+              if (sInternal.transientBubbleId) {
+                const idx = prev.findIndex((m) => m.id === sInternal.transientBubbleId);
                 if (idx >= 0) {
                   const updated = [...prev];
                   updated[idx] = {
@@ -968,7 +951,7 @@ export function ChatScreen() {
                 return prev;
               }
               const id = `resume-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-              transientBubbleIdRef.current = id;
+              sInternal.transientBubbleId = id;
               return [...prev, { id, role: "agent", content, timestamp: Date.now(), metadata: meta }];
             });
             break;
@@ -976,7 +959,7 @@ export function ChatScreen() {
           case "error": {
             claim();
             const msg = data.data?.message || "Unknown error";
-            setMessages((prev) => [
+            chatSessionStore.updateMessages(sid, (prev) => [
               ...prev,
               { id: `e-${Date.now()}`, role: "agent", content: `Error: ${msg}`, timestamp: Date.now() },
             ]);
@@ -985,20 +968,22 @@ export function ChatScreen() {
           case "subagent_progress": {
             claim();
             if (data.data?.phase === "done") {
-              setSubagentProgress(null);
+              chatSessionStore.patchSession(sid, { subagentProgress: null });
             } else {
-              setSubagentProgress({
-                iteration: data.data?.iteration,
-                max: data.data?.max,
-                phase: data.data?.phase,
-                tools: data.data?.tools,
+              chatSessionStore.patchSession(sid, {
+                subagentProgress: {
+                  iteration: data.data?.iteration,
+                  max: data.data?.max,
+                  phase: data.data?.phase,
+                  tools: data.data?.tools,
+                },
               });
             }
             break;
           }
           case "steer": {
             claim();
-            applySteerEvent(data.data?.content || "");
+            applySteerEvent(sid, data.data?.content || "");
             break;
           }
           case "done": {
@@ -1006,9 +991,9 @@ export function ChatScreen() {
             // Defensive clear — content events should already have
             // sealed the streaming bubble, but a turn that errors out
             // before the trailing `content` event lands would leave
-            // the ref dangling and cause the next turn's first
+            // the id dangling and cause the next turn's first
             // content_delta to write into the stale id.
-            streamingMsgIdRef.current = null;
+            sInternal.streamingMsgId = null;
             // Only reload history when we actually built a transient
             // bubble from subscribe-replayed content events (i.e. the
             // user reloaded mid-turn and we need to swap the
@@ -1018,13 +1003,16 @@ export function ChatScreen() {
             // here would clobber any rendered error bubbles too,
             // because LLM-error turns never write an assistant
             // message to session_messages.
-            if (transientBubbleIdRef.current) {
-              transientBubbleIdRef.current = null;
-              getChatHistoryWithCursor(selectedAgent, sessionId)
+            if (sInternal.transientBubbleId) {
+              sInternal.transientBubbleId = null;
+              getChatHistoryWithCursor(selectedAgent, sid)
                 .then(({ history, latestEventSeq }) => {
-                  if (latestEventSeq > maxSeqRef.current) maxSeqRef.current = latestEventSeq;
-                  subscribeSinceRef.current = latestEventSeq;
-                  setMessages(buildChatMessages(history));
+                  const si = chatSessionStore.getInternal(sid);
+                  if (latestEventSeq > si.maxSeq) si.maxSeq = latestEventSeq;
+                  si.subscribeSince = latestEventSeq;
+                  chatSessionStore.patchSession(sid, {
+                    messages: buildChatMessages(history),
+                  });
                 })
                 .catch(() => {});
             }
@@ -1048,7 +1036,7 @@ export function ChatScreen() {
       // Shape B: legacy WebChannel { text } — cron-fired async messages.
       const text = data.text || "";
       if (!text) return;
-      setMessages((prev) => [
+      chatSessionStore.updateMessages(sid, (prev) => [
         ...prev,
         {
           id: `async-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -1085,14 +1073,17 @@ export function ChatScreen() {
       prevHadSessionRef.current = true;
       if (urlSessionId !== sessionId) {
         setSessionId(urlSessionId);
-        setMessages([]);
+        // Messages for the new session will be loaded by the history
+        // effect. No need to clear here — the store holds per-session
+        // state so switching just changes which session we subscribe to.
       }
       return;
     }
     if (prevHadSessionRef.current) {
       prevHadSessionRef.current = false;
-      setSessionId(generateSessionId());
-      setMessages([]);
+      const newId = generateSessionId();
+      setSessionId(newId);
+      chatSessionStore.resetSession(newId);
     }
   }, [urlSessionId, sessionId]);
 
@@ -1187,76 +1178,82 @@ export function ChatScreen() {
   // hanging it off the last agent message.
   useEffect(() => {
     if (!selectedAgent || !sessionId) return;
-    // Reset dedup state when session changes — events from a previous
-    // session must not bias the new session's seq filter, and any
-    // transient placeholder is no longer relevant.
-    maxSeqRef.current = -1;
-    subscribeSinceRef.current = -1;
-    transientBubbleIdRef.current = null;
-    // Close the SSE gate for this sessionId; reopens once the history
-    // fetch lands and subscribeSinceRef has been set to the real cursor.
-    setLoadedSessionId(null);
-    // Reset the todo panel on session change so the previous chat's
-    // checklist doesn't briefly flash before the new one's fetch lands.
-    setTodoItems([]);
-    setTodoVisible(false);
-    // Same for the subagent progress indicator — never carry it across
-    // sessions; a fresh load means no in-flight delegate_task to track.
-    setSubagentProgress(null);
-    // Refresh todo.md alongside the history fetch. We don't gate the
-    // rest of the load on it — a 404 (no todo.md yet) is the normal
-    // empty-session case.
-    getChatTodo(selectedAgent, sessionId)
-      .then((todo) => setTodoItems(todo.items))
-      .catch(() => setTodoItems([]));
-    let aborted = false;
-    getChatHistoryWithCursor(selectedAgent, sessionId)
+
+    // Capture the session ID at effect creation time. All store writes in
+    // this effect use this captured value so they always target the correct
+    // session even if the user switches sessions while the fetch is
+    // in-flight.
+    const sid = sessionId;
+
+    // Reset internal bookkeeping for this session (seq dedup, SSE cursor,
+    // transient bubble). These live in the store's internal map so they
+    // are session-scoped and won't bleed across sessions.
+    const internal = chatSessionStore.getInternal(sid);
+    // Increment the history generation counter so any in-flight fetch for
+    // this same session (e.g. from a rapid A → B → A switch) self-aborts.
+    const gen = ++internal.historyGen;
+    internal.maxSeq = -1;
+    internal.subscribeSince = -1;
+    internal.transientBubbleId = null;
+
+    // Reset renderable state: close the SSE gate, clear todo / progress.
+    // Background sessions: their state is stored in the map and will be
+    // shown when the user switches back. We still reset them because the
+    // user explicitly navigated here, implying they want fresh data.
+    chatSessionStore.patchSession(sid, {
+      loadedSessionId: null,
+      todoItems: [],
+      todoVisible: false,
+      subagentProgress: null,
+    });
+
+    // Refresh todo.md alongside the history fetch.
+    getChatTodo(selectedAgent, sid)
+      .then((todo) => {
+        if (chatSessionStore.getInternal(sid).historyGen !== gen) return;
+        chatSessionStore.patchSession(sid, { todoItems: todo.items });
+      })
+      .catch(() => {});
+
+    getChatHistoryWithCursor(selectedAgent, sid)
       .then(async ({ history, latestEventSeq }) => {
-        if (aborted) return;
-        if (latestEventSeq > maxSeqRef.current) maxSeqRef.current = latestEventSeq;
-        subscribeSinceRef.current = latestEventSeq;
+        // Superseded by a newer fetch for the same session.
+        if (chatSessionStore.getInternal(sid).historyGen !== gen) return;
+        const internal2 = chatSessionStore.getInternal(sid);
+        if (latestEventSeq > internal2.maxSeq) internal2.maxSeq = latestEventSeq;
+        internal2.subscribeSince = latestEventSeq;
         if (!history || history.length === 0) {
-          setMessages([]);
-          setLoadedSessionId(sessionId);
+          chatSessionStore.patchSession(sid, {
+            messages: [],
+            loadedSessionId: sid,
+          });
           return;
         }
         const built = buildChatMessages(history);
-        try {
-          // listAgentFiles(agentId, sessionId) lets the backend pick
-          // the right prefix — projects/<pid>/ for project chats,
-          // sessions/<chat>/ for loose ones — so we don't have to
-          // hard-code `sessions/<sid>/` here. The hard-coded prefix
-          // missed every file in a project chat.
-          const sessionFiles: ProducedFile[] = (
-            await listAgentFiles(selectedAgent, sessionId)
-          )
-             .filter((f) => shouldSurfaceWorkspaceFile(f.path))
-            .map((f) => ({ id: f.id, path: f.path, size: f.size }));
-          if (sessionFiles.length > 0) {
-            for (let i = built.length - 1; i >= 0; i--) {
-              if (built[i].role === "agent" || built[i].role === "tool-group") {
-                built[i] = { ...built[i], files: sessionFiles };
-                break;
-              }
-            }
-          }
-        } catch { /* listing failed — fall back to no panel */ }
-        if (aborted) return;
-        setMessages(built);
-        setLoadedSessionId(sessionId);
+        // NOTE: we intentionally do NOT attach workspace files to history messages
+        // on session reload. Calling listAgentFiles here returns ALL session files
+        // (including user-uploaded inputs), which causes two bugs:
+        //   1. Files from other turns appear under the wrong agent bubble.
+        //   2. User-uploaded inputs appear as agent-produced output in "YOUR FILES".
+        // The inline "YOUR FILES" panel is only populated on the live-send path
+        // where a pre/post-turn diff correctly isolates agent-produced files.
+        // The WorkspacePanel sidebar already shows all session files accurately.
+        chatSessionStore.patchSession(sid, {
+          messages: built,
+          loadedSessionId: sid,
+        });
       })
       .catch(() => {
-        if (aborted) return;
-        setMessages([]);
+        if (chatSessionStore.getInternal(sid).historyGen !== gen) return;
+        chatSessionStore.patchSession(sid, {
+          messages: [],
+          loadedSessionId: sid,
+        });
         // History fetch failed — open the SSE anyway so live events
         // still flow, but use seq=0 instead of -1 so we don't trigger a
         // full server-side replay as a side effect.
-        subscribeSinceRef.current = 0;
-        setLoadedSessionId(sessionId);
+        chatSessionStore.getInternal(sid).subscribeSince = 0;
       });
-    return () => {
-      aborted = true;
-    };
   }, [selectedAgent, sessionId]);
 
   useEffect(() => {
@@ -1291,9 +1288,11 @@ export function ChatScreen() {
   // reconciling against the optimistic pendingSteer bubble (if any) so
   // the message isn't duplicated. seq-dedup is already applied upstream
   // by both event consumers.
-  const applySteerEvent = useCallback((content: string) => {
+  // Takes an explicit `sid` so the SSE handler and sendChatStream callback
+  // both target the correct session rather than the currently-active one.
+  const applySteerEvent = useCallback((sid: string, content: string) => {
     if (!content) return;
-    setMessages((prev) => {
+    chatSessionStore.updateMessages(sid, (prev) => {
       const idx = prev.findIndex(
         (m) => m.role === "user" && m.pendingSteer && m.content === content,
       );
@@ -1320,6 +1319,11 @@ export function ChatScreen() {
     // Allow sending with attachments only (no text), but require at least one.
     if ((!text && attachments.length === 0) || !selectedAgent || (sending && !force)) return;
 
+    // Capture the sessionId at dispatch time. All store writes below use
+    // this `sid` so the callback always targets THIS session even if the
+    // user switches sessions while the request is in-flight.
+    const sid = sessionId;
+
     // `/project/<pid>` is the lazy-create marker the sidebar dropped
     // us at. Captured here so it can ride the first chat request body;
     // once the session row exists, project_id is on the row and the URL
@@ -1337,7 +1341,7 @@ export function ChatScreen() {
     // history.replaceState to dispatch ACTION_RESTORE, so usePathname /
     // useSearchParams (and the sidebar's navigateOnce dedupe that
     // derives from them) still see the new URL.
-    const target = `/agents/${selectedAgent}/chat/${sessionId}/`;
+    const target = `/agents/${selectedAgent}/chat/${sid}/`;
     if (routePath(pathname) !== target) {
       window.history.replaceState(null, "", appPath(target));
     }
@@ -1363,9 +1367,9 @@ export function ChatScreen() {
       }));
 
       try {
-        await uploadAgentFiles(selectedAgent, sessionId, filesToUpload);
+        await uploadAgentFiles(selectedAgent, sid, filesToUpload);
       } catch (err) {
-        setMessages((prev) => [
+        chatSessionStore.updateMessages(sid, (prev) => [
           ...prev,
           { id: `e-${Date.now()}`, role: "agent", content: `File upload failed: ${err instanceof Error ? err.message : "unknown error"}`, timestamp: Date.now() },
         ]);
@@ -1409,12 +1413,12 @@ export function ChatScreen() {
     if (overrideText === undefined) {
       setInput("");
     }
-    setTodoVisible(false);
+    chatSessionStore.patchSession(sid, { todoVisible: false });
     // Sending always means "I want to see what happens next" — re-pin
     // to bottom even if the user had scrolled up to read earlier in the
     // conversation.
     stickToBottomRef.current = true;
-    setMessages((prev) => [
+    chatSessionStore.updateMessages(sid, (prev) => [
       ...prev,
       {
         id: `u-${Date.now()}`,
@@ -1424,44 +1428,43 @@ export function ChatScreen() {
         attachments: userBubbleAttachments.length > 0 ? userBubbleAttachments : undefined,
       },
     ]);
-    setSending(true);
-    abortRef.current = new AbortController();
+    chatSessionStore.patchSession(sid, { sending: true });
+    const ac = new AbortController();
+    chatSessionStore.getInternal(sid).abort = ac;
 
-    // Snapshot the workspace before the turn so we can diff at `done` and
-    // attach newly-created / modified files (PDFs, images, …) to the
-    // final reply. Fire-and-forget; if the snapshot fails we just won't
-    // surface files this turn. `path → size|modTime` key.
-    const preTurnFilesPromise = listAgentFiles(selectedAgent, sessionId, projectIdHint)
+    // Snapshot the workspace before the turn so `done` can attach files
+    // newly created by exec. Existing files are intentionally not attached
+    // from this diff: delete/sync churn can refresh catalog timestamps for
+    // unrelated survivors, which would make old files appear as this turn's
+    // output. Explicit file tools are still tracked separately in turnFiles.
+    const preTurnFilesPromise = listAgentFiles(selectedAgent, sid, projectIdHint)
       .then((items) => {
-        const m = new Map<string, string>();
-        for (const f of items) m.set(f.path, `${f.size}|${f.modTime}`);
-        return m;
+        return new Set(items.map((f) => f.path));
       })
-      .catch(() => new Map<string, string>());
+      .catch(() => new Set<string>());
 
     let curGroupId = "";
     let curCalls: { id: string; name: string; arguments: string; result?: string; metadata?: ToolResultMetadata }[] = [];
     let curContent = "";
-    // streamingMsgIdRef tracks the in-flight assistant bubble for
-    // content_delta accretion. Stored on a ref (declared above) so
-    // the parallel /api/chat/subscribe SSE handler can observe it
-    // and skip duplicating the bubble when the trailing `content`
-    // event races through it ahead of the POST callback. Reset to
-    // null at startNewGroup, after the `content` seal, and on
-    // tool_call / done.
-    const turnFiles: ProducedFile[] = [];
-    const seenPaths = new Set<string>();
+    // sInternal is the session's mutable bookkeeping object. Captured once
+    // here so the callback closure always accesses the same object even if
+    // the user switches sessions and the store re-creates the snapshot for
+    // a different session.
+    const sInternal = chatSessionStore.getInternal(sid);
 
     const startNewGroup = () => {
       curGroupId = `tg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       curCalls = [];
       curContent = "";
-      streamingMsgIdRef.current = null;
+      sInternal.streamingMsgId = null;
     };
     startNewGroup();
 
+    const turnFiles: ProducedFile[] = [];
+    const seenPaths = new Set<string>();
+
     try {
-      await sendChatStream(selectedAgent, sessionId, fullText, (evt: ChatStreamEvent) => {
+      await sendChatStream(selectedAgent, sid, fullText, (evt: ChatStreamEvent) => {
         // Dedup against /api/chat/subscribe SSE, which subscribes to
         // the same chat-events hub server-side. Whichever path arrives
         // first renders; the other skips. seq < 0 means persistence
@@ -1469,8 +1472,8 @@ export function ChatScreen() {
         // possibility of a double-render rather than dropping the
         // event entirely.
         if (typeof evt.seq === "number" && evt.seq >= 0) {
-          if (evt.seq <= maxSeqRef.current) return;
-          maxSeqRef.current = evt.seq;
+          if (evt.seq <= sInternal.maxSeq) return;
+          sInternal.maxSeq = evt.seq;
         }
         switch (evt.type) {
           case "content_delta": {
@@ -1482,23 +1485,23 @@ export function ChatScreen() {
             // intact even though deltas aren't persisted.
             const delta = evt.data?.delta || "";
             if (!delta) break;
-            if (curCalls.length > 0 && !streamingMsgIdRef.current) {
+            if (curCalls.length > 0 && !sInternal.streamingMsgId) {
               // Content after tool calls = new round; reset state so
               // the new bubble is its own message, not appended onto
               // the previous tool-group's thinking text.
               startNewGroup();
             }
             curContent += delta;
-            if (!streamingMsgIdRef.current) {
+            if (!sInternal.streamingMsgId) {
               const id = `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-              streamingMsgIdRef.current = id;
-              setMessages((prev) => [
+              sInternal.streamingMsgId = id;
+              chatSessionStore.updateMessages(sid, (prev) => [
                 ...prev,
                 { id, role: "agent", content: delta, timestamp: Date.now() },
               ]);
             } else {
-              const id = streamingMsgIdRef.current;
-              setMessages((prev) => {
+              const id = sInternal.streamingMsgId;
+              chatSessionStore.updateMessages(sid, (prev) => {
                 const idx = prev.findIndex((m) => m.id === id);
                 if (idx < 0) return prev;
                 const updated = [...prev];
@@ -1520,11 +1523,11 @@ export function ChatScreen() {
             // the final `content` carries the same text — just seal
             // the in-flight ID, optionally attach metadata, and skip
             // creating a duplicate bubble.
-            if (streamingMsgIdRef.current) {
-              const id = streamingMsgIdRef.current;
-              streamingMsgIdRef.current = null;
+            if (sInternal.streamingMsgId) {
+              const id = sInternal.streamingMsgId;
+              sInternal.streamingMsgId = null;
               if (content || meta) {
-                setMessages((prev) => {
+                chatSessionStore.updateMessages(sid, (prev) => {
                   const idx = prev.findIndex((m) => m.id === id);
                   if (idx < 0) return prev;
                   const updated = [...prev];
@@ -1546,7 +1549,7 @@ export function ChatScreen() {
             // Apply to the last agent message instead of creating an
             // empty new bubble.
             if (!content && meta) {
-              setMessages((prev) => {
+              chatSessionStore.updateMessages(sid, (prev) => {
                 for (let i = prev.length - 1; i >= 0; i--) {
                   if (prev[i].role === "agent") {
                     const updated = [...prev];
@@ -1564,7 +1567,7 @@ export function ChatScreen() {
             }
             // Store as thinking content (may become part of next tool-group, or stay as final answer)
             curContent = content;
-            setMessages((prev) => [
+            chatSessionStore.updateMessages(sid, (prev) => [
               ...prev,
               { id: `a-${Date.now()}`, role: "agent", content, timestamp: Date.now(), metadata: meta },
             ]);
@@ -1577,7 +1580,7 @@ export function ChatScreen() {
             // ID so a subsequent content_delta on the next round
             // spawns a fresh bubble instead of writing into the
             // now-defunct ID.
-            streamingMsgIdRef.current = null;
+            sInternal.streamingMsgId = null;
             // New round starts if every tool in the current group has
             // already resolved. Without this, two assistant turns that
             // happen back-to-back with no intervening content event get
@@ -1594,7 +1597,7 @@ export function ChatScreen() {
             });
             const groupId = curGroupId;
             const calls = [...curCalls];
-            setMessages((prev) => {
+            chatSessionStore.updateMessages(sid, (prev) => {
               // Update existing tool-group for this round (additional
               // tool_call within the same assistant turn).
               const idx = prev.findIndex((m) => m.id === groupId);
@@ -1645,20 +1648,20 @@ export function ChatScreen() {
                   (typeof args?.path === "string" ? args.path : "") ||
                   (typeof args?.file_path === "string" ? args.file_path : "");
                 if (path && /(^|\/)todo\.md$/i.test(path)) {
-                  setTodoVisible(true);
-                  getChatTodo(selectedAgent, sessionId)
-                    .then((todo) => setTodoItems(todo.items))
+                  chatSessionStore.patchSession(sid, { todoVisible: true });
+                  getChatTodo(selectedAgent, sid)
+                    .then((todo) => chatSessionStore.patchSession(sid, { todoItems: todo.items }))
                     .catch(() => {});
                 }
               } catch { /* ignore bad args */ }
             }
-            const groupId = curGroupId;
-            const calls = [...curCalls];
-            setMessages((prev) => {
-              const idx = prev.findIndex((m) => m.id === groupId);
+            const groupId2 = curGroupId;
+            const calls2 = [...curCalls];
+            chatSessionStore.updateMessages(sid, (prev) => {
+              const idx = prev.findIndex((m) => m.id === groupId2);
               if (idx < 0) return prev;
               const updated = [...prev];
-              updated[idx] = { ...updated[idx], toolCalls: calls };
+              updated[idx] = { ...updated[idx], toolCalls: calls2 };
               return updated;
             });
             break;
@@ -1669,13 +1672,15 @@ export function ChatScreen() {
             // serial — only one subagent in flight at any time.
             // phase="done" clears the indicator.
             if (evt.data?.phase === "done") {
-              setSubagentProgress(null);
+              chatSessionStore.patchSession(sid, { subagentProgress: null });
             } else {
-              setSubagentProgress({
-                iteration: evt.data?.iteration,
-                max: evt.data?.max,
-                phase: evt.data?.phase,
-                tools: evt.data?.tools,
+              chatSessionStore.patchSession(sid, {
+                subagentProgress: {
+                  iteration: evt.data?.iteration,
+                  max: evt.data?.max,
+                  phase: evt.data?.phase,
+                  tools: evt.data?.tools,
+                },
               });
             }
             break;
@@ -1684,7 +1689,7 @@ export function ChatScreen() {
             // A message the user injected mid-turn was folded into the
             // running turn server-side. Render it as a user bubble
             // (reconciled against the optimistic pendingSteer bubble).
-            applySteerEvent(evt.data?.content || "");
+            applySteerEvent(sid, evt.data?.content || "");
             break;
           }
           case "error": {
@@ -1693,26 +1698,25 @@ export function ChatScreen() {
             // serialization mismatch, etc.) and the only signal was a
             // gateway log line the user can't see.
             const msg = evt.data?.message || "Unknown error";
-            setMessages((prev) => [
+            chatSessionStore.updateMessages(sid, (prev) => [
               ...prev,
               { id: `e-${Date.now()}`, role: "agent", content: `Error: ${msg}`, timestamp: Date.now() },
             ]);
             break;
           }
         }
-      }, abortRef.current.signal, imageDataUrls, projectIdHint);
+      }, ac.signal, imageDataUrls, projectIdHint);
       // Diff the workspace against the pre-turn snapshot so files
       // produced by *exec* (e.g. a Python script that saves PDFs) get
       // surfaced too — `turnFiles` only catches write_file tool calls
       // with relative, non-identity paths, which misses most real-
       // world flows. Union both sources by path.
-      const postTurnFiles = await listAgentFiles(selectedAgent, sessionId, projectIdHint).catch(() => []);
+      const postTurnFiles = await listAgentFiles(selectedAgent, sid, projectIdHint).catch(() => []);
       const preSnap = await preTurnFilesPromise;
       const diffFiles: ProducedFile[] = [];
       for (const f of postTurnFiles) {
         if (!shouldSurfaceWorkspaceFile(f.path)) continue;
-        const key = `${f.size}|${f.modTime}`;
-        if (preSnap.get(f.path) === key) continue; // unchanged
+        if (preSnap.has(f.path)) continue;
         diffFiles.push({ id: f.id, path: f.path, size: f.size });
       }
       const allFiles = dedupeProducedFiles(hydrateProducedFileIDs([...turnFiles, ...diffFiles], postTurnFiles));
@@ -1722,7 +1726,7 @@ export function ChatScreen() {
       if (typeof console !== "undefined") {
         console.log("[chat] post-turn files diff", {
           agent: selectedAgent,
-          sessionId,
+          sessionId: sid,
           preSnapSize: preSnap.size,
           postTurnCount: postTurnFiles.length,
           postTurnPaths: postTurnFiles.map((f) => f.path),
@@ -1732,7 +1736,7 @@ export function ChatScreen() {
         });
       }
       if (allFiles.length > 0) {
-        setMessages((prev) => {
+        chatSessionStore.updateMessages(sid, (prev) => {
           if (prev.length === 0) return prev;
           const updated = [...prev];
           const last = updated[updated.length - 1];
@@ -1782,24 +1786,24 @@ export function ChatScreen() {
         // stop spinning. Server-side padOrphanToolResults will write a
         // matching record on its end; this just keeps the UI consistent
         // until the next history fetch overwrites it.
-        setMessages((prev) =>
+        chatSessionStore.updateMessages(sid, (prev) =>
           prev.map((m) =>
             m.role === "tool-group" && m.toolCalls
               ? {
                   ...m,
-                  toolCalls: m.toolCalls.map((tc) =>
+                  toolCalls: m.toolCalls.map((tc: { result?: string; [key: string]: unknown }) =>
                     tc.result === undefined ? { ...tc, result: "(stopped)" } : tc,
                   ),
                 }
               : m,
           ),
         );
-        setMessages((prev) => [
+        chatSessionStore.updateMessages(sid, (prev) => [
           ...prev,
           { id: `e-${Date.now()}`, role: "agent", content: "(Stopped)", timestamp: Date.now() },
         ]);
       } else {
-        setMessages((prev) => {
+        chatSessionStore.updateMessages(sid, (prev) => {
           const lastUser = [...prev].reverse().findIndex((m) => m.role === "user");
           if (lastUser >= 0) {
             const replyAfter = prev
@@ -1822,20 +1826,22 @@ export function ChatScreen() {
         });
       }
     } finally {
-      abortRef.current = null;
-      setSending(false);
-      setTodoVisible(false);
-      // Belt-and-suspenders: the subagent's done event clears this on
-      // the happy path, but if a network blip drops that event we don't
-      // want a stale "iteration 5/20" sitting under a finished turn.
-      setSubagentProgress(null);
-      textareaRef.current?.focus();
+      chatSessionStore.getInternal(sid).abort = null;
+      chatSessionStore.patchSession(sid, {
+        sending: false,
+        todoVisible: false,
+        subagentProgress: null,
+      });
+      // Only focus the textarea if this session is currently active.
+      if (sid === sessionId) {
+        textareaRef.current?.focus();
+      }
     }
-  }, [input, attachments, selectedAgent, sessionId, sending, loadSessions, pathname, router, urlProjectId]);
+  }, [input, attachments, selectedAgent, sessionId, sending, loadSessions, pathname, urlProjectId, applySteerEvent]);
 
   const handleStop = useCallback(() => {
-    abortRef.current?.abort();
-  }, []);
+    chatSessionStore.getInternal(sessionId).abort?.abort();
+  }, [sessionId]);
 
   // handleSteer fires while a turn is streaming: it buffers the message
   // into the running turn (the agent folds it in between tool rounds and
@@ -1849,23 +1855,24 @@ export function ChatScreen() {
     // is necessarily true here.
     if (!text || !selectedAgent || !sending) return;
     setInput("");
+    const sid = sessionId;
     const optimisticId = `s-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setMessages((prev) => [
+    chatSessionStore.updateMessages(sid, (prev) => [
       ...prev,
       { id: optimisticId, role: "user", content: text, timestamp: Date.now(), pendingSteer: true },
     ]);
     let ok = false;
     try {
-      ok = await steerChat(selectedAgent, sessionId, text, urlProjectId);
+      ok = await steerChat(selectedAgent, sid, text, urlProjectId);
     } catch (err) {
-      setMessages((prev) => [
+      chatSessionStore.updateMessages(sid, (prev) => [
         ...prev.filter((m) => m.id !== optimisticId),
         { id: `e-${Date.now()}`, role: "agent", content: `Steer failed: ${err instanceof Error ? err.message : "unknown error"}`, timestamp: Date.now() },
       ]);
       return;
     }
     if (!ok) {
-      setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
+      chatSessionStore.updateMessages(sid, (prev) => prev.filter((m) => m.id !== optimisticId));
       await handleSend(text, true);
     }
   }, [input, selectedAgent, sending, sessionId, urlProjectId, handleSend]);
@@ -1972,7 +1979,7 @@ export function ChatScreen() {
   const handleNewChat = () => {
     const newId = generateSessionId();
     setSessionId(newId);
-    setMessages([]);
+    chatSessionStore.resetSession(newId);
     router.replace(`/agents/${selectedAgent}/chat/`);
   };
 
@@ -3135,6 +3142,44 @@ function FilesPanel({ agentId, files, scope }: { agentId: string; files: Produce
   );
 }
 
+// Hierarchical tree model for the WorkspacePanel file list.
+type FileTreeEntry =
+  | { kind: "file"; name: string; file: WorkspaceFile }
+  | { kind: "dir"; name: string; displayPath: string; children: FileTreeEntry[] };
+
+// Build a nested tree from a flat, scope-prefixed file list.
+// stripWorkspaceScopePrefix converts "sessions/<sid>/my-docs/file.txt" → "my-docs/file.txt".
+function buildFileTree(files: WorkspaceFile[]): FileTreeEntry[] {
+  const root: FileTreeEntry[] = [];
+  for (const f of files) {
+    const rel = stripWorkspaceScopePrefix(f.path);
+    if (!rel) continue;
+    const parts = rel.split("/").filter(Boolean);
+    if (parts.length === 0) continue;
+    let level = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const existing = level.find(
+        (n): n is Extract<FileTreeEntry, { kind: "dir" }> =>
+          n.kind === "dir" && n.name === parts[i],
+      );
+      if (existing) {
+        level = existing.children;
+      } else {
+        const dir: Extract<FileTreeEntry, { kind: "dir" }> = {
+          kind: "dir",
+          name: parts[i],
+          displayPath: parts.slice(0, i + 1).join("/"),
+          children: [],
+        };
+        level.push(dir);
+        level = dir.children;
+      }
+    }
+    level.push({ kind: "file", name: parts[parts.length - 1], file: f });
+  }
+  return root;
+}
+
 const FILES_PANEL_MIN = 280;
 const FILES_PANEL_MAX = 640;
 const FILES_PANEL_DEFAULT = 280;
@@ -3166,6 +3211,7 @@ function WorkspacePanel({
   const [files, setFiles] = useState<WorkspaceFile[]>([]);
   const [loading, setLoading] = useState(false);
   const [previewing, setPreviewing] = useState<ProducedFile | null>(null);
+  const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set());
   // Self-hosted-only "open in Finder" affordance. We learn the deploy
   // mode from /api/me on mount; it doesn't change at runtime, so one
   // fetch per panel instance is enough. Hosted deployments leave this
@@ -3294,11 +3340,100 @@ function WorkspacePanel({
     return () => clearInterval(id);
   }, [agentId, sessionId, projectId]);
 
+  const fileTree = useMemo(() => buildFileTree(files), [files]);
+
+  // Initialize collapsed state: collapse all folders by default on first
+  // load so the workspace renders as a closed tree. We only set this
+  // when the tree first becomes available to avoid stomping user toggles.
+  useEffect(() => {
+    if (!fileTree || fileTree.length === 0) return;
+    setCollapsedDirs((prev) => {
+      if (prev.size > 0) return prev;
+      const dirs = new Set<string>();
+      const collect = (entries: FileTreeEntry[]) => {
+        for (const e of entries) {
+          if (e.kind === "dir") {
+            dirs.add(e.displayPath);
+            collect(e.children);
+          }
+        }
+      };
+      collect(fileTree);
+      return dirs;
+    });
+  }, [fileTree]);
+
+  // Recursive tree renderer — defined inside WorkspacePanel so it closes over
+  // agentId, collapsedDirs, setCollapsedDirs, setPreviewing (panel state).
+  function renderTreeEntries(entries: FileTreeEntry[], depth: number) {
+    return entries.map((entry) => {
+      if (entry.kind === "dir") {
+        const collapsed = collapsedDirs.has(entry.displayPath);
+        return (
+          <div key={`dir:${entry.displayPath}`}>
+            <button
+              type="button"
+              className="w-full flex items-center gap-1.5 rounded-md hover:bg-muted/40 transition-colors py-1.5 pr-3 text-left"
+              style={{ paddingLeft: `${12 + depth * 16}px` }}
+              onClick={() =>
+                setCollapsedDirs((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(entry.displayPath)) next.delete(entry.displayPath);
+                  else next.add(entry.displayPath);
+                  return next;
+                })
+              }
+            >
+              {collapsed ? (
+                <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+              )}
+              <Folder className="h-4 w-4 text-muted-foreground/80 shrink-0" />
+              <span className="text-sm text-foreground font-medium">{entry.name}</span>
+            </button>
+            {!collapsed && renderTreeEntries(entry.children, depth + 1)}
+          </div>
+        );
+      }
+      const f = entry.file;
+      const { icon: Icon } = fileKind(f.path);
+      const downloadUrl = fileUrl(agentId, f.id, true);
+      return (
+        <div
+          key={f.path}
+          className="group grid grid-cols-[1fr_auto_auto] items-center gap-3 py-2 pr-3 hover:bg-muted/40 rounded-md transition-colors"
+          style={{ paddingLeft: `${12 + depth * 16}px` }}
+        >
+          <button
+            onClick={() => setPreviewing({ id: f.id, path: f.path, size: f.size })}
+            className="flex items-center gap-2 min-w-0 text-left"
+            title="Open preview"
+          >
+            <Icon className="h-4 w-4 text-muted-foreground shrink-0" />
+            <span className="text-sm text-foreground truncate">{entry.name}</span>
+          </button>
+          <span className="text-[11px] text-muted-foreground/70 whitespace-nowrap">
+            {formatRelativeTime(f.modTime)}
+          </span>
+          <a
+            href={downloadUrl}
+            download={entry.name}
+            className="text-[11px] text-muted-foreground/70 whitespace-nowrap hover:text-foreground"
+            title="Download"
+          >
+            {formatBytes(f.size)}
+          </a>
+        </div>
+      );
+    });
+  }
+
   return (
     <>
       <aside
         style={{ width }}
-        className="relative z-30 hidden md:flex shrink-0 flex-col border-l border-border bg-background -mt-12 h-screen"
+        className="relative z-30 hidden md:flex shrink-0 flex-col border-l border-border bg-muted/20 -mt-12 h-screen"
       >
         <div
           onMouseDown={(e) => { e.preventDefault(); setResizing(true); }}
@@ -3379,37 +3514,7 @@ function WorkspacePanel({
                 <span>Modified</span>
                 <span>Size</span>
               </div>
-              {files.map((f) => {
-                const { icon: Icon } = fileKind(f.path);
-                const basename = f.path.split("/").pop() || f.path;
-                const downloadUrl = fileUrl(agentId, f.id, true);
-                return (
-                  <div
-                    key={f.path}
-                    className="group grid grid-cols-[1fr_auto_auto] items-center gap-3 px-3 py-2 hover:bg-muted/40 rounded-md transition-colors"
-                  >
-                    <button
-                      onClick={() => setPreviewing({ id: f.id, path: f.path, size: f.size })}
-                      className="flex items-center gap-2 min-w-0 text-left"
-                      title="Open preview"
-                    >
-                      <Icon className="h-4 w-4 text-muted-foreground shrink-0" />
-                      <span className="text-sm text-foreground truncate">{basename}</span>
-                    </button>
-                    <span className="text-[11px] text-muted-foreground/70 whitespace-nowrap">
-                      {formatRelativeTime(f.modTime)}
-                    </span>
-                    <a
-                      href={downloadUrl}
-                      download={basename}
-                      className="text-[11px] text-muted-foreground/70 whitespace-nowrap hover:text-foreground"
-                      title="Download"
-                    >
-                      {formatBytes(f.size)}
-                    </a>
-                  </div>
-                );
-              })}
+              {renderTreeEntries(fileTree, 0)}
             </div>
           )}
         </div>
