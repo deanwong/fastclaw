@@ -301,7 +301,7 @@ func NewAgentWithSkillsCfg(rc config.ResolvedAgent, prov provider.Provider, mb *
 	// executor-pool failure would silently fall through to /bin/sh on the
 	// host, defeating the security boundary the user asked for.
 	skillDirs := loader.AllSkillDirs()
-	tools.RegisterLoadSkill(registry, skillDirs)
+	tools.RegisterLoadSkillWithDisabled(registry, skillDirs, loader.DisabledSkills())
 	var sbCfg *tools.SandboxConfig
 	if rc.Sandbox.Enabled {
 		sbCfg = &tools.SandboxConfig{Enabled: true}
@@ -1868,7 +1868,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	// to chase the "IM doesn't see agent skills" report.
 	slog.Info("turn: refreshing skills",
 		"agent", a.name, "channel", msg.Channel, "chat_id", msg.ChatID, "user", chatterUID)
-	skillsSummary, skillDirs := a.refreshSkillsFromStoreWithContext(ctx, chatterUID, "turn_start")
+	skillsSummary, skillDirs, disabledSkills := a.refreshSkillsFromStoreWithContext(ctx, chatterUID, "turn_start")
 	sess := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
 	// Bind chatter onto sess. Session.ctx() builds its own
 	// context.Background-rooted ctx for store calls, so the
@@ -1885,6 +1885,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	turnState.GoalSessionKey = sess.SessionKey()
 	turnState.ChatterUserID = chatterUID
 	turnState.SkillDirs = skillDirs
+	turnState.DisabledSkills = disabledSkills
 	turnState.SkillsSummary = skillsSummary
 	ctx = tools.WithTurnState(ctx, turnState)
 
@@ -2692,7 +2693,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	ctx = store.WithChatterUserID(ctx, chatterUID)
 	slog.Info("turn: refreshing skills",
 		"agent", a.name, "channel", msg.Channel, "chat_id", msg.ChatID, "user", chatterUID)
-	skillsSummary, skillDirs := a.refreshSkillsFromStoreWithContext(ctx, chatterUID, "turn_start")
+	skillsSummary, skillDirs, disabledSkills := a.refreshSkillsFromStoreWithContext(ctx, chatterUID, "turn_start")
 	sess := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
 	// Bind chatter onto sess so its ctx() embeds WithChatterUserID
 	// for DBStore session writes — Session.ctx() rebuilds ctx from its
@@ -2703,6 +2704,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	turnState.GoalSessionKey = sess.SessionKey()
 	turnState.ChatterUserID = chatterUID
 	turnState.SkillDirs = skillDirs
+	turnState.DisabledSkills = disabledSkills
 	turnState.SkillsSummary = skillsSummary
 	ctx = tools.WithTurnState(ctx, turnState)
 
@@ -3312,7 +3314,7 @@ func (a *Agent) chatterUserID(msg bus.InboundMessage) string {
 // is visible only to chatter A even when both chat the same agent. Empty
 // disables the per-user layer.
 
-func (a *Agent) refreshSkillsFromStoreWithContext(ctx context.Context, userID, refreshReason string) (string, []string) {
+func (a *Agent) refreshSkillsFromStoreWithContext(ctx context.Context, userID, refreshReason string) (string, []string, map[string]bool) {
 	if a.workspaceStore == nil {
 		// IM-vs-web "missing agent skills" diagnostic: when this fires
 		// on an IM turn but not the matching web turn for the same
@@ -3321,7 +3323,7 @@ func (a *Agent) refreshSkillsFromStoreWithContext(ctx context.Context, userID, r
 		// debug) so it surfaces in default-level prod logs.
 		slog.Warn("refresh skills skipped: no workspace store",
 			"agent", a.name, "agentID", a.agentID, "user", userID)
-		return "", nil
+		return "", nil, nil
 	}
 	loader := NewSkillsLoaderWithGlobal(a.homeDir, a.homePath, "", a.skillsCfg, a.globalSkillsCfg).
 		WithWorkspaceStore(a.workspaceStore, a.agentID).
@@ -3329,6 +3331,7 @@ func (a *Agent) refreshSkillsFromStoreWithContext(ctx context.Context, userID, r
 	skills := loader.LoadSkills()
 	summary := loader.BuildSkillsSummary(skills)
 	skillDirs := loader.AllSkillDirs()
+	disabledSkills := loader.DisabledSkills()
 	// Per-turn fingerprint of the skill set the system prompt will
 	// ship. Lets us diff IM vs web for the same (agent, chatter) and
 	// confirm — or rule out — that agent-scope skills are reaching
@@ -3351,7 +3354,7 @@ func (a *Agent) refreshSkillsFromStoreWithContext(ctx context.Context, userID, r
 		"skill_names":                     names,
 	})
 
-	return summary, skillDirs
+	return summary, skillDirs, disabledSkills
 }
 
 // ReloadWorkspaceFiles re-reads workspace .md files (SOUL.md, AGENTS.md, etc.)
@@ -3373,7 +3376,7 @@ func (a *Agent) ReloadWorkspaceFiles() {
 	}
 	skills := loader.LoadSkills()
 	skillsSummary := loader.BuildSkillsSummary(skills)
-	tools.RegisterLoadSkill(a.registry, loader.AllSkillDirs())
+	tools.RegisterLoadSkillWithDisabled(a.registry, loader.AllSkillDirs(), loader.DisabledSkills())
 	tools.RegisterSkillInstall(a.registry, filepath.Join(a.homePath, "skills"), a.ReloadWorkspaceFiles)
 	a.ctxBuilder = NewContextBuilder(a.homePath, a.memory, skillsSummary)
 	a.ctxBuilder.SetWorkspace(a.workspacePath)

@@ -156,6 +156,13 @@ func (r *Registry) skillDirsFor(ctx context.Context) []string {
 	return r.skillDirs
 }
 
+func (r *Registry) disabledSkillsFor(ctx context.Context) map[string]bool {
+	if ts := r.turnState(ctx); ts != nil && ts.DisabledSkills != nil {
+		return ts.DisabledSkills
+	}
+	return r.disabledSkills
+}
+
 func (r *Registry) turnFailureStateFor(ctx context.Context) *turnFailureState {
 	if ts := r.turnState(ctx); ts != nil && ts.failures != nil {
 		return ts.failures
@@ -195,6 +202,7 @@ type TurnState struct {
 	WorkingDir     string
 	Executor       sandbox.Executor
 	SkillDirs      []string
+	DisabledSkills map[string]bool
 	SkillsSummary  string
 	failures       *turnFailureState
 }
@@ -292,8 +300,9 @@ type Registry struct {
 	// envProvider + skillDirs cache the skill-env injection wiring set
 	// at agent boot so exec/host_exec can inject per-skill env while
 	// still resolving the active skill directories from TurnState.
-	envProvider SkillEnvProvider
-	skillDirs   []string
+	envProvider    SkillEnvProvider
+	skillDirs      []string
+	disabledSkills map[string]bool
 	// shellMgr owns every `exec(run_in_background=true)` shell so the
 	// agent can later read their output via bash_output and terminate
 	// them via kill_shell. Sessions outlive individual turns; they die
