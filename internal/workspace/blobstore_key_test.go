@@ -190,6 +190,20 @@ func TestCatalogBackedStoreReadsAggregateSessionPath(t *testing.T) {
 	}
 }
 
+func TestCatalogStoreProjectTreeListArgsMatchDialectPlaceholders(t *testing.T) {
+	view := ViewRef{Kind: ViewKindProjectTree, AgentID: "agent-1", ProjectID: "project-1", SessionID: "session-1"}
+
+	pg := (&CatalogStore{dialect: "postgres"}).projectTreeListArgs(view)
+	if len(pg) != 5 {
+		t.Fatalf("postgres project tree list args = %d, want 5", len(pg))
+	}
+
+	sqlite := (&CatalogStore{dialect: "sqlite"}).projectTreeListArgs(view)
+	if len(sqlite) != 6 {
+		t.Fatalf("sqlite project tree list args = %d, want 6", len(sqlite))
+	}
+}
+
 func TestSnapshotStorageKeyUsesWorkspaceRootRelativeViewPath(t *testing.T) {
 	key := snapshotStorageKey(
 		ViewRef{

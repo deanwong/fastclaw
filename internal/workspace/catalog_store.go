@@ -196,7 +196,7 @@ func (c *CatalogStore) listFilesForView(ctx context.Context, view ViewRef) ([]Fi
 			    OR (f.scope_kind = ` + c.ph(4) + ` AND (` + c.ph(5) + ` = '' OR f.session_id = ` + c.ph(5) + `))
 			  )
 			ORDER BY f.scope_kind, f.logical_path`
-		args = []any{view.AgentID, view.ProjectID, string(ScopeKindProjectRoot), string(ScopeKindProjectSession), view.SessionID, view.SessionID}
+		args = c.projectTreeListArgs(view)
 	case ViewKindSession:
 		q = `SELECT f.id, f.agent_id, f.scope_kind, f.project_id, f.session_id, f.logical_path, f.display_name,
 				f.current_blob_id, b.size_bytes, b.content_type, b.sha256,
@@ -231,6 +231,14 @@ func (c *CatalogStore) listFilesForView(ctx context.Context, view ViewRef) ([]Fi
 		out = append(out, *rec)
 	}
 	return out, rows.Err()
+}
+
+func (c *CatalogStore) projectTreeListArgs(view ViewRef) []any {
+	args := []any{view.AgentID, view.ProjectID, string(ScopeKindProjectRoot), string(ScopeKindProjectSession), view.SessionID}
+	if c.dialect != "postgres" {
+		args = append(args, view.SessionID)
+	}
+	return args
 }
 
 func (c *CatalogStore) listEvents(ctx context.Context, scope ScopeRef, since int64) ([]ScopeEventRecord, error) {
