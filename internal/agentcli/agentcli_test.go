@@ -513,9 +513,9 @@ func TestParseValueTypes(t *testing.T) {
 
 func TestSettingKeyRouting(t *testing.T) {
 	cases := []struct {
-		key           string
-		ns            string
-		path          []string
+		key            string
+		ns             string
+		path           []string
 		wantAgentScope bool
 	}{
 		{"model", "agents.defaults", []string{"model"}, true},
@@ -552,5 +552,31 @@ func TestSettingKeyRouting(t *testing.T) {
 	}
 	if _, _, _, err := settingKey("bindings.list"); err == nil {
 		t.Error("bindings.* must not be exposed through generic config set")
+	}
+}
+
+func TestSystemConfigDoesNotRequireAgent(t *testing.T) {
+	st := freshStore(t)
+
+	if err := SetSystemConfig(context.Background(), st, "skills.entries.camoufox-cli.enabled", "false"); err != nil {
+		t.Fatalf("set system config: %v", err)
+	}
+	got, err := GetSystemConfig(context.Background(), st, "skills.entries.camoufox-cli.enabled")
+	if err != nil {
+		t.Fatalf("get system config: %v", err)
+	}
+	if got != false {
+		t.Fatalf("got %#v, want false", got)
+	}
+}
+
+func TestSystemConfigRejectsAgentScopedKeys(t *testing.T) {
+	st := freshStore(t)
+
+	if err := SetSystemConfig(context.Background(), st, "model", "openai/gpt-4o"); err == nil {
+		t.Fatal("expected agent-scoped set to fail")
+	}
+	if _, err := GetSystemConfig(context.Background(), st, "sandbox.enabled"); err == nil {
+		t.Fatal("expected agent-scoped get to fail")
 	}
 }

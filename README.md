@@ -299,6 +299,13 @@ System-wide (saved at `scope=system`):
 - `tools.providers`, `tools.categories`
 - `objectstore`, `taskqueue`, `heartbeat`, `memory`, `privacy`, `hooks`, `teams`
 
+System-wide keys can be written before any agent exists:
+
+```bash
+fastclaw config set skills.entries.camoufox-cli.enabled false
+fastclaw config get skills.entries
+```
+
 Provider configs live in `scope=system` and are addressed as
 `provider.<name>.<field>`:
 

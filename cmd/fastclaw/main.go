@@ -93,6 +93,7 @@ func main() {
 	}
 
 	rootCmd.AddCommand(gatewayCmd())
+	rootCmd.AddCommand(configCmd())
 	rootCmd.AddCommand(skillCmd())
 	rootCmd.AddCommand(versionCmd())
 	rootCmd.AddCommand(upgradeCmd())
