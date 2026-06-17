@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"sync"
@@ -40,7 +41,7 @@ func (f *fakeExecutor) WriteFile(ctx context.Context, p, c string) (string, erro
 	return "", nil
 }
 func (f *fakeExecutor) ListDir(ctx context.Context, path string) (string, error) { return "", nil }
-func (f *fakeExecutor) Backend() string                                           { return "fake" }
+func (f *fakeExecutor) Backend() string                                          { return "fake" }
 func (f *fakeExecutor) Close() error {
 	atomic.AddInt32(&f.closed, 1)
 	return nil
@@ -157,10 +158,16 @@ func TestLifecycle_IdleEviction(t *testing.T) {
 type fakeWorkspace struct {
 	mu      sync.Mutex
 	objects map[string]map[string][]byte // agentID → path → bytes
+	modTime map[string]map[string]time.Time
+	clock   time.Time
 }
 
 func newFakeWorkspace() *fakeWorkspace {
-	return &fakeWorkspace{objects: map[string]map[string][]byte{}}
+	return &fakeWorkspace{
+		objects: map[string]map[string][]byte{},
+		modTime: map[string]map[string]time.Time{},
+		clock:   time.Unix(1_700_000_000, 0).UTC(),
+	}
 }
 
 func (w *fakeWorkspace) put(agentID, path string, data []byte) {
@@ -169,7 +176,12 @@ func (w *fakeWorkspace) put(agentID, path string, data []byte) {
 	if _, ok := w.objects[agentID]; !ok {
 		w.objects[agentID] = map[string][]byte{}
 	}
+	if _, ok := w.modTime[agentID]; !ok {
+		w.modTime[agentID] = map[string]time.Time{}
+	}
+	w.clock = w.clock.Add(time.Second)
 	w.objects[agentID][path] = data
+	w.modTime[agentID][path] = w.clock
 }
 
 // scopeKey collapses (agent, session) into the per-test in-memory key.
@@ -205,15 +217,17 @@ func (w *fakeWorkspace) Stat(ctx context.Context, agentID, projectID, sessionID,
 	if !ok {
 		return nil, workspace.ErrNotFound
 	}
-	return &workspace.ObjectInfo{Path: p, Size: int64(len(data))}, nil
+	key := wsScopeKey(agentID, scopeForKey(projectID, sessionID))
+	return &workspace.ObjectInfo{Path: p, Size: int64(len(data)), ModTime: w.modTime[key][p]}, nil
 }
 
 func (w *fakeWorkspace) List(ctx context.Context, agentID, projectID, sessionID string) ([]workspace.ObjectInfo, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	var out []workspace.ObjectInfo
-	for p, data := range w.objects[wsScopeKey(agentID, scopeForKey(projectID, sessionID))] {
-		out = append(out, workspace.ObjectInfo{Path: p, Size: int64(len(data))})
+	key := wsScopeKey(agentID, scopeForKey(projectID, sessionID))
+	for p, data := range w.objects[key] {
+		out = append(out, workspace.ObjectInfo{Path: p, Size: int64(len(data)), ModTime: w.modTime[key][p]})
 	}
 	return out, nil
 }
@@ -303,6 +317,41 @@ func TestLifecycle_HydrateOnCreate(t *testing.T) {
 	}
 }
 
+func TestLifecycle_RehydratesWhenWorkspaceStoreChanges(t *testing.T) {
+	inner := newFakePool()
+	ws := newFakeWorkspace()
+	ws.put("dave", "existing.txt", []byte("old"))
+
+	lp := NewLifecyclePool(inner, 0, 0)
+	lp.SetWorkspace(ws)
+	lp.Start()
+	defer lp.CloseAll()
+
+	ex, _ := lp.Get(context.Background(), "dave", "", "session-1")
+	if _, err := ex.Exec(context.Background(), "ls /workspace", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	underlying := inner.live[poolKey("dave", "", "session-1")]
+	if underlying == nil {
+		t.Fatal("expected inner pool to hold the created executor")
+	}
+
+	const filename = "数智解决方案团队2023 Q1 OKR.pdf"
+	if err := ws.Put(context.Background(), "dave", "", "session-1", filename, bytes.NewReader([]byte("pdf")), 3, "application/pdf"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ex.Exec(context.Background(), "python read_pdf.py", time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	underlying.mu.Lock()
+	_, ok := underlying.writes[defaultSandboxRoot+"/"+filename]
+	underlying.mu.Unlock()
+	if !ok {
+		t.Fatalf("new workspace upload %q was not hydrated into the live sandbox", filename)
+	}
+}
+
 func mapKeys(m map[string]string) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
@@ -317,6 +366,15 @@ func mapKeys(m map[string]string) []string {
 type snapshottingExecutor struct {
 	fakeExecutor
 	files map[string][]byte
+	err   error
+}
+
+func (s *snapshottingExecutor) Exec(ctx context.Context, command string, timeout time.Duration) (string, error) {
+	atomic.AddInt32(&s.execs, 1)
+	if s.err != nil {
+		return "", s.err
+	}
+	return "ok", nil
 }
 
 func (s *snapshottingExecutor) SnapshotWorkspace(ctx context.Context) (map[string][]byte, error) {
@@ -392,10 +450,10 @@ func TestLifecycle_FlushOnEvict(t *testing.T) {
 func TestLifecycle_SyncSnapshotSkipsInternalMaterializedFiles(t *testing.T) {
 	ws := newFakeWorkspace()
 	files := map[string][]byte{
-		".session-marker":                 []byte("internal"),
-		".fastclaw-materialized-ready":    []byte("ok"),
-		"visible.md":                      []byte("visible"),
-		"nested/.session-marker":          []byte("nested marker is user content"),
+		".session-marker":              []byte("internal"),
+		".fastclaw-materialized-ready": []byte("ok"),
+		"visible.md":                   []byte("visible"),
+		"nested/.session-marker":       []byte("nested marker is user content"),
 	}
 	pool := newSnappingPool(files)
 
@@ -416,6 +474,28 @@ func TestLifecycle_SyncSnapshotSkipsInternalMaterializedFiles(t *testing.T) {
 	if _, err := ws.Get(context.Background(), "erin", "", "session-1", "nested/.session-marker"); err != nil {
 		t.Fatalf("expected nested user file to remain syncable: %v", err)
 	}
+}
+
+func TestLifecycle_FailedExecDoesNotDeleteMissingCatalogFiles(t *testing.T) {
+	ws := newFakeWorkspace()
+	const filename = "数智解决方案团队2023 Q1 OKR.pdf"
+	if err := ws.Put(context.Background(), "erin", "", "session-1", filename, bytes.NewReader([]byte("pdf")), 3, "application/pdf"); err != nil {
+		t.Fatal(err)
+	}
+	pool := newSnappingPool(map[string][]byte{})
+	pool.current.err = errors.New("no such file")
+
+	lp := NewLifecyclePool(pool, 0, 0)
+	lp.SetWorkspace(ws)
+
+	ex, _ := lp.Get(context.Background(), "erin", "", "session-1")
+	_, _ = ex.Exec(context.Background(), "python read_pdf.py", time.Second)
+
+	rc, err := ws.Get(context.Background(), "erin", "", "session-1", filename)
+	if err != nil {
+		t.Fatalf("failed exec deleted catalog file %q: %v", filename, err)
+	}
+	rc.Close()
 }
 
 // TestLifecycle_CloseAll stops the sweeper and tears down everything.
