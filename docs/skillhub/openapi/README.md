@@ -29,12 +29,27 @@ X-User-Id: <workcode>
 }
 ```
 
-下载接口还要求传 `clientId`，FastClaw 固定传：
+详情接口没有 request body：
+
+- `name` 使用路径参数。
+- `version` 使用 query 参数。
+- 工号仍然使用 `X-User-Id` header，不传 query/body `userId`。
+
+```text
+GET /ai_skillhub_service/api/v1/market/skills/{name}?version=<version>
+X-User-Id: <workcode>
+```
+
+下载接口的 OpenAPI 中也展示了外层 `requestBody` 字段，但实际 Java 服务端是 `@RequestBody SkillDownloadRequest requestBody`；`requestBody` 是方法参数名，不是 JSON 外层字段。FastClaw 调用时按 `SkillDownloadRequest` 本体发送：
 
 ```json
 {
-  "requestBody": {
-    "clientId": "FASTCLAW"
-  }
+  "clientId": "FASTCLAW"
 }
+```
+
+`skillName` 和 `version` 仍然使用路径参数：
+
+```text
+POST /ai_skillhub_service/api/v1/skills/download/{skillName}/{version}
 ```

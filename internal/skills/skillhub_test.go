@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -99,13 +100,40 @@ func TestNewSkillHubJSONRequestSendsWorkcodeHeaderOnly(t *testing.T) {
 	}
 }
 
+func TestSkillHubDetailRequestUsesVersionQueryAndWorkcodeHeader(t *testing.T) {
+	q := url.Values{}
+	q.Set("version", "1.2.3")
+	req, err := newSkillHubJSONRequest(
+		context.Background(),
+		http.MethodGet,
+		skillHubDetailPath+"/"+url.PathEscape("@ht-skills/weather-skill"),
+		q,
+		nil,
+		"W12345",
+	)
+	if err != nil {
+		t.Fatalf("newSkillHubJSONRequest: %v", err)
+	}
+	if got := req.Header.Get(skillHubUserIDHeader); got != "W12345" {
+		t.Fatalf("%s header = %q, want W12345", skillHubUserIDHeader, got)
+	}
+	if got := req.URL.Query().Get("version"); got != "1.2.3" {
+		t.Fatalf("version query = %q, want 1.2.3", got)
+	}
+	if got := req.URL.Query().Get("userId"); got != "" {
+		t.Fatalf("query userId = %q, want empty", got)
+	}
+	if req.Body != nil {
+		t.Fatalf("detail request should not have body")
+	}
+}
+
 func TestSkillHubDownloadRequestBodyIncludesClientID(t *testing.T) {
 	body := skillHubDownloadRequestBody()
-	requestBody, ok := body["requestBody"].(map[string]any)
-	if !ok {
-		t.Fatalf("requestBody missing or wrong type: %#v", body)
+	if _, ok := body["requestBody"]; ok {
+		t.Fatalf("download body should not wrap SkillDownloadRequest in requestBody: %#v", body)
 	}
-	if got := requestBody["clientId"]; got != skillHubClientID {
+	if got := body["clientId"]; got != skillHubClientID {
 		t.Fatalf("clientId = %v, want %s", got, skillHubClientID)
 	}
 }

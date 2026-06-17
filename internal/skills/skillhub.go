@@ -213,9 +213,7 @@ func DownloadSkillHub(ctx context.Context, name, version, workcode string) ([]by
 
 func skillHubDownloadRequestBody() map[string]any {
 	return map[string]any{
-		"requestBody": map[string]any{
-			"clientId": skillHubClientID,
-		},
+		"clientId": skillHubClientID,
 	}
 }
 

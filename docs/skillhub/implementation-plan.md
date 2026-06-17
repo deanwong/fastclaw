@@ -79,8 +79,8 @@ OpenAPI 文件已放到：
 
 ```text
 POST /ai_skillhub_service/api/v1/market/skills
-GET  /ai_skillhub_service/api/v1/market/skills/{name}?version=&userId=
-POST /ai_skillhub_service/api/v1/skills/download/{skillName}/{version}?userId=
+GET  /ai_skillhub_service/api/v1/market/skills/{name}?version=
+POST /ai_skillhub_service/api/v1/skills/download/{skillName}/{version}
 ```
 
 同事文档：
@@ -114,7 +114,7 @@ sequenceDiagram
 
   UI->>API: 安装技能 name/version/agent
   API->>Store: user_id -> workcode
-  API->>Hub: POST /skills/download/{name}/{version}?userId=workcode
+  API->>Hub: POST /skills/download/{name}/{version}，X-User-Id=workcode，body.clientId=FASTCLAW
   Hub-->>API: 技能包
   API->>FS: 解压到目标 skills 目录
   API->>FS: 校验 SKILL.md
