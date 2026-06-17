@@ -24,6 +24,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/buildinfo"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
 	"github.com/fastclaw-ai/fastclaw/internal/scope"
+	"github.com/fastclaw-ai/fastclaw/internal/skills"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 	"github.com/fastclaw-ai/fastclaw/internal/users"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
@@ -1224,6 +1225,11 @@ func (s *Server) handleAgentFile(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAgentReadable(w, r, id) {
 		return
 	}
+	if data, displayName, ok := s.tryReadSkillFileForRequest(r, id, fileID); ok {
+		setFileResponseHeaders(w, r, displayName)
+		_, _ = w.Write(data)
+		return
+	}
 	if s.workspace != nil {
 		file, rc, err := s.workspace.Files.OpenFile(r.Context(), fileID)
 		if err == nil {
@@ -1247,6 +1253,129 @@ func (s *Server) handleAgentFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonResponse(w, http.StatusServiceUnavailable, map[string]any{"error": "no workspace"})
+}
+
+// tryReadSkillFileForRequest serves chat-surfaced `skills/<name>/<rel>` files
+// from the caller's user-scope or the agent-scope skill store. Skill files are
+// not workspace catalog entries, so this is a narrow fallback before normal
+// workspace file resolution.
+func (s *Server) tryReadSkillFileForRequest(r *http.Request, agentID, logicalPath string) ([]byte, string, bool) {
+	skillName, rel, ok := skillPathParts(logicalPath)
+	if !ok {
+		return nil, "", false
+	}
+	for _, candidate := range s.skillFileCandidates(r, agentID, skillName) {
+		if s.workspaceStore != nil {
+			if err := skills.HydrateSkillsDown(r.Context(), s.workspaceStore, candidate.owner, candidate.rootDir); err != nil {
+				slog.Debug("skill bundle hydrate before file read failed",
+					"agent", agentID, "owner", candidate.owner, "skill", skillName, "error", err)
+			}
+		}
+		data, _, err := skills.ReadSkillDraftOrPublishedFile(
+			r.Context(),
+			s.workspaceStore,
+			candidate.owner,
+			skillName,
+			candidate.rootDir,
+			rel,
+		)
+		if err == nil {
+			return data, rel, true
+		}
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, workspace.ErrNotFound) {
+			slog.Debug("skill file read failed",
+				"agent", agentID, "owner", candidate.owner, "skill", skillName, "path", rel, "error", err)
+		}
+	}
+	return nil, "", false
+}
+
+// skillFileCandidate is one local skill root plus its matching workspace store
+// owner key. rootDir is the `.../skills` directory passed to the skills package.
+type skillFileCandidate struct {
+	owner   string
+	rootDir string
+}
+
+// skillFileCandidates returns readable skill stores in runtime precedence for
+// an agent file request: caller user-scope first, then this agent's own scope.
+// Global bundled skills are intentionally omitted because the chat attachment
+// links are produced for files the user or agent created/installed at runtime.
+func (s *Server) skillFileCandidates(r *http.Request, agentID, skillName string) []skillFileCandidate {
+	home, err := config.HomeDir()
+	if err != nil {
+		return nil
+	}
+	out := make([]skillFileCandidate, 0, 2)
+	if uid := s.effectiveUserID(r); uid != "" {
+		userRoot := filepath.Join(home, "users", uid, "skills")
+		if hasLocalSkillFile(userRoot, skillName) || hasRemoteSkill(s.workspaceStore, skills.UserSkillOwner(uid), skillName, r.Context()) {
+			out = append(out, skillFileCandidate{
+				owner:   skills.UserSkillOwner(uid),
+				rootDir: userRoot,
+			})
+		}
+	}
+	if agentHome, err := config.AgentHomeDir(agentID); err == nil {
+		agentRoot := filepath.Join(agentHome, "skills")
+		if hasLocalSkillFile(agentRoot, skillName) || hasRemoteSkill(s.workspaceStore, agentID, skillName, r.Context()) {
+			out = append(out, skillFileCandidate{owner: agentID, rootDir: agentRoot})
+		}
+	}
+	return out
+}
+
+// hasLocalSkillFile reports whether a skill has either a published local tree
+// or an active local draft. It avoids hydrating every request when the skill is
+// clearly absent from this node.
+func hasLocalSkillFile(rootDir, skillName string) bool {
+	if rootDir == "" || skillName == "" {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(rootDir, skillName, "SKILL.md")); err == nil {
+		return true
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(rootDir), ".skill-drafts", skillName, "files")); err == nil {
+		return true
+	}
+	return false
+}
+
+// hasRemoteSkill checks for the small marker objects that prove a skill exists
+// in the shared workspace store. The caller decides whether to hydrate/read it.
+func hasRemoteSkill(ws workspace.Store, owner, skillName string, ctx context.Context) bool {
+	if ws == nil || owner == "" || skillName == "" {
+		return false
+	}
+	if _, err := ws.Stat(ctx, owner, "", "", path.Join("skill-drafts", skillName, "draft.json")); err == nil {
+		return true
+	}
+	if _, err := ws.Stat(ctx, owner, "", "", path.Join("skill-bundles", skillName, "manifest.json")); err == nil {
+		return true
+	}
+	return false
+}
+
+// skillPathParts parses the skill-creator convention `skills/<skill>/<file>`.
+// It rejects absolute paths, bare directories, and suspicious skill names so the
+// file endpoint cannot be used as a generic filesystem reader.
+func skillPathParts(p string) (skillName, relPath string, ok bool) {
+	if filepath.IsAbs(p) {
+		return "", "", false
+	}
+	clean := filepath.ToSlash(filepath.Clean(p))
+	if clean == "skills" || !strings.HasPrefix(clean, "skills/") {
+		return "", "", false
+	}
+	rest := strings.TrimPrefix(clean, "skills/")
+	parts := strings.SplitN(rest, "/", 2)
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return "", "", false
+	}
+	if strings.Contains(parts[0], "..") {
+		return "", "", false
+	}
+	return parts[0], parts[1], true
 }
 
 func (s *Server) handleAgentFilePatch(w http.ResponseWriter, r *http.Request) {

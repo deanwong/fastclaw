@@ -25,6 +25,13 @@ const (
 	skillBundlesKeyPrefix = "skill-bundles"
 	skillDraftsKeyPrefix  = "skill-drafts"
 	localManifestName     = ".fastclaw-skill-manifest.json"
+
+	MaxSkillArchiveBytes  int64 = 64 << 20
+	MaxSkillUnpackedBytes int64 = 256 << 20
+	MaxSkillFileBytes     int64 = 32 << 20
+	MaxSkillMDBytes       int64 = 5 << 20
+	MaxSkillFileCount           = 5000
+	MaxSkillPathBytes           = 512
 )
 
 // BundleSource records where the published archive came from.
@@ -88,6 +95,9 @@ func draftFilesDir(rootDir, skillName string) string {
 func validateRelativePath(rel string) (string, error) {
 	rel = filepath.ToSlash(strings.TrimSpace(rel))
 	rel = strings.TrimPrefix(rel, "/")
+	if len(rel) > MaxSkillPathBytes {
+		return "", fmt.Errorf("relative path too long: %d bytes > %d", len(rel), MaxSkillPathBytes)
+	}
 	clean := filepath.Clean(filepath.FromSlash(rel))
 	if clean == "." || clean == "" {
 		return "", fmt.Errorf("empty relative path")
@@ -169,11 +179,12 @@ func buildSkillArchive(skillDir, skillName string, source BundleSource) (archive
 	if err != nil {
 		return "", BundleManifest{}, nil, err
 	}
-	cleanup = func() { _ = os.Remove(tmp.Name()) }
+	tmpName := tmp.Name()
+	cleanup = func() { _ = os.Remove(tmpName) }
 	defer func() {
 		if err != nil {
 			_ = tmp.Close()
-			cleanup()
+			_ = os.Remove(tmpName)
 		}
 	}()
 
@@ -201,10 +212,22 @@ func buildSkillArchive(skillDir, skillName string, source BundleSource) (archive
 		if rel == localManifestName {
 			return nil
 		}
+		if len(rel) > MaxSkillPathBytes {
+			return fmt.Errorf("skill %s path %s too long: %d bytes > %d", skillName, rel, len(rel), MaxSkillPathBytes)
+		}
+		if info.Size() > MaxSkillFileBytes {
+			return fmt.Errorf("skill %s file %s too large: %d bytes > %d", skillName, rel, info.Size(), MaxSkillFileBytes)
+		}
+		if rel == "SKILL.md" && info.Size() > MaxSkillMDBytes {
+			return fmt.Errorf("skill %s SKILL.md too large: %d bytes > %d", skillName, info.Size(), MaxSkillMDBytes)
+		}
 		files = append(files, rel)
 		return nil
 	}); err != nil {
 		return "", BundleManifest{}, nil, err
+	}
+	if len(files) > MaxSkillFileCount {
+		return "", BundleManifest{}, nil, fmt.Errorf("skill %s has too many files: %d > %d", skillName, len(files), MaxSkillFileCount)
 	}
 	sort.Strings(files)
 
@@ -240,6 +263,9 @@ func buildSkillArchive(skillDir, skillName string, source BundleSource) (archive
 			return "", BundleManifest{}, nil, err
 		}
 		unpacked += info.Size()
+		if unpacked > MaxSkillUnpackedBytes {
+			return "", BundleManifest{}, nil, fmt.Errorf("skill %s unpacked size too large: %d bytes > %d", skillName, unpacked, MaxSkillUnpackedBytes)
+		}
 		if rel == "SKILL.md" {
 			skillMDHash = hex.EncodeToString(fileHash.Sum(nil))
 		}
@@ -256,6 +282,9 @@ func buildSkillArchive(skillDir, skillName string, source BundleSource) (archive
 	stat, err := os.Stat(tmp.Name())
 	if err != nil {
 		return "", BundleManifest{}, nil, err
+	}
+	if stat.Size() > MaxSkillArchiveBytes {
+		return "", BundleManifest{}, nil, fmt.Errorf("skill %s archive too large: %d bytes > %d", skillName, stat.Size(), MaxSkillArchiveBytes)
 	}
 	manifest = BundleManifest{
 		SchemaVersion: 1,
@@ -283,7 +312,9 @@ func PublishSkillBundle(ctx context.Context, ws workspace.Store, owner, skillNam
 	if err != nil {
 		return nil, err
 	}
-	defer cleanup()
+	if cleanup != nil {
+		defer cleanup()
+	}
 
 	if ws != nil {
 		f, err := os.Open(archivePath)
@@ -302,6 +333,9 @@ func PublishSkillBundle(ctx context.Context, ws workspace.Store, owner, skillNam
 			return nil, err
 		}
 		if err := ws.Put(ctx, owner, "", "", bundleManifestKey(skillName), strings.NewReader(string(manifestBytes)), int64(len(manifestBytes)), "application/json"); err != nil {
+			if derr := ws.Delete(ctx, owner, "", "", bundleArchiveKey(skillName)); derr != nil && !errors.Is(derr, workspace.ErrNotFound) {
+				slog.Warn("cleanup orphan skill bundle failed", "owner", owner, "skill", skillName, "error", derr)
+			}
 			return nil, fmt.Errorf("put skill manifest %s: %w", skillName, err)
 		}
 	}
@@ -374,6 +408,8 @@ func extractSkillArchive(archivePath, targetDir string) error {
 	if err != nil {
 		return err
 	}
+	fileCount := 0
+	var unpacked int64
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -400,6 +436,12 @@ func extractSkillArchive(archivePath, targetDir string) error {
 				return err
 			}
 		case tar.TypeReg, tar.TypeRegA:
+			if hdr.Size > MaxSkillFileBytes {
+				return fmt.Errorf("archive entry %s too large: %d bytes > %d", hdr.Name, hdr.Size, MaxSkillFileBytes)
+			}
+			if rel == "SKILL.md" && hdr.Size > MaxSkillMDBytes {
+				return fmt.Errorf("archive SKILL.md too large: %d bytes > %d", hdr.Size, MaxSkillMDBytes)
+			}
 			if err := os.MkdirAll(filepath.Dir(destAbs), 0o755); err != nil {
 				return err
 			}
@@ -413,6 +455,14 @@ func extractSkillArchive(archivePath, targetDir string) error {
 			}
 			if err := out.Close(); err != nil {
 				return err
+			}
+			fileCount++
+			unpacked += hdr.Size
+			if fileCount > MaxSkillFileCount {
+				return fmt.Errorf("archive has too many files: %d > %d", fileCount, MaxSkillFileCount)
+			}
+			if unpacked > MaxSkillUnpackedBytes {
+				return fmt.Errorf("archive unpacked size too large: %d bytes > %d", unpacked, MaxSkillUnpackedBytes)
 			}
 		default:
 			return fmt.Errorf("unsupported archive entry %s", hdr.Name)
@@ -735,16 +785,17 @@ func ReadSkillDraftOrPublishedFile(ctx context.Context, ws workspace.Store, owne
 	if err != nil {
 		return nil, "", err
 	}
-	if ok, err := hydrateDraftFromStore(ctx, ws, owner, skillName, rootDir); err != nil {
-		return nil, "", err
-	} else if ok {
-		path := filepath.Join(draftFilesDir(rootDir, skillName), rel)
-		data, err := os.ReadFile(path)
-		return data, path, err
-	}
 	draftPath := filepath.Join(draftFilesDir(rootDir, skillName), rel)
 	if data, err := os.ReadFile(draftPath); err == nil {
 		return data, draftPath, nil
+	}
+	if _, statErr := os.Stat(filepath.Dir(draftPath)); os.IsNotExist(statErr) {
+		if ok, err := hydrateDraftFromStore(ctx, ws, owner, skillName, rootDir); err != nil {
+			return nil, "", err
+		} else if ok {
+			data, err := os.ReadFile(draftPath)
+			return data, draftPath, err
+		}
 	}
 	publishedPath := filepath.Join(rootDir, skillName, rel)
 	data, err := os.ReadFile(publishedPath)

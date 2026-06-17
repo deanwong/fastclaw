@@ -133,6 +133,63 @@ func TestFileServiceOverwriteReusesObjectKeyAndCatalogRows(t *testing.T) {
 	}
 }
 
+func TestFileServiceUploadResurrectsDeletedPathAndReusesObjectKey(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	st := openTestCatalogStore(t, root)
+	files := NewFileService(st, NewLocalBlobStore(filepath.Join(root, "blobs")))
+	scope := ScopeRef{Kind: ScopeKindAgentRoot, AgentID: "agent-1"}
+
+	first, err := files.Upload(ctx, scope, "skill-bundles/demo/bundle.tar.gz", []byte("v1"), "application/gzip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := files.DeleteFile(ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	second, err := files.Upload(ctx, scope, "skill-bundles/demo/bundle.tar.gz", []byte("v2"), "application/gzip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ID != first.ID {
+		t.Fatalf("expected resurrected upload to keep file id, got %s want %s", second.ID, first.ID)
+	}
+	if second.CurrentBlobID != first.CurrentBlobID {
+		t.Fatalf("expected resurrected upload to keep blob id, got %s want %s", second.CurrentBlobID, first.CurrentBlobID)
+	}
+
+	var fileCount, blobCount, liveCount int
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_files`).Scan(&fileCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_blobs`).Scan(&blobCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_files WHERE deleted_at IS NULL`).Scan(&liveCount); err != nil {
+		t.Fatal(err)
+	}
+	if fileCount != 1 || blobCount != 1 || liveCount != 1 {
+		t.Fatalf("expected one resurrected file/blob row, got files=%d blobs=%d live=%d", fileCount, blobCount, liveCount)
+	}
+
+	_, blob, err := files.GetFile(ctx, second.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, err := files.blobs.GetBlob(ctx, blob.StorageKey, blob.BackendVersionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "v2" {
+		t.Fatalf("expected resurrected blob content, got %q", string(data))
+	}
+}
+
 func TestFileServiceOpenFileUsesCatalogBackendVersionID(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()

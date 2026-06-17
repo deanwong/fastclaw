@@ -49,7 +49,7 @@ func (s *FileService) Upload(ctx context.Context, scope ScopeRef, logicalPath st
 	}
 	defer tx.Rollback()
 
-	existing, err := s.catalog.findFileByScopePath(ctx, tx, scope, logicalPath)
+	existing, err := s.catalog.findAnyFileByScopePath(ctx, tx, scope, logicalPath)
 	if err != nil && err != sql.ErrNoRows {
 		return nil, err
 	}

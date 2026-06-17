@@ -309,6 +309,10 @@ func (s *Server) handleUploadSkill(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if err := validateSkillZipLimits(zr.File, stripPrefix); err != nil {
+		jsonResponse(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 
 	skillDir := filepath.Join(targetDir, skillName)
 	if err := os.MkdirAll(skillDir, 0o755); err != nil {
@@ -469,6 +473,52 @@ func sanitizeSkillName(name string) string {
 		}
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// validateSkillZipLimits checks the normalized contents of an uploaded skill
+// before extraction. This keeps pathological packages from creating thousands
+// of local files only to be rejected later by bundle publishing.
+func validateSkillZipLimits(files []*zip.File, stripPrefix string) error {
+	var unpacked int64
+	fileCount := 0
+	for _, entry := range files {
+		name := entry.Name
+		if stripPrefix != "" {
+			if name == strings.TrimSuffix(stripPrefix, "/") || name == stripPrefix {
+				continue
+			}
+			if !strings.HasPrefix(name, stripPrefix) {
+				continue
+			}
+			name = strings.TrimPrefix(name, stripPrefix)
+		}
+		if name == "" || entry.FileInfo().IsDir() || entry.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		clean := filepath.ToSlash(filepath.Clean(name))
+		if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
+			continue
+		}
+		if len(clean) > skills.MaxSkillPathBytes {
+			return fmt.Errorf("skill file path too long: %d bytes > %d", len(clean), skills.MaxSkillPathBytes)
+		}
+		size := int64(entry.UncompressedSize64)
+		if size > skills.MaxSkillFileBytes {
+			return fmt.Errorf("skill file %s too large: %d bytes > %d", clean, size, skills.MaxSkillFileBytes)
+		}
+		if clean == "SKILL.md" && size > skills.MaxSkillMDBytes {
+			return fmt.Errorf("SKILL.md too large: %d bytes > %d", size, skills.MaxSkillMDBytes)
+		}
+		fileCount++
+		if fileCount > skills.MaxSkillFileCount {
+			return fmt.Errorf("skill has too many files: %d > %d", fileCount, skills.MaxSkillFileCount)
+		}
+		unpacked += size
+		if unpacked > skills.MaxSkillUnpackedBytes {
+			return fmt.Errorf("skill unpacked size too large: %d bytes > %d", unpacked, skills.MaxSkillUnpackedBytes)
+		}
+	}
+	return nil
 }
 
 // handleSearchSkills returns company SkillHub search results.

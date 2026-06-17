@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
+	"github.com/fastclaw-ai/fastclaw/internal/skills"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 	"github.com/fastclaw-ai/fastclaw/internal/users"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
@@ -107,6 +108,40 @@ func TestWorkspaceViewForRequestAllowsOwnerDraftSession(t *testing.T) {
 			t.Fatal("workspaceViewForRequest succeeded for non-owner draft session")
 		}
 	})
+}
+
+func TestHandleAgentFileReadsUserScopeSkillFile(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	t.Setenv("FASTCLAW_HOME", home)
+	s, st := newWorkspaceScopeTestServer(t, ctx)
+
+	const (
+		ownerID   = "u-owner"
+		agentID   = "agt-owner"
+		skillName = "daily-quote"
+	)
+	saveWorkspaceScopeAgent(t, ctx, st, agentID, ownerID)
+	root := filepath.Join(home, "users", ownerID, "skills")
+	if _, err := skills.WriteSkillDraftFile(ctx, nil, "", skillName, root, "SKILL.md", []byte("# daily quote\n")); err != nil {
+		t.Fatalf("WriteSkillDraftFile: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/agents/"+agentID+"/files/skills%2F"+skillName+"%2FSKILL.md", nil)
+	ident := auth.Identity{UserID: ownerID, Role: users.RoleUser, AuthMethod: "session"}
+	req = req.WithContext(auth.WithIdentity(req.Context(), ident))
+	req.SetPathValue("id", agentID)
+	req.SetPathValue("path", "skills/"+skillName+"/SKILL.md")
+	rr := httptest.NewRecorder()
+
+	s.handleAgentFile(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	if got := rr.Body.String(); got != "# daily quote\n" {
+		t.Fatalf("body = %q", got)
+	}
 }
 
 func newWorkspaceScopeTestServer(t *testing.T, ctx context.Context) (*Server, store.Store) {

@@ -3,9 +3,11 @@ package skills
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +46,26 @@ func TestPublishSkillBundleStoresArchiveAndManifest(t *testing.T) {
 	}
 }
 
+func TestPublishSkillBundleCleansArchiveWhenManifestPutFails(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	skillDir := filepath.Join(root, "demo")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# demo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws := newSkillMemoryStore()
+	ws.failPutPath = "skill-bundles/demo/manifest.json"
+	if _, err := PublishSkillBundle(ctx, ws, "owner-1", "demo", root, BundleSource{Type: "test"}); err == nil {
+		t.Fatal("PublishSkillBundle succeeded with failing manifest put")
+	}
+	if _, ok := ws.objects[ws.key("owner-1", "", "", "skill-bundles/demo/bundle.tar.gz")]; ok {
+		t.Fatal("bundle archive should be cleaned when manifest put fails")
+	}
+}
+
 func TestHydrateSkillBundlesRestoresTree(t *testing.T) {
 	ctx := context.Background()
 	srcRoot := t.TempDir()
@@ -73,6 +95,47 @@ func TestHydrateSkillBundlesRestoresTree(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dstRoot, "demo", localManifestName)); err != nil {
 		t.Fatalf("local manifest missing: %v", err)
+	}
+}
+
+func TestReadSkillDraftPrefersLocalDraftOverRemoteHydrate(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	ws := newSkillMemoryStore()
+	if _, err := WriteSkillDraftFile(ctx, ws, "owner-1", "demo", root, "SKILL.md", []byte("# demo\nremote")); err != nil {
+		t.Fatalf("WriteSkillDraftFile: %v", err)
+	}
+	localDraft := filepath.Join(draftFilesDir(root, "demo"), "SKILL.md")
+	if err := os.WriteFile(localDraft, []byte("# demo\nlocal"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	data, _, err := ReadSkillDraftOrPublishedFile(ctx, ws, "owner-1", "demo", root, "SKILL.md")
+	if err != nil {
+		t.Fatalf("ReadSkillDraftOrPublishedFile: %v", err)
+	}
+	if string(data) != "# demo\nlocal" {
+		t.Fatalf("read content = %q, want local draft", string(data))
+	}
+}
+
+func TestPublishSkillBundleRejectsTooManyFiles(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	skillDir := filepath.Join(root, "demo")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < MaxSkillFileCount+1; i++ {
+		name := filepath.Join(skillDir, "f"+strconv.Itoa(i)+".txt")
+		if i == 0 {
+			name = filepath.Join(skillDir, "SKILL.md")
+		}
+		if err := os.WriteFile(name, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := PublishSkillBundle(ctx, nil, "", "demo", root, BundleSource{Type: "test"}); err == nil || !strings.Contains(err.Error(), "too many files") {
+		t.Fatalf("PublishSkillBundle error = %v, want too many files", err)
 	}
 }
 
@@ -149,7 +212,8 @@ type skillMemoryObject struct {
 }
 
 type skillMemoryStore struct {
-	objects map[string]skillMemoryObject
+	objects     map[string]skillMemoryObject
+	failPutPath string
 }
 
 func newSkillMemoryStore() *skillMemoryStore {
@@ -161,6 +225,9 @@ func (s *skillMemoryStore) key(agentID, projectID, sessionID, path string) strin
 }
 
 func (s *skillMemoryStore) Put(ctx context.Context, agentID, projectID, sessionID, path string, r io.Reader, size int64, contentType string) error {
+	if s.failPutPath != "" && path == s.failPutPath {
+		return errors.New("forced put failure")
+	}
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return err

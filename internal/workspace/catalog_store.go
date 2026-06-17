@@ -90,6 +90,14 @@ func (c *CatalogStore) appendEvent(ctx context.Context, tx *sql.Tx, scope ScopeR
 }
 
 func (c *CatalogStore) findFileByScopePath(ctx context.Context, tx *sql.Tx, scope ScopeRef, logicalPath string) (*FileRecord, error) {
+	return c.findFileByScopePathWithDeleted(ctx, tx, scope, logicalPath, false)
+}
+
+func (c *CatalogStore) findAnyFileByScopePath(ctx context.Context, tx *sql.Tx, scope ScopeRef, logicalPath string) (*FileRecord, error) {
+	return c.findFileByScopePathWithDeleted(ctx, tx, scope, logicalPath, true)
+}
+
+func (c *CatalogStore) findFileByScopePathWithDeleted(ctx context.Context, tx *sql.Tx, scope ScopeRef, logicalPath string, includeDeleted bool) (*FileRecord, error) {
 	q := `SELECT f.id, f.agent_id, f.scope_kind, f.project_id, f.session_id, f.logical_path, f.display_name,
 			f.current_blob_id, b.size_bytes, b.content_type, b.sha256,
 			f.updated_at, f.created_at, f.deleted_at
@@ -97,7 +105,10 @@ func (c *CatalogStore) findFileByScopePath(ctx context.Context, tx *sql.Tx, scop
 		JOIN workspace_blobs b ON b.id = f.current_blob_id
 		WHERE f.agent_id = ` + c.ph(1) + ` AND f.scope_kind = ` + c.ph(2) + `
 		  AND f.project_id = ` + c.ph(3) + ` AND f.session_id = ` + c.ph(4) + `
-		  AND f.logical_path = ` + c.ph(5) + ` AND f.deleted_at IS NULL`
+		  AND f.logical_path = ` + c.ph(5)
+	if !includeDeleted {
+		q += ` AND f.deleted_at IS NULL`
+	}
 	row := tx.QueryRowContext(ctx, q, scope.AgentID, string(scope.Kind), scope.ProjectID, scope.SessionID, logicalPath)
 	return scanFileRecord(row)
 }
