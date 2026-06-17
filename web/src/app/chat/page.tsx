@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { getStatus, getChatHistory, getChatSessions, sendChatStream, type AgentInfo, type ChatHistoryMessage, type ChatStreamEvent } from "@/lib/api";
 import { useAgentName } from "@/hooks/use-agent-name";
+import { copyText } from "@/lib/utils";
 import { Bot, Send, Copy, Check, SquarePen, MessageSquare, Wrench, ChevronDown, ChevronRight } from "lucide-react";
 import { ChatMarkdown } from "@/components/chat-markdown";
 
@@ -299,8 +300,8 @@ export default function ChatPage() {
     }
   };
 
-  const handleCopy = (msg: ChatMessage) => {
-    navigator.clipboard.writeText(msg.content);
+  const handleCopy = async (msg: ChatMessage) => {
+    if (!(await copyText(msg.content))) return;
     setCopiedId(msg.id);
     setTimeout(() => setCopiedId(null), 1500);
   };

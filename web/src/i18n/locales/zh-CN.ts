@@ -344,6 +344,7 @@ export const zhCN: Messages = {
     rotateTitle: "轮换 API 密钥",
     rotateDescription: "此操作将使当前密钥失效并生成新密钥。",
     copyToken: "复制",
+    copyTokenFailed: "复制失败，请手动选择并复制令牌。",
     tokenCopied: "已复制！",
     newTokenNotice: "请立即复制 — 此令牌不会再次显示。",
     tokenIssued: "令牌已签发 — 请立即复制，此后不会再显示。",

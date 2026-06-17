@@ -63,6 +63,10 @@ interface AgentMeta {
   name: string;
 }
 
+function extractIssuedToken(res: { token?: string; key?: string; apikey?: { key?: string } }) {
+  return res.token || res.key || res.apikey?.key || "";
+}
+
 export default function ApikeysPage() {
   const { t, formatDateTime } = useLocale();
   const [keys, setKeys] = useState<ApiKey[]>([]);
@@ -113,7 +117,8 @@ export default function ApikeysPage() {
       setError(res.error);
       return;
     }
-    if (res.token) setShowToken({ id: res.apikey.id, token: res.token });
+    const issuedToken = extractIssuedToken(res);
+    if (issuedToken) setShowToken({ id: res.apikey.id, token: issuedToken });
     setCreateName("");
     setCreateType("user");
     setCreateAgents([]);
@@ -135,7 +140,8 @@ export default function ApikeysPage() {
       setRotateTarget(null);
       return;
     }
-    if (res.token) setShowToken({ id, token: res.token });
+    const issuedToken = extractIssuedToken(res);
+    if (issuedToken) setShowToken({ id, token: issuedToken });
     setRotateTarget(null);
     refresh();
   }
@@ -163,9 +169,13 @@ export default function ApikeysPage() {
 
   async function copyToken() {
     if (!showToken) return;
-    await navigator.clipboard.writeText(showToken.token);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+    try {
+      await navigator.clipboard.writeText(showToken.token);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setError(t("apikeys.copyTokenFailed"));
+    }
   }
 
   function openCreateDialog() {
