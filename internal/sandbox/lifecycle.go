@@ -34,13 +34,13 @@ type LifecyclePool struct {
 	sweep   time.Duration
 
 	mu sync.Mutex
-	// Both maps are keyed on poolKey(agentID, sessionID) so per-session
-	// sandboxes are tracked independently. lastUsed drives idle eviction;
-	// hydrated tracks whether we've already copied workspace.Store
-	// contents into this sandbox (drops to false on eviction so the next
-	// lazy-creation re-hydrates from the durable store).
-	lastUsed map[string]time.Time
-	hydrated map[string]bool
+	// These maps are keyed on poolKey(agentID, projectID, sessionID) so
+	// per-scope sandboxes are tracked independently. lastUsed drives idle
+	// eviction; hydratedAt tracks the workspace.Store watermark copied into
+	// this sandbox (drops on eviction so the next lazy-creation re-hydrates
+	// from the durable store).
+	lastUsed   map[string]time.Time
+	hydratedAt map[string]time.Time
 	// scopes maps the same composite key back to (agentID, sessionID) so
 	// flush + release paths can talk to the right workspace scope without
 	// re-parsing the key.
@@ -73,14 +73,14 @@ func NewLifecyclePool(inner ExecutorPool, idleTTL, sweep time.Duration) *Lifecyc
 		sweep = 30 * time.Second
 	}
 	return &LifecyclePool{
-		inner:    inner,
-		idleTTL:  idleTTL,
-		sweep:    sweep,
-		lastUsed: make(map[string]time.Time),
-		hydrated: make(map[string]bool),
-		scopes:   make(map[string]sandboxScope),
-		stopCh:   make(chan struct{}),
-		done:     make(chan struct{}),
+		inner:      inner,
+		idleTTL:    idleTTL,
+		sweep:      sweep,
+		lastUsed:   make(map[string]time.Time),
+		hydratedAt: make(map[string]time.Time),
+		scopes:     make(map[string]sandboxScope),
+		stopCh:     make(chan struct{}),
+		done:       make(chan struct{}),
 	}
 }
 
@@ -151,7 +151,7 @@ func (p *LifecyclePool) evictIdle() {
 	for _, sc := range toEvict {
 		k := poolKey(sc.agentID, sc.projectID, sc.sessionID)
 		delete(p.lastUsed, k)
-		delete(p.hydrated, k)
+		delete(p.hydratedAt, k)
 		delete(p.scopes, k)
 	}
 	p.mu.Unlock()
@@ -183,14 +183,20 @@ func (p *LifecyclePool) flushIfSupported(sc sandboxScope) {
 	if err != nil {
 		return
 	}
-	p.syncSnapshot(context.Background(), sc, ex, "evict")
+	p.syncSnapshot(context.Background(), sc, ex, "evict", true)
 }
 
 // syncSnapshot does the actual snapshot+diff+Put+Delete work. Pulled out of
 // flushIfSupported so post-exec sync (lazyExecutor.Exec) can reuse it
 // without re-fetching the executor through the inner pool. `cause` is a
 // log tag so we can tell evict-flushes from per-exec syncs in slog.
-func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Executor, cause string) {
+//
+// allowDelete is deliberately false after a failed exec. In that state the
+// sandbox may be missing files because hydrate has not caught up yet, or the
+// command failed before it could observe the expected path. Treating a missing
+// snapshot entry as a user delete would erase the durable catalog record for a
+// file the user just uploaded.
+func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Executor, cause string, allowDelete bool) {
 	if p.workspace == nil {
 		return
 	}
@@ -231,20 +237,38 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 	// catalog record whose path is absent from the snapshot was deleted
 	// inside the sandbox (e.g. `rm /workspace/my-docs/space-facts.md`).
 	// Without this step the workspace panel shows ghost entries forever.
-	existing, listErr := p.workspace.List(ctx, sc.agentID, sc.projectID, sc.sessionID)
-	if listErr == nil {
-		deleted := 0
-		for _, obj := range existing {
-			if _, stillPresent := files[obj.Path]; !stillPresent {
-				if err := p.workspace.Delete(ctx, sc.agentID, sc.projectID, sc.sessionID, obj.Path); err != nil {
-					slog.Warn("sandbox sync: delete failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", obj.Path, "error", err)
-					continue
+	if allowDelete {
+		existing, listErr := p.workspace.List(ctx, sc.agentID, sc.projectID, sc.sessionID)
+		if listErr == nil {
+			deleted := 0
+			for _, obj := range existing {
+				if _, stillPresent := files[obj.Path]; !stillPresent {
+					if p.catalogFileNewerThanHydrate(sc, obj) {
+						slog.Warn("sandbox sync: skipped deleting file newer than sandbox hydrate", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", obj.Path, "mod_time", obj.ModTime)
+						continue
+					}
+					if err := p.workspace.Delete(ctx, sc.agentID, sc.projectID, sc.sessionID, obj.Path); err != nil {
+						slog.Warn("sandbox sync: delete failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", obj.Path, "error", err)
+						continue
+					}
+					deleted++
 				}
-				deleted++
+			}
+			if deleted > 0 {
+				slog.Info("sandbox sync: removed deleted files from catalog", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "files", deleted)
+			}
+		}
+	} else {
+		deleted := 0
+		if existing, listErr := p.workspace.List(ctx, sc.agentID, sc.projectID, sc.sessionID); listErr == nil {
+			for _, obj := range existing {
+				if _, stillPresent := files[obj.Path]; !stillPresent {
+					deleted++
+				}
 			}
 		}
 		if deleted > 0 {
-			slog.Info("sandbox sync: removed deleted files from catalog", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "files", deleted)
+			slog.Warn("sandbox sync: skipped catalog delete after failed exec", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "files", deleted)
 		}
 	}
 
@@ -269,7 +293,7 @@ func (p *LifecyclePool) Release(agentID, projectID, sessionID string) error {
 	k := poolKey(agentID, projectID, sessionID)
 	p.mu.Lock()
 	delete(p.lastUsed, k)
-	delete(p.hydrated, k)
+	delete(p.hydratedAt, k)
 	delete(p.scopes, k)
 	p.mu.Unlock()
 	return p.inner.Release(agentID, projectID, sessionID)
@@ -289,45 +313,118 @@ func (p *LifecyclePool) CloseAll() {
 	p.inner.CloseAll()
 	p.mu.Lock()
 	p.lastUsed = make(map[string]time.Time)
-	p.hydrated = make(map[string]bool)
+	p.hydratedAt = make(map[string]time.Time)
 	p.scopes = make(map[string]sandboxScope)
 	p.mu.Unlock()
 }
 
-// inner fetches the underlying Executor, creating on first call. Separate
-// from Get() so lazyExecutor can update lastUsed each time. On first
-// creation (either fresh or post-eviction) it hydrates /workspace from the
-// configured workspace.Store so exec'd commands see the files that
-// write_file has produced in previous sessions.
+// getInner fetches the underlying Executor, creating on first call. Separate
+// from Get() so lazyExecutor can update lastUsed each time. It also keeps the
+// live sandbox's /workspace aligned with the durable workspace.Store: the
+// first call hydrates the sandbox, and later calls re-hydrate when the store's
+// newest file ModTime moves past the last hydrate watermark.
 func (p *LifecyclePool) getInner(ctx context.Context, sc sandboxScope) (Executor, error) {
 	k := poolKey(sc.agentID, sc.projectID, sc.sessionID)
 	p.mu.Lock()
-	needsHydrate := !p.hydrated[k]
+	lastHydrated, hasHydrated := p.hydratedAt[k]
 	p.lastUsed[k] = time.Now()
 	p.scopes[k] = sc
-	if needsHydrate {
-		p.hydrated[k] = true // set eagerly so a concurrent second call doesn't double-hydrate
-	}
 	p.mu.Unlock()
 
 	ex, err := p.inner.Get(ctx, sc.agentID, sc.projectID, sc.sessionID)
 	if err != nil {
-		// Roll back the hydrated flag so a retry will try again.
-		p.mu.Lock()
-		p.hydrated[k] = false
-		p.mu.Unlock()
 		return nil, err
 	}
-	// Skip the per-file fallback when the inner pool already pushed
-	// /workspace as part of its own bulk hydrate (E2B does this — one
-	// tar.gz over exec covers /skills and /workspace in one shot).
-	// Otherwise (docker), copy each object via ex.WriteFile.
-	if needsHydrate && p.workspace != nil {
-		if _, selfHydrates := p.inner.(workspaceAware); !selfHydrates {
+	if p.workspace != nil {
+		latest := p.workspaceWatermark(ctx, sc)
+		_, selfHydrates := p.inner.(workspaceAware)
+		switch {
+		case !hasHydrated:
+			slog.Debug("workspace hydrate watermark check",
+				"agent", sc.agentID,
+				"project", sc.projectID,
+				"session", sc.sessionID,
+				"has_hydrated", hasHydrated,
+				"last_hydrated", lastHydrated,
+				"latest_workspace", latest,
+				"self_hydrates", selfHydrates,
+				"action", "initial_hydrate")
+			if !selfHydrates {
+				hydrateWorkspace(ctx, p.workspace, ex, sc.agentID, sc.projectID, sc.sessionID, defaultSandboxRoot)
+			}
+			p.markHydrated(k, latest)
+		case latest.After(lastHydrated):
+			slog.Debug("workspace hydrate watermark check",
+				"agent", sc.agentID,
+				"project", sc.projectID,
+				"session", sc.sessionID,
+				"has_hydrated", hasHydrated,
+				"last_hydrated", lastHydrated,
+				"latest_workspace", latest,
+				"self_hydrates", selfHydrates,
+				"action", "rehydrate")
 			hydrateWorkspace(ctx, p.workspace, ex, sc.agentID, sc.projectID, sc.sessionID, defaultSandboxRoot)
+			p.markHydrated(k, latest)
+		default:
+			slog.Debug("workspace hydrate watermark check",
+				"agent", sc.agentID,
+				"project", sc.projectID,
+				"session", sc.sessionID,
+				"has_hydrated", hasHydrated,
+				"last_hydrated", lastHydrated,
+				"latest_workspace", latest,
+				"self_hydrates", selfHydrates,
+				"action", "skip")
 		}
 	}
 	return ex, nil
+}
+
+// workspaceWatermark returns the newest ModTime currently visible in the
+// durable workspace store for this sandbox scope. LifecyclePool uses it as a
+// cheap "has catalog changed since the sandbox was hydrated?" signal; exact
+// content comparison would require reading every blob on every tool call.
+func (p *LifecyclePool) workspaceWatermark(ctx context.Context, sc sandboxScope) time.Time {
+	if p.workspace == nil {
+		return time.Time{}
+	}
+	objs, err := p.workspace.List(ctx, sc.agentID, sc.projectID, sc.sessionID)
+	if err != nil {
+		slog.Warn("workspace hydrate watermark: list failed", "agent", sc.agentID, "project", sc.projectID, "session", sc.sessionID, "error", err)
+		return time.Time{}
+	}
+	var latest time.Time
+	for _, obj := range objs {
+		if obj.ModTime.After(latest) {
+			latest = obj.ModTime
+		}
+	}
+	return latest
+}
+
+// markHydrated records the catalog watermark that has been copied into the
+// live sandbox. A zero watermark is meaningful: it means the sandbox has been
+// checked against an empty or timestamp-less store, but future non-zero
+// workspace updates should still trigger a re-hydrate.
+func (p *LifecyclePool) markHydrated(k string, watermark time.Time) {
+	p.mu.Lock()
+	p.hydratedAt[k] = watermark
+	p.mu.Unlock()
+}
+
+// catalogFileNewerThanHydrate reports whether a catalog object was updated
+// after the sandbox's last successful hydrate. Such a file must not be deleted
+// merely because it is absent from a sandbox snapshot: absence can mean the
+// live sandbox has not seen a recent upload yet, not that the user deleted it.
+func (p *LifecyclePool) catalogFileNewerThanHydrate(sc sandboxScope, obj workspace.ObjectInfo) bool {
+	if obj.ModTime.IsZero() {
+		return false
+	}
+	k := poolKey(sc.agentID, sc.projectID, sc.sessionID)
+	p.mu.Lock()
+	watermark := p.hydratedAt[k]
+	p.mu.Unlock()
+	return !watermark.IsZero() && obj.ModTime.After(watermark)
 }
 
 // lazyExecutor is what Get() hands back. Each tool call routes through
@@ -363,7 +460,7 @@ func (l *lazyExecutor) Exec(ctx context.Context, command string, timeout time.Du
 	// covers both Docker (bind-mount walk) and E2B/Boxlite (tar-over-exec).
 	// Best-effort — never overrides the exec result.
 	if _, ok := ex.(WorkspaceSnapshotter); ok {
-		l.pool.syncSnapshot(ctx, l.scope, ex, "post-exec")
+		l.pool.syncSnapshot(ctx, l.scope, ex, "post-exec", execErr == nil)
 	}
 	return out, execErr
 }
