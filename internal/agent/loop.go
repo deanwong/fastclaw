@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/codeany-ai/open-agent-sdk-go/costtracker"
+	"github.com/google/uuid"
 
 	"go.opentelemetry.io/otel/trace"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/observability"
 	"github.com/fastclaw-ai/fastclaw/internal/privacy"
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
+	"github.com/fastclaw-ai/fastclaw/internal/requestctx"
 	"github.com/fastclaw-ai/fastclaw/internal/sandbox"
 	"github.com/fastclaw-ai/fastclaw/internal/scope"
 	"github.com/fastclaw-ai/fastclaw/internal/session"
@@ -196,6 +198,27 @@ func (a *Agent) bindSession(ctx context.Context, channel, sessionID, projectID s
 	}
 	ts.Executor = ex
 	return ts
+}
+
+func requestIDForMessage(msg bus.InboundMessage) string {
+	if msg.MessageID != "" {
+		return msg.MessageID
+	}
+	return uuid.NewString()
+}
+
+func (a *Agent) bindRequestLogContext(ctx context.Context, msg bus.InboundMessage, chatterUID string) (context.Context, string) {
+	requestID := requestIDForMessage(msg)
+	return requestctx.WithMeta(ctx, requestctx.Meta{
+		RequestID: requestID,
+		AgentID:   a.agentID,
+		AgentName: a.name,
+		Channel:   msg.Channel,
+		ChatID:    msg.ChatID,
+		Chatter:   chatterUID,
+		ProjectID: msg.ProjectID,
+		SessionID: msg.ChatID,
+	}), requestID
 }
 
 func (a *Agent) scopeWorkingDir(ctx context.Context, projectID, sessionID string) string {
@@ -1851,6 +1874,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	}
 
 	chatterUID := a.chatterUserID(msg)
+	ctx, requestID := a.bindRequestLogContext(ctx, msg, chatterUID)
 	// Tag ctx so the sandbox layer can bind-mount this chatter's
 	// per-user skills dir into the container at /root/.agents/skills
 	// (where `npx skills add -g -y` writes). Tagging happens before
@@ -1867,7 +1891,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	// refreshSkillsFromStore with the channel the request arrived on,
 	// to chase the "IM doesn't see agent skills" report.
 	slog.Info("turn: refreshing skills",
-		"agent", a.name, "channel", msg.Channel, "chat_id", msg.ChatID, "user", chatterUID)
+		"agent", a.name, "channel", msg.Channel, "chat_id", msg.ChatID, "request_id", requestID, "chatter", chatterUID)
 	skillsSummary, skillDirs, disabledSkills := a.refreshSkillsFromStoreWithContext(ctx, chatterUID, "turn_start")
 	sess := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
 	// Bind chatter onto sess. Session.ctx() builds its own
@@ -1881,6 +1905,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	// wired) the executor used by exec/read_file/list_dir is tied to a
 	// session-private container.
 	turnState := a.bindSession(ctx, msg.Channel, msg.ChatID, msg.ProjectID)
+	turnState.RequestID = requestID
 	turnState.CallerIsAdmin = a.isAdminChatter(msg)
 	turnState.GoalSessionKey = sess.SessionKey()
 	turnState.ChatterUserID = chatterUID
@@ -2687,12 +2712,13 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	}
 
 	chatterUID := a.chatterUserID(msg)
+	ctx, requestID := a.bindRequestLogContext(ctx, msg, chatterUID)
 	ctx = sandbox.WithUserID(ctx, chatterUID)
 	// Tag ctx so DBStore session writes stamp chatter_user_id — see
 	// the HandleMessage path for the rationale.
 	ctx = store.WithChatterUserID(ctx, chatterUID)
 	slog.Info("turn: refreshing skills",
-		"agent", a.name, "channel", msg.Channel, "chat_id", msg.ChatID, "user", chatterUID)
+		"agent", a.name, "channel", msg.Channel, "chat_id", msg.ChatID, "request_id", requestID, "chatter", chatterUID)
 	skillsSummary, skillDirs, disabledSkills := a.refreshSkillsFromStoreWithContext(ctx, chatterUID, "turn_start")
 	sess := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
 	// Bind chatter onto sess so its ctx() embeds WithChatterUserID
@@ -2700,6 +2726,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	// own fields, so the chatter has to live on sess itself.
 	sess.SetChatter(chatterUID)
 	turnState := a.bindSession(ctx, msg.Channel, msg.ChatID, msg.ProjectID)
+	turnState.RequestID = requestID
 	turnState.CallerIsAdmin = a.isAdminChatter(msg)
 	turnState.GoalSessionKey = sess.SessionKey()
 	turnState.ChatterUserID = chatterUID
