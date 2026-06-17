@@ -20,6 +20,7 @@ interface UserPickerProps {
   onRemoveUser: (userId: string) => void;
   helpText?: string;
   className?: string;
+  maxVisibleSelected?: number;
 }
 
 export function UserPicker({
@@ -35,11 +36,18 @@ export function UserPicker({
   onRemoveUser,
   helpText,
   className,
+  maxVisibleSelected = 80,
 }: UserPickerProps) {
   const knownUsersById = {
     ...selectedUsersById,
     ...Object.fromEntries(searchResults.map((user) => [user.id, user])),
   };
+
+  const visibleSelectedIds =
+    selectedIds.length > maxVisibleSelected
+      ? selectedIds.slice(0, maxVisibleSelected)
+      : selectedIds;
+  const hiddenSelectedCount = selectedIds.length - visibleSelectedIds.length;
 
   return (
     <div className={cn("space-y-3", className)}>
@@ -85,33 +93,40 @@ export function UserPicker({
         {selectedIds.length === 0 ? (
           <p className="text-sm text-muted-foreground">{emptySelectedText}</p>
         ) : (
-          <div className="flex flex-wrap gap-2">
-            {selectedIds.map((userId) => {
-              const user = knownUsersById[userId];
-              return (
-                <span
-                  key={userId}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-1 text-xs"
-                >
-                  <span className="max-w-[220px] truncate">
-                    {user?.displayName || user?.username || userId}
-                  </span>
-                  <span className="font-mono text-muted-foreground">
-                    {userId}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    className="size-4 rounded-sm"
-                    onClick={() => onRemoveUser(userId)}
-                    aria-label={`Remove ${userId}`}
+          <div className="max-h-40 overflow-y-auto rounded-md border border-border bg-background p-2">
+            <div className="flex flex-wrap gap-2">
+              {visibleSelectedIds.map((userId) => {
+                const user = knownUsersById[userId];
+                return (
+                  <span
+                    key={userId}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-1 text-xs"
                   >
-                    <X className="size-3" />
-                  </Button>
+                    <span className="max-w-[220px] truncate">
+                      {user?.displayName || user?.username || userId}
+                    </span>
+                    <span className="font-mono text-muted-foreground">
+                      {userId}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      className="size-4 rounded-sm"
+                      onClick={() => onRemoveUser(userId)}
+                      aria-label={`Remove ${userId}`}
+                    >
+                      <X className="size-3" />
+                    </Button>
+                  </span>
+                );
+              })}
+              {hiddenSelectedCount > 0 && (
+                <span className="inline-flex items-center rounded-md border border-dashed border-border px-2 py-1 text-xs text-muted-foreground">
+                  +{hiddenSelectedCount} more
                 </span>
-              );
-            })}
+              )}
+            </div>
           </div>
         )}
       </div>
