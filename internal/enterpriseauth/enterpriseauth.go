@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 
@@ -203,6 +205,7 @@ func (r *PlainHeaderResolver) Resolve(req *http.Request) (string, bool, error) {
 	if workcode == "" {
 		return "", true, fmt.Errorf("enterpriseauth: empty %s header", r.headerName)
 	}
+	slog.Info("enterprise auth workcode resolved", resolverLogAttrs(req, r.headerName, workcode)...)
 	return workcode, true, nil
 }
 
@@ -240,7 +243,51 @@ func (r *EncryptedHeaderResolver) Resolve(req *http.Request) (string, bool, erro
 	if err != nil {
 		return "", true, err
 	}
+	slog.Info("enterprise auth workcode resolved", resolverLogAttrs(req, r.headerName, workcode)...)
 	return workcode, true, nil
+}
+
+func resolverLogAttrs(req *http.Request, headerName, workcode string) []any {
+	attrs := []any{
+		"workcode", workcode,
+		"header", headerName,
+	}
+	if req == nil {
+		return attrs
+	}
+	if ip := clientIP(req); ip != "" {
+		attrs = append(attrs, "client_ip", ip)
+	}
+	if req.RemoteAddr != "" {
+		attrs = append(attrs, "remote_addr", req.RemoteAddr)
+	}
+	if userAgent := strings.TrimSpace(req.UserAgent()); userAgent != "" {
+		attrs = append(attrs, "user_agent", userAgent)
+	}
+	return attrs
+}
+
+func clientIP(req *http.Request) string {
+	if req == nil {
+		return ""
+	}
+	for _, header := range []string{"X-Forwarded-For", "X-Real-IP"} {
+		value := strings.TrimSpace(req.Header.Get(header))
+		if value == "" {
+			continue
+		}
+		if header == "X-Forwarded-For" {
+			value = strings.TrimSpace(strings.Split(value, ",")[0])
+		}
+		if value != "" {
+			return value
+		}
+	}
+	host, _, err := net.SplitHostPort(req.RemoteAddr)
+	if err == nil {
+		return host
+	}
+	return strings.TrimSpace(req.RemoteAddr)
 }
 
 func decryptGatewayWorkcode(encryptedWorkcode, secretKey string) (string, error) {
