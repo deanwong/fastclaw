@@ -105,6 +105,11 @@ export default function AgentSkillsPage() {
     fetchSkills();
   }, [fetchSkills]);
 
+  const visibleSkills = useMemo(
+    () => skills.filter((skill) => skillEntries[skill.name]?.enabled !== false),
+    [skills, skillEntries],
+  );
+
   const handleDelete = async () => {
     if (!deleteTarget) return;
     await deleteAgentSkill(agentId, deleteTarget);
@@ -196,7 +201,7 @@ export default function AgentSkillsPage() {
             <Skeleton key={i} className="h-40" />
           ))}
         </div>
-      ) : skills.length === 0 ? (
+      ) : visibleSkills.length === 0 ? (
         <div className="rounded-lg border border-border bg-card">
           <div className="flex flex-col items-center justify-center py-16">
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 mb-4">
@@ -216,7 +221,7 @@ export default function AgentSkillsPage() {
         </div>
       ) : (
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {skills.map((skill) => (
+          {visibleSkills.map((skill) => (
             <div
               key={skill.name}
               className="group rounded-lg border border-border bg-card p-5 transition-colors hover:bg-muted/50"
@@ -268,8 +273,7 @@ export default function AgentSkillsPage() {
               <p className="text-sm text-muted-foreground line-clamp-2">
                 {skill.description || t("agent.skills.noDescription")}
               </p>
-              {(skillEntries[skill.name]?.apiKey ||
-                Object.keys(skillEntries[skill.name]?.env || {}).length > 0) && (
+              {isSkillEntryConfigured(skillEntries[skill.name]) && (
                 <div className="mt-2 inline-flex items-center gap-1 text-[10px] text-emerald-500">
                   <Check className="h-3 w-3" />
                   {t("agent.skills.configured")}
@@ -446,6 +450,12 @@ export default function AgentSkillsPage() {
       />
     </div>
   );
+}
+
+function isSkillEntryConfigured(entry?: SkillEntryView) {
+  if (!entry || entry.enabled === false) return false;
+  if (entry.apiKey) return true;
+  return Object.values(entry.env || {}).some((value) => value.trim() !== "");
 }
 
 // ScopeBadge surfaces which loader layer a listed skill came from so
