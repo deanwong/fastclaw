@@ -323,6 +323,7 @@ export default function GroupsPage() {
                           },
                         }))
                       }
+                      maxVisibleSelected={80}
                     />
                   </div>
 
@@ -349,12 +350,12 @@ export default function GroupsPage() {
           if (!open) resetCreateState();
         }}
       >
-        <DialogContent>
+        <DialogContent className="max-h-[85vh] grid-rows-[auto_minmax(0,1fr)_auto]">
           <DialogHeader>
             <DialogTitle>{t("groups.newGroup")}</DialogTitle>
             <DialogDescription>{t("groups.createHint")}</DialogDescription>
           </DialogHeader>
-          <div className="space-y-4 py-2">
+          <div className="min-h-0 space-y-4 overflow-y-auto py-2 pr-1">
             <div className="space-y-2">
               <Label>{t("common.name")}</Label>
               <Input
@@ -381,6 +382,7 @@ export default function GroupsPage() {
                 onRemoveUser={(userId) =>
                   setNewMemberIds((prev) => prev.filter((id) => id !== userId))
                 }
+                maxVisibleSelected={40}
               />
             </div>
           </div>
