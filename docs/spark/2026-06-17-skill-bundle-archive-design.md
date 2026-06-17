@@ -24,7 +24,7 @@ Current relevant entry points:
 - Apply the archive model consistently to runtime global, agent, and user skills.
 - Keep bundled/preinstalled global skills as local files in the image or filesystem; they do not need workspace-store objects.
 - Make web upload, SkillHub install, and agent tool installs use the same persistence path.
-- Support a future edit workflow without repacking on every file change.
+- Support v1 skill editing through user-agent conversation without repacking on every file change.
 - Reduce S3 object count, catalog row count, and install/hydrate latency for asset-heavy skills.
 - Add enough observability to diagnose bundle install, hydrate, publish, and extraction failures.
 
@@ -163,45 +163,53 @@ Flow:
 
 This keeps the materialized view local and unpacked, while the catalog and object store contain only the bundle and manifest.
 
-## Edit Model
+## V1 Edit Model
 
-Future skill editing should use an explicit draft and publish boundary.
+V1 must support users modifying a skill through conversation, for example "帮我修改一下 SKILL.md". This requires an explicit draft and publish boundary in the first implementation, not a future-only product concept.
 
 Published skill:
 
 - Stored remotely as `manifest.json` plus `bundle.tar.gz`.
 - Hydrated into runtime local directories.
 - Used by agents during normal execution.
+- Not directly mutated by file tools.
 
 Draft skill:
 
 - Editable working copy.
 - Not used by runtime unless an explicit test or preview mode chooses it.
-- Can be stored locally or in a draft-specific workspace area.
+- Stored in a durable draft-specific workspace area so conversation-driven edits survive process restarts and multi-node routing.
 - Repacked only when the user or agent performs a publish action.
 
 This product boundary avoids repacking after every small edit and gives deterministic control over when a skill becomes live.
 
-Agent conversations that modify skill files, such as "帮我修改一下 SKILL.md", should modify the draft copy. They should not mutate the published runtime bundle directly. If a user wants the change to affect future agent turns, the system should publish the draft, which creates a new archive and manifest.
+Agent conversations that modify skill files should modify the draft copy. They should not mutate the published runtime bundle directly. If a user wants the change to affect future agent turns, the system should publish the draft, which creates a new archive and manifest.
 
 Recommended v1 behavior:
 
 - Runtime install and hydration use only archive bundles.
-- Editing can initially be disabled or limited to explicit draft directories.
-- When editing is enabled, product UI and agent tools should expose a publish action that calls the same `PublishSkillBundle` API.
+- Conversation-driven skill edits are enabled through draft directories.
+- When a user asks an agent to edit an installed skill, the tool layer resolves or creates a draft for that skill, writes changes into the draft, and returns that the skill has unpublished changes.
+- Product UI and agent tools expose a publish action that calls the same `PublishSkillBundle` API.
+- If a user asks the agent to "修改并发布", the agent may edit the draft and then publish in the same flow after validation.
+- If a user asks only to modify, the draft remains unpublished and the published runtime skill is unchanged.
 
-## Draft Storage
+## V1 Draft Storage
 
-If draft persistence is needed in v1, use a separate namespace so it does not mix with published runtime bundles:
+V1 should persist drafts in a separate namespace so they do not mix with published runtime bundles. Use one active draft per owner and skill:
 
 ```text
-<owner>/skill-drafts/<draftID>/draft.json
-<owner>/skill-drafts/<draftID>/files/...
+<owner>/skill-drafts/<skillName>/draft.json
+<owner>/skill-drafts/<skillName>/files/...
 ```
 
 Drafts may use per-file storage because draft editing optimizes for incremental writes, not runtime hydration. Published skills should still use archive storage. Draft namespaces should have file count, size, and TTL limits so abandoned drafts do not become unbounded workspace data.
 
-If draft persistence is not needed in v1, keep drafts local and treat publish as the first durable remote write.
+Draft identity should include owner, skill name, and a draft generation recorded in `draft.json`.
+
+The first edit of a published skill creates the draft by extracting the published bundle into the draft namespace. Later edits update draft files in place. Publish validates the draft, builds a new `bundle.tar.gz`, writes a new manifest, updates the local runtime skill directory, and clears or marks the draft as published.
+
+Agent file tools need a skill-edit mode so they can distinguish "edit a runtime workspace file" from "edit a skill draft". Direct writes to published hydrated skill directories should either be blocked or redirected to the corresponding draft.
 
 ## Error Handling
 
@@ -228,6 +236,8 @@ Add structured logs around archive lifecycle operations:
 - `skill bundle extracted`
 - `skill bundle hydrate complete|failed`
 - `skill bundle deleted`
+- `skill draft created`
+- `skill draft file written`
 - `skill draft published`
 
 Useful fields:
@@ -271,6 +281,9 @@ For E2B or other remote sandboxes, the agent runtime should hydrate bundles to t
 - Delete a skill and verify only bundle and manifest objects are deleted remotely, with local pruning on hydrate.
 - Install through web upload and through the agent SkillHub tool and verify both call the same archive persistence path.
 - Modify a skill through agent tooling and verify the change targets draft state until publish.
+- Modify a skill through conversation, restart the process or route to another node, and verify the draft is still available.
+- Publish a conversation-created draft and verify the published bundle and manifest are updated.
+- Attempt to write directly to a published hydrated skill directory and verify the operation is blocked or redirected to draft.
 - Verify bundled global skills passed through `keepLocal` are not pruned by runtime bundle hydration.
 - Verify validation rejects path traversal, absolute paths, missing `SKILL.md`, excessive file count, and excessive unpacked size.
 
@@ -284,11 +297,12 @@ Suggested rollout sequence:
 2. Add archive persistence APIs.
 3. Switch web upload and SkillHub install to publish bundles.
 4. Switch hydration and delete paths to bundle APIs.
-5. Switch agent file-tool skill modifications to draft/publish semantics or block direct published-skill mutation until draft support lands.
-6. Remove or quarantine old per-file skill sync APIs so new code cannot accidentally reintroduce per-file runtime skill storage.
+5. Add durable draft storage for one active draft per owner and skill.
+6. Switch agent file-tool skill modifications to draft/publish semantics and block direct published-skill mutation.
+7. Add publish flow from draft to archive bundle.
+8. Remove or quarantine old per-file skill sync APIs so new code cannot accidentally reintroduce per-file runtime skill storage.
 
 ## Open Review Points
 
-- Whether v1 should include durable draft storage, or defer draft persistence and only support archive publish.
 - Exact numeric package limits for archive bytes, unpacked bytes, and file count.
 - Whether runtime global skill installation should be exposed before the draft/publish product flow exists.
