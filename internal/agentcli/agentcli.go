@@ -586,9 +586,10 @@ func providerConfigFromOptions(ctx context.Context, st store.Store, providerName
 	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return config.ProviderConfig{}, err
 	}
-	apiBase := firstNonEmpty(opts.APIBase, existing.APIBase, preset.apiBase)
-	apiType := firstNonEmpty(opts.APIType, existing.APIType, preset.apiType)
-	authType := firstNonEmpty(opts.AuthType, existing.AuthType, preset.authType)
+	defaults := config.ApplyProviderDefaults(providerName, config.ProviderConfig{})
+	apiBase := firstNonEmpty(opts.APIBase, existing.APIBase, preset.apiBase, defaults.APIBase)
+	apiType := firstNonEmpty(opts.APIType, existing.APIType, preset.apiType, defaults.APIType)
+	authType := firstNonEmpty(opts.AuthType, existing.AuthType, preset.authType, defaults.AuthType)
 	apiKeyEnv := opts.APIKeyEnv
 	if apiKeyEnv == "" {
 		apiKeyEnv = preset.apiKeyEnv
@@ -613,7 +614,7 @@ func providerConfigFromOptions(ctx context.Context, st store.Store, providerName
 	if modelID != "" {
 		cfg.Models = appendModel(cfg.Models, modelID)
 	}
-	return cfg, nil
+	return config.ApplyProviderDefaults(providerName, cfg), nil
 }
 
 func firstNonEmpty(values ...string) string {
@@ -633,6 +634,10 @@ type providerDefaults struct {
 }
 
 func providerPreset(name string) providerDefaults {
+	defaults := config.ProviderDefaults(name)
+	if defaults.APIBase != "" || defaults.APIType != "" || defaults.AuthType != "" {
+		return providerDefaults{defaults.APIBase, defaults.APIType, defaults.AuthType, providerKeyEnv(name)}
+	}
 	switch strings.ToLower(name) {
 	case "anthropic":
 		return providerDefaults{"https://api.anthropic.com", "anthropic-messages", "api-key", "ANTHROPIC_API_KEY"}
@@ -653,6 +658,27 @@ func providerPreset(name string) providerDefaults {
 	}
 }
 
+func providerKeyEnv(name string) string {
+	switch strings.ToLower(name) {
+	case config.MaaSProviderKey():
+		return "FASTCLAW_MAAS_API_KEY"
+	case "anthropic":
+		return "ANTHROPIC_API_KEY"
+	case "openrouter":
+		return "OPENROUTER_API_KEY"
+	case "groq":
+		return "GROQ_API_KEY"
+	case "deepseek":
+		return "DEEPSEEK_API_KEY"
+	case "mistral":
+		return "MISTRAL_API_KEY"
+	case "openai":
+		return "OPENAI_API_KEY"
+	default:
+		return ""
+	}
+}
+
 func setProviderField(ctx context.Context, st store.Store, key, rawValue string) error {
 	parts := strings.Split(strings.TrimPrefix(key, "provider."), ".")
 	if len(parts) != 2 {
@@ -667,7 +693,7 @@ func setProviderField(ctx context.Context, st store.Store, key, rawValue string)
 		return err
 	} else {
 		preset := providerPreset(name)
-		pc = config.ProviderConfig{APIBase: preset.apiBase, APIType: preset.apiType, AuthType: preset.authType}
+		pc = config.ApplyProviderDefaults(name, config.ProviderConfig{APIBase: preset.apiBase, APIType: preset.apiType, AuthType: preset.authType})
 	}
 	switch field {
 	case "apiKeyEnv":

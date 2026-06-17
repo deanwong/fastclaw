@@ -11,11 +11,16 @@
 //	      per-(user, agent) (user=X, agent=Y)
 //
 // kind="provider": name is the provider key ("openai"). Inner rows
-//   replace outer entries entirely (no field-level merge).
+//
+//	replace outer entries entirely (no field-level merge).
+//
 // kind="channel":  name is the channel type ("telegram"). A disabled inner
-//   row erases the outer entry — lets a user opt out of a system-wide bot.
+//
+//	row erases the outer entry — lets a user opt out of a system-wide bot.
+//
 // kind="setting":  name is the namespace ("agents.defaults", "sandbox", …).
-//   Top-level keys merge field-wise; inner-scope keys win.
+//
+//	Top-level keys merge field-wise; inner-scope keys win.
 package scope
 
 import (
@@ -80,7 +85,7 @@ func Providers(ctx context.Context, st store.Store, userID, agentID string) (map
 	out := map[string]config.ProviderConfig{}
 	apply := func(rows []store.ConfigRecord) {
 		for _, r := range rows {
-			out[r.Name] = providerToConfig(r)
+			out[r.Name] = config.ApplyProviderDefaults(r.Name, providerToConfig(r))
 		}
 	}
 	// system layer
@@ -116,7 +121,7 @@ func Providers(ctx context.Context, st store.Store, userID, agentID string) (map
 	return out, nil
 }
 
-// AgentScopeProviders returns providers stored at (user='', agent=Y)
+// AgentScopeProviders returns providers stored at (user=”, agent=Y)
 // only — the agent's "official" rows, without system or user layers
 // merged in. Use this to overlay an agent's own rows on top of an
 // already system+user-merged view: re-running the full Providers walk
@@ -135,12 +140,12 @@ func AgentScopeProviders(ctx context.Context, st store.Store, agentID string) (m
 	}
 	out := make(map[string]config.ProviderConfig, len(rows))
 	for _, r := range rows {
-		out[r.Name] = providerToConfig(r)
+		out[r.Name] = config.ApplyProviderDefaults(r.Name, providerToConfig(r))
 	}
 	return out, nil
 }
 
-// UserScopeProviders returns providers stored at (user=X, agent='')
+// UserScopeProviders returns providers stored at (user=X, agent=”)
 // only — the user's personal rows, without the system layer. Used by
 // the foreign-agent path so a viewer can fall back to the owner's
 // provider credentials without dragging the owner's full merged view
@@ -159,7 +164,7 @@ func UserScopeProviders(ctx context.Context, st store.Store, userID string) (map
 	}
 	out := make(map[string]config.ProviderConfig, len(rows))
 	for _, r := range rows {
-		out[r.Name] = providerToConfig(r)
+		out[r.Name] = config.ApplyProviderDefaults(r.Name, providerToConfig(r))
 	}
 	return out, nil
 }
@@ -322,6 +327,7 @@ func SaveSetting(ctx context.Context, st store.Store, userID, agentID, namespace
 // SaveProvider upserts a kind="provider" row at the given (user, agent)
 // ownership.
 func SaveProvider(ctx context.Context, st store.Store, userID, agentID, name string, p config.ProviderConfig) error {
+	p = config.ApplyProviderDefaults(name, p)
 	rec := &store.ConfigRecord{
 		Kind:    store.KindProvider,
 		UserID:  userID,

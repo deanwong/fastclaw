@@ -272,6 +272,13 @@ export interface ConfigResponse {
   // value) to know whether the caller has overridden at user scope.
   meta?: {
     systemDefaultModel?: string;
+    maasProvider?: {
+      key?: string;
+      label?: string;
+      apiBase?: string;
+      apiType?: string;
+      authType?: string;
+    };
   };
 }
 
@@ -656,7 +663,7 @@ export async function getStatus(): Promise<StatusResponse> {
 }
 
 // Provider
-export async function testProvider(config: { apiBase: string; apiKey: string; model: string; apiType?: string; authType?: string }) {
+export async function testProvider(config: { name?: string; apiBase: string; apiKey: string; model: string; apiType?: string; authType?: string }) {
   const res = await apiFetch("/api/test-provider", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

@@ -100,6 +100,58 @@ func TestInitProviderPreflightRunsBeforeWrites(t *testing.T) {
 	}
 }
 
+func TestInitMaaSProviderUsesEnvAPIBase(t *testing.T) {
+	st := freshStore(t)
+	t.Setenv("FASTCLAW_MAAS_API_BASE", "https://maas.internal/v1")
+	t.Setenv("FASTCLAW_MAAS_API_KEY", "maas-key")
+
+	res, err := Init(context.Background(), st, "alpha", InitOptions{
+		Provider:  "maas",
+		Model:     "maas/corp-model",
+		APIKeyEnv: "FASTCLAW_MAAS_API_KEY",
+	})
+	if err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	rec, err := st.GetConfigByName(context.Background(), store.KindProvider, "", "", "maas")
+	if err != nil {
+		t.Fatalf("get provider: %v", err)
+	}
+	if rec.Data["apiBase"] != "https://maas.internal/v1" {
+		t.Fatalf("maas apiBase = %#v, want env default", rec.Data["apiBase"])
+	}
+	model, err := GetConfig(context.Background(), st, res.Agent.ID, "model")
+	if err != nil {
+		t.Fatalf("get model: %v", err)
+	}
+	if model != "maas/corp-model" {
+		t.Fatalf("model = %#v, want maas/corp-model", model)
+	}
+}
+
+func TestInitMaaSProviderUsesEnvProviderKey(t *testing.T) {
+	st := freshStore(t)
+	t.Setenv("FASTCLAW_MAAS_PROVIDER_KEY", "corp-maas")
+	t.Setenv("FASTCLAW_MAAS_API_BASE", "https://corp-maas.internal/v1")
+	t.Setenv("FASTCLAW_MAAS_API_KEY", "maas-key")
+
+	_, err := Init(context.Background(), st, "alpha", InitOptions{
+		Provider:  "corp-maas",
+		Model:     "corp-maas/corp-model",
+		APIKeyEnv: "FASTCLAW_MAAS_API_KEY",
+	})
+	if err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	rec, err := st.GetConfigByName(context.Background(), store.KindProvider, "", "", "corp-maas")
+	if err != nil {
+		t.Fatalf("get provider: %v", err)
+	}
+	if rec.Data["apiBase"] != "https://corp-maas.internal/v1" {
+		t.Fatalf("corp-maas apiBase = %#v, want env default", rec.Data["apiBase"])
+	}
+}
+
 func TestInitRejectsDuplicateName(t *testing.T) {
 	st := freshStore(t)
 

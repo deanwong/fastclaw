@@ -513,6 +513,13 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(blob, &out)
 	out["meta"] = map[string]any{
 		"systemDefaultModel": sysDefaults.Model,
+		"maasProvider": map[string]any{
+			"key":      config.MaaSProviderKey(),
+			"label":    config.MaaSProviderLabel(),
+			"apiBase":  config.ProviderDefaults(config.MaaSProviderKey()).APIBase,
+			"apiType":  config.ProviderDefaults(config.MaaSProviderKey()).APIType,
+			"authType": config.ProviderDefaults(config.MaaSProviderKey()).AuthType,
+		},
 	}
 	jsonResponse(w, http.StatusOK, out)
 }
@@ -605,6 +612,7 @@ func (s *Server) scopeForSave(r *http.Request) (string, string) {
 // --- /api/test-provider ---
 
 type testProviderRequest struct {
+	Name     string `json:"name"`
 	APIBase  string `json:"apiBase"`
 	APIKey   string `json:"apiKey"`
 	Model    string `json:"model"`
@@ -669,6 +677,7 @@ func (s *Server) handleTestStoredProvider(w http.ResponseWriter, r *http.Request
 		authType = *body.AuthType
 	}
 	jsonResponse(w, http.StatusOK, runProviderTest(r.Context(), testProviderRequest{
+		Name:     rec.Name,
 		APIBase:  apiBase,
 		APIKey:   pc.APIKey,
 		Model:    body.Model,
@@ -689,10 +698,16 @@ func (s *Server) handleTestStoredProvider(w http.ResponseWriter, r *http.Request
 // later 404 on. So after the request we also require the response to
 // look like a real Messages / ChatCompletion object.
 func runProviderTest(ctx context.Context, req testProviderRequest) map[string]any {
-	base := provider.NormalizeAPIBase(req.APIBase, req.APIType)
+	pc := config.ApplyProviderDefaults(reqProviderName(req), config.ProviderConfig{
+		APIBase:  req.APIBase,
+		APIKey:   req.APIKey,
+		APIType:  req.APIType,
+		AuthType: req.AuthType,
+	})
+	base := provider.NormalizeAPIBase(pc.APIBase, pc.APIType)
 	var testURL string
 	var body io.Reader
-	if req.APIType == "anthropic-messages" {
+	if pc.APIType == "anthropic-messages" {
 		testURL = base + "/v1/messages"
 		model := req.Model
 		if model == "" {
@@ -714,13 +729,13 @@ func runProviderTest(ctx context.Context, req testProviderRequest) map[string]an
 		return map[string]any{"ok": false, "error": err.Error()}
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	if req.APIType == "anthropic-messages" {
-		httpReq.Header.Set("x-api-key", req.APIKey)
+	if pc.APIType == "anthropic-messages" {
+		httpReq.Header.Set("x-api-key", pc.APIKey)
 		httpReq.Header.Set("anthropic-version", "2023-06-01")
-	} else if req.AuthType == "api-key" {
-		httpReq.Header.Set("api-key", req.APIKey)
+	} else if pc.AuthType == "api-key" {
+		httpReq.Header.Set("api-key", pc.APIKey)
 	} else {
-		httpReq.Header.Set("Authorization", "Bearer "+req.APIKey)
+		httpReq.Header.Set("Authorization", "Bearer "+pc.APIKey)
 	}
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(httpReq)
@@ -739,6 +754,16 @@ func runProviderTest(ctx context.Context, req testProviderRequest) map[string]an
 		return map[string]any{"ok": false, "error": err.Error()}
 	}
 	return map[string]any{"ok": true}
+}
+
+func reqProviderName(req testProviderRequest) string {
+	if strings.TrimSpace(req.Name) != "" {
+		return strings.TrimSpace(req.Name)
+	}
+	if idx := strings.IndexByte(req.Model, '/'); idx > 0 {
+		return req.Model[:idx]
+	}
+	return ""
 }
 
 // validateProviderTestBody confirms the 2xx body is a real Messages /

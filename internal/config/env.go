@@ -22,6 +22,7 @@ type EnvConfig struct {
 	EnterpriseAuth EnvEnterpriseAuth
 	Storage        EnvStorage
 	Sandbox        EnvSandbox
+	LLM            EnvLLM
 	Log            EnvLog
 	Observability  EnvObservability
 }
@@ -51,6 +52,12 @@ type EnvSandbox struct {
 	BoxliteClientID string // FASTCLAW_SANDBOX_BOXLITE_CLIENT_ID — default "default"
 	BoxliteKey      string // BOXLITE_API_KEY — apikey sent as Authorization: Bearer
 	BoxlitePrefix   string // FASTCLAW_SANDBOX_BOXLITE_PREFIX — workspace prefix, default "default"
+}
+
+type EnvLLM struct {
+	MaaSProviderKey   string // FASTCLAW_MAAS_PROVIDER_KEY — provider key for the built-in company MaaS provider
+	MaaSProviderLabel string // FASTCLAW_MAAS_PROVIDER_LABEL — dashboard label for the built-in company MaaS provider
+	MaaSAPIBase       string // FASTCLAW_MAAS_API_BASE — apiBase for the built-in company MaaS provider
 }
 
 type EnvLog struct {
@@ -143,6 +150,16 @@ func LoadEnv() *EnvConfig {
 	}
 	if v := os.Getenv("FASTCLAW_SANDBOX_BOXLITE_PREFIX"); v != "" {
 		cfg.Sandbox.BoxlitePrefix = v
+	}
+
+	if v := os.Getenv("FASTCLAW_MAAS_API_BASE"); v != "" {
+		cfg.LLM.MaaSAPIBase = v
+	}
+	if v := os.Getenv("FASTCLAW_MAAS_PROVIDER_KEY"); v != "" {
+		cfg.LLM.MaaSProviderKey = v
+	}
+	if v := os.Getenv("FASTCLAW_MAAS_PROVIDER_LABEL"); v != "" {
+		cfg.LLM.MaaSProviderLabel = v
 	}
 
 	if v := os.Getenv("FASTCLAW_LOG_LEVEL"); v != "" {

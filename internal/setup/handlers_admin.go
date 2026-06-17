@@ -270,6 +270,7 @@ func (s *Server) handleOnboard(w http.ResponseWriter, r *http.Request) {
 			APIType:  req.APIType,
 			AuthType: req.AuthType,
 		}
+		pcfg = config.ApplyProviderDefaults(req.Provider, pcfg)
 		// Seed the chosen model into Provider.Models so the Models /
 		// Providers admin pages show it right away — without this, users
 		// land on an "Edit Provider" dialog with an empty Models list

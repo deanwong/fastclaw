@@ -116,6 +116,7 @@ table and is edited through the dashboard or `fastclaw agents config`.
 
 ### LLM Providers
 - OpenAI, Anthropic, Ollama, OpenRouter, Groq, DeepSeek, Mistral, and any OpenAI-compatible API
+- Built-in company MaaS provider uses `FASTCLAW_MAAS_PROVIDER_KEY`, `FASTCLAW_MAAS_PROVIDER_LABEL`, and `FASTCLAW_MAAS_API_BASE`; users only enter key + model
 - Per-agent provider + model override (agent-scope shadows system by name)
 - Prompt cache support (RawAssistant preservation)
 
@@ -314,9 +315,11 @@ fastclaw agents config alpha set provider.openai.apiKeyEnv OPENAI_API_KEY
 fastclaw agents config alpha set provider.openrouter.apiBase https://openrouter.ai/api/v1
 fastclaw agents config alpha set provider.openai.model gpt-4o      # adds; idempotent
 fastclaw agents config alpha set provider.openai.models '[]'        # explicit clear
+# Built-in MaaS uses FASTCLAW_MAAS_PROVIDER_KEY (default: maas) and FASTCLAW_MAAS_API_BASE.
+fastclaw agents config alpha set provider.maas.apiKey sk-...
 ```
 
-Provider presets ship for `openai`, `openrouter`, `anthropic`, `ollama`,
+Provider presets ship for `maas`, `openai`, `openrouter`, `anthropic`, `ollama`,
 `groq`, `deepseek`, `mistral` — `--api-key-env` populates `apiKey` from
 the named environment variable, the rest comes from the preset.
 
