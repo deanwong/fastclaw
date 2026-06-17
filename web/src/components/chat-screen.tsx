@@ -11,6 +11,7 @@ import { apiURL, appPath, routePath } from "@/lib/base-path";
 import { Bot, Send, Copy, Check, Pencil, Wrench, ChevronDown, ChevronRight, Download, X, File, FileText, Folder, FolderSearch, Image as ImageIcon, FileCode, Film, Music, Puzzle, SlidersHorizontal, ShieldCheck, Paperclip, Square, FolderOpen, RefreshCw, Eye, Code2, RotateCcw, ListChecks, Terminal } from "lucide-react";
 import Link from "next/link";
 import { ChatMarkdown } from "@/components/chat-markdown";
+import { copyText } from "@/lib/utils";
 
 // Split a string on `![alt](data:image/...;base64,...)` markdown.
 //
@@ -1985,8 +1986,8 @@ export function ChatScreen() {
     }
   };
 
-  const handleCopy = (msg: ChatMessage) => {
-    navigator.clipboard.writeText(msg.content);
+  const handleCopy = async (msg: ChatMessage) => {
+    if (!(await copyText(msg.content))) return;
     setCopiedId(msg.id);
     setTimeout(() => setCopiedId(null), 1500);
   };

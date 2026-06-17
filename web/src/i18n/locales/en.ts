@@ -342,6 +342,7 @@ export const en = {
     rotateTitle: "Rotate API Key",
     rotateDescription: "This will invalidate the current key and generate a new one.",
     copyToken: "Copy",
+    copyTokenFailed: "Copy failed. Select and copy the token manually.",
     tokenCopied: "Copied!",
     newTokenNotice: "Copy now — this token won't be shown again.",
     tokenIssued: "Token issued — copy it now, you won't see it again.",
