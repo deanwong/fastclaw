@@ -3,7 +3,7 @@ package config
 import "strings"
 
 const (
-	DefaultMaaSProviderKey   = "TalentView"
+	DefaultMaaSProviderKey   = "TalentsView"
 	DefaultMaaSProviderLabel = "泰为 MaaS"
 )
 
