@@ -108,7 +108,7 @@ sequenceDiagram
   API->>Auth: 读取当前 FastClaw user_id
   API->>Store: provider=corp_gateway, user_id -> workcode
   Store-->>API: workcode
-  API->>Hub: POST /market/skills?userId=workcode
+  API->>Hub: POST /market/skills，X-User-Id=workcode，body.keyword=q
   Hub-->>API: SkillHub 技能列表
   API-->>UI: 兼容现有页面的搜索结果
 

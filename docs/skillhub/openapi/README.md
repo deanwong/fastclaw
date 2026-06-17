@@ -16,6 +16,19 @@ X-User-Id: <workcode>
 
 如果后续 SkillHub 明确要求其他 header 名称，只需要调整 FastClaw SkillHub client 中的 `skillHubUserIDHeader` 常量。
 
+搜索接口的 OpenAPI 中展示了外层 `request` 字段，但实际 Java 服务端很可能是 `@RequestBody SkillListRequest request` 这种参数名导致的文档展开。FastClaw 调用时按 `SkillListRequest` 本体发送，不包外层 `request`：
+
+```json
+{
+  "keyword": "天气",
+  "env": "all",
+  "page": 1,
+  "pageSize": 20,
+  "sort": "downloads",
+  "order": "desc"
+}
+```
+
 下载接口还要求传 `clientId`，FastClaw 固定传：
 
 ```json

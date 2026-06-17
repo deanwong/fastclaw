@@ -68,14 +68,12 @@ func SearchSkillHub(ctx context.Context, query, workcode string) ([]SkillHubResu
 		return nil, fmt.Errorf("skillhub userId required")
 	}
 	body := map[string]any{
-		"request": map[string]any{
-			"keyword":  strings.TrimSpace(query),
-			"env":      skillHubDefaultEnv,
-			"page":     skillHubDefaultPage,
-			"pageSize": skillHubDefaultPageSize,
-			"sort":     skillHubDefaultSort,
-			"order":    skillHubDefaultOrder,
-		},
+		"keyword":  strings.TrimSpace(query),
+		"env":      skillHubDefaultEnv,
+		"page":     skillHubDefaultPage,
+		"pageSize": skillHubDefaultPageSize,
+		"sort":     skillHubDefaultSort,
+		"order":    skillHubDefaultOrder,
 	}
 	req, err := newSkillHubJSONRequest(ctx, http.MethodPost, skillHubSearchPath, nil, body, workcode)
 	if err != nil {

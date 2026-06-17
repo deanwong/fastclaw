@@ -72,7 +72,7 @@ func TestNewSkillHubJSONRequestSendsWorkcodeHeaderOnly(t *testing.T) {
 		http.MethodPost,
 		skillHubSearchPath,
 		nil,
-		map[string]any{"request": map[string]any{"keyword": "天气"}},
+		map[string]any{"keyword": "天气"},
 		"W12345",
 	)
 	if err != nil {
@@ -90,6 +90,12 @@ func TestNewSkillHubJSONRequestSendsWorkcodeHeaderOnly(t *testing.T) {
 	}
 	if _, ok := body["userId"]; ok {
 		t.Fatalf("body should not contain userId: %#v", body)
+	}
+	if got := body["keyword"]; got != "天气" {
+		t.Fatalf("keyword = %v, want 天气", got)
+	}
+	if _, ok := body["request"]; ok {
+		t.Fatalf("search body should not wrap SkillListRequest in request: %#v", body)
 	}
 }
 
