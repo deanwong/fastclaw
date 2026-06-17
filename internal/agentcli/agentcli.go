@@ -428,6 +428,33 @@ func SetConfig(ctx context.Context, st store.Store, agentID, key, rawValue strin
 	return scope.SaveSetting(ctx, st, uid, aid, namespace, data)
 }
 
+// SetSystemConfig writes a system-scope runtime setting without requiring
+// an existing agent. Agent-scope keys must still go through SetConfig.
+func SetSystemConfig(ctx context.Context, st store.Store, key, rawValue string) error {
+	namespace, path, isAgentScope, err := settingKey(key)
+	if err != nil {
+		return err
+	}
+	if isAgentScope {
+		return fmt.Errorf("config key %q is agent-scoped; use `fastclaw agents config <agent> set %s <value>`", key, key)
+	}
+	if len(path) == 0 {
+		obj, ok := parseValue(rawValue).(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("config key %q expects a JSON object value", key)
+		}
+		return scope.SaveSetting(ctx, st, "", "", namespace, obj)
+	}
+	data := map[string]interface{}{}
+	if rec, err := st.GetConfigByName(ctx, store.KindSetting, "", "", namespace); err == nil && rec != nil && rec.Data != nil {
+		data = rec.Data
+	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	setNested(data, path, parseValue(rawValue))
+	return scope.SaveSetting(ctx, st, "", "", namespace, data)
+}
+
 // GetConfig returns a single config value or, when key is empty, the
 // agent-scope + system-scope view of everything saved.
 func GetConfig(ctx context.Context, st store.Store, agentID, key string) (interface{}, error) {
@@ -446,6 +473,40 @@ func GetConfig(ctx context.Context, st store.Store, agentID, key string) (interf
 		aid = agentID
 	}
 	rec, err := st.GetConfigByName(ctx, store.KindSetting, uid, aid, namespace)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(path) == 0 {
+		return rec.Data, nil
+	}
+	return getNested(rec.Data, path), nil
+}
+
+// GetSystemConfig returns system-scope runtime settings without requiring
+// an existing agent.
+func GetSystemConfig(ctx context.Context, st store.Store, key string) (interface{}, error) {
+	if key == "" {
+		sysSettings := map[string]interface{}{}
+		settings, err := st.ListConfigs(ctx, store.KindSetting, "", "")
+		if err != nil {
+			return nil, err
+		}
+		for _, rec := range settings {
+			sysSettings[rec.Name] = rec.Data
+		}
+		return sysSettings, nil
+	}
+	namespace, path, isAgentScope, err := settingKey(key)
+	if err != nil {
+		return nil, err
+	}
+	if isAgentScope {
+		return nil, fmt.Errorf("config key %q is agent-scoped; use `fastclaw agents config <agent> get %s`", key, key)
+	}
+	rec, err := st.GetConfigByName(ctx, store.KindSetting, "", "", namespace)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
 	}
@@ -709,7 +770,7 @@ var systemSettingNamespaces = []string{
 // Agent-scope keys cover model/temperature/sandbox; everything else is
 // a system-wide namespace. The bool return is "isAgentScope" — true
 // means the row's agent_id should be set to the active agentID; false
-// means a system row (user_id='', agent_id='').
+// means a system row (user_id=”, agent_id=”).
 func settingKey(key string) (string, []string, bool, error) {
 	if ns, ok := agentScopeKeys[key]; ok {
 		path := []string{key}
