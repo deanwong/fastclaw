@@ -193,6 +193,7 @@ type turnFailureState struct {
 // across concurrent turns of the same physical agent.
 type TurnState struct {
 	SessionID      string
+	RequestID      string
 	ProjectID      string
 	MessageChannel string
 	MessageChatID  string

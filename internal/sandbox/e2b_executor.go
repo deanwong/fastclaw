@@ -17,10 +17,12 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/fastclaw-ai/fastclaw/internal/requestctx"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
@@ -574,6 +576,7 @@ func (e *E2BExecutor) ReadFile(ctx context.Context, path string) (string, error)
 }
 
 func (e *E2BExecutor) readFileOnce(ctx context.Context, path string) (string, error) {
+	slog.Debug("e2b file read requested", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "path", path, "filename", filepath.Base(path))...)
 	reqURL := fmt.Sprintf("%s/files?path=%s&username=user", e.envdURL(), url.QueryEscape(path))
 	req, err := http.NewRequestWithContext(ctx, "GET", reqURL, nil)
 	if err != nil {
@@ -585,14 +588,17 @@ func (e *E2BExecutor) readFileOnce(ctx context.Context, path string) (string, er
 
 	resp, err := e.client.Do(req)
 	if err != nil {
+		slog.Warn("e2b file read failed", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "path", path, "filename", filepath.Base(path), "error", err)...)
 		return "", fmt.Errorf("e2b read: %w", err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 
 	if resp.StatusCode != http.StatusOK {
+		slog.Warn("e2b file read HTTP failed", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "path", path, "filename", filepath.Base(path), "status", resp.StatusCode, "bytes", len(body))...)
 		return "", fmt.Errorf("e2b read HTTP %d: %s", resp.StatusCode, string(body))
 	}
+	slog.Debug("e2b file read complete", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "path", path, "filename", filepath.Base(path), "bytes", len(body))...)
 	return string(body), nil
 }
 
@@ -622,6 +628,8 @@ func (e *E2BExecutor) writeFileOnce(ctx context.Context, filePath, content strin
 // stream at ~80KB and leaves the sandbox half-hydrated; see the comment
 // on the Hydrate caller).
 func (e *E2BExecutor) uploadBytes(ctx context.Context, sandboxPath string, data []byte) error {
+	filename := path.Base(sandboxPath)
+	slog.Debug("e2b file upload requested", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "path", sandboxPath, "filename", filename, "bytes", len(data))...)
 	// E2B envd's POST /files expects multipart/form-data with a `file`
 	// field, NOT a raw octet-stream body. The earlier raw-body version
 	// returned 200 OK but silently dropped the upload, leaving the file
@@ -634,7 +642,7 @@ func (e *E2BExecutor) uploadBytes(ctx context.Context, sandboxPath string, data 
 	// the multipart `filename` is just metadata, so basename is fine.
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
-	fw, err := mw.CreateFormFile("file", path.Base(sandboxPath))
+	fw, err := mw.CreateFormFile("file", filename)
 	if err != nil {
 		return err
 	}
@@ -656,14 +664,17 @@ func (e *E2BExecutor) uploadBytes(ctx context.Context, sandboxPath string, data 
 
 	resp, err := e.client.Do(req)
 	if err != nil {
+		slog.Warn("e2b file upload failed", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "path", sandboxPath, "filename", filename, "bytes", len(data), "error", err)...)
 		return fmt.Errorf("e2b upload: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		body, _ := io.ReadAll(resp.Body)
+		slog.Warn("e2b file upload HTTP failed", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "path", sandboxPath, "filename", filename, "bytes", len(data), "status", resp.StatusCode, "response_bytes", len(body))...)
 		return fmt.Errorf("e2b upload HTTP %d: %s", resp.StatusCode, string(body))
 	}
+	slog.Debug("e2b file upload complete", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "path", sandboxPath, "filename", filename, "bytes", len(data), "status", resp.StatusCode)...)
 	return nil
 }
 
@@ -687,6 +698,7 @@ func (e *E2BExecutor) IsRemoteWorkspace() {}
 // Returns map of /workspace-relative path → contents. Skips silently
 // when /workspace is empty or doesn't exist.
 func (e *E2BExecutor) SnapshotWorkspace(ctx context.Context) (map[string][]byte, error) {
+	slog.Debug("e2b workspace snapshot requested", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID)...)
 	// `2>/dev/null` swallows the "tar: ./: directory not found" noise
 	// when /workspace doesn't exist yet; we still want to proceed with
 	// an empty result. base64 -w0 keeps output on a single line so
@@ -697,18 +709,22 @@ func (e *E2BExecutor) SnapshotWorkspace(ctx context.Context) (map[string][]byte,
 		"fi"
 	out, err := e.execOnce(ctx, cmd, 60*time.Second)
 	if err != nil {
+		slog.Warn("e2b workspace snapshot exec failed", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "error", err)...)
 		return nil, fmt.Errorf("snapshot workspace exec: %w (output: %s)", err, out)
 	}
 	out = strings.TrimSpace(out)
 	if out == "" {
+		slog.Debug("e2b workspace snapshot empty", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID)...)
 		return nil, nil
 	}
 	gz, err := base64.StdEncoding.DecodeString(out)
 	if err != nil {
+		slog.Warn("e2b workspace snapshot decode failed", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "error", err)...)
 		return nil, fmt.Errorf("snapshot workspace decode: %w", err)
 	}
 	gr, err := gzip.NewReader(bytes.NewReader(gz))
 	if err != nil {
+		slog.Warn("e2b workspace snapshot gunzip failed", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "error", err)...)
 		return nil, fmt.Errorf("snapshot workspace gunzip: %w", err)
 	}
 	defer gr.Close()
@@ -748,11 +764,31 @@ func (e *E2BExecutor) SnapshotWorkspace(ctx context.Context) (map[string][]byte,
 		}
 		data, err := io.ReadAll(tr)
 		if err != nil {
+			slog.Warn("e2b workspace snapshot entry read failed", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "path", name, "filename", filepath.Base(name), "error", err)...)
 			return out2, fmt.Errorf("snapshot workspace read entry %s: %w", name, err)
 		}
 		out2[name] = data
 	}
+	names, truncated := logFileNames(out2, 50)
+	slog.Debug("e2b workspace snapshot complete", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "files", len(out2), "filenames", names, "filenames_truncated", truncated)...)
 	return out2, nil
+}
+
+func logFileNames(files map[string][]byte, limit int) ([]string, bool) {
+	if limit <= 0 {
+		return nil, len(files) > 0
+	}
+	names := make([]string, 0, min(len(files), limit))
+	truncated := false
+	for name := range files {
+		if len(names) >= limit {
+			truncated = true
+			break
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names, truncated
 }
 
 // verifyWorkspaceWritable runs a one-shot probe against /workspace as

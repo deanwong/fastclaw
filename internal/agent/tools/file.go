@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/fastclaw-ai/fastclaw/internal/requestctx"
 	"github.com/fastclaw-ai/fastclaw/internal/skills"
 )
 
@@ -508,22 +509,33 @@ func makeReadFile(r *Registry) ToolFunc {
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return "", fmt.Errorf("parse args: %w", err)
 		}
+		slog.Debug("file read requested", requestctx.WithAttrs(ctx, "path", args.Path)...)
 		if turnExec := r.executorFor(ctx); turnExec != nil {
 			switch r.routeFor(ctx, args.Path, OpRead) {
 			case RouteWorkspaceStore:
 				storePath := r.workspacePathForStore(args.Path)
+				slog.Debug("file read workspace store", requestctx.WithAttrs(ctx, "path", args.Path, "store_path", storePath)...)
 				rc, err := r.workspaceStore.Get(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx), storePath)
 				if err == nil {
 					defer rc.Close()
 					data, readErr := io.ReadAll(rc)
 					if readErr == nil {
+						slog.Debug("file read workspace store complete", requestctx.WithAttrs(ctx, "path", args.Path, "store_path", storePath, "bytes", len(data))...)
 						if looksBinary(data) {
 							return binaryRefusal(args.Path, len(data)), nil
 						}
 						return string(data), nil
 					}
+					slog.Warn("file read workspace store body failed", requestctx.WithAttrs(ctx, "path", args.Path, "store_path", storePath, "error", readErr)...)
+				} else {
+					slog.Warn("file read workspace store failed; falling back to sandbox", requestctx.WithAttrs(ctx, "path", args.Path, "store_path", storePath, "error", err)...)
 				}
 				out, err := turnExec.ReadFile(ctx, args.Path)
+				if err != nil {
+					slog.Warn("file read sandbox failed", requestctx.WithAttrs(ctx, "path", args.Path, "error", err)...)
+				} else {
+					slog.Debug("file read sandbox complete", requestctx.WithAttrs(ctx, "path", args.Path, "bytes", len(out))...)
+				}
 				if err == nil && looksBinary([]byte(out)) {
 					return binaryRefusal(args.Path, len(out)), nil
 				}
@@ -531,12 +543,18 @@ func makeReadFile(r *Registry) ToolFunc {
 			case RouteSkillStore:
 				full := filepath.Join(r.skillRoot(), filepath.Clean(args.Path))
 				if data, err := os.ReadFile(full); err == nil {
+					slog.Debug("file read skill store complete", requestctx.WithAttrs(ctx, "path", args.Path, "host_path", full, "bytes", len(data))...)
 					if looksBinary(data) {
 						return binaryRefusal(args.Path, len(data)), nil
 					}
 					return string(data), nil
 				}
 				out, err := turnExec.ReadFile(ctx, args.Path)
+				if err != nil {
+					slog.Warn("file read sandbox failed", requestctx.WithAttrs(ctx, "path", args.Path, "error", err)...)
+				} else {
+					slog.Debug("file read sandbox complete", requestctx.WithAttrs(ctx, "path", args.Path, "bytes", len(out))...)
+				}
 				if err == nil && looksBinary([]byte(out)) {
 					return binaryRefusal(args.Path, len(out)), nil
 				}
@@ -548,8 +566,10 @@ func makeReadFile(r *Registry) ToolFunc {
 				}
 				data, err := os.ReadFile(full)
 				if err != nil {
+					slog.Warn("file read host failed", requestctx.WithAttrs(ctx, "path", args.Path, "host_path", full, "error", err)...)
 					return "", fmt.Errorf("host read %s: %w", full, err)
 				}
+				slog.Debug("file read host complete", requestctx.WithAttrs(ctx, "path", args.Path, "host_path", full, "bytes", len(data))...)
 				if looksBinary(data) {
 					return binaryRefusal(args.Path, len(data)), nil
 				}
@@ -558,6 +578,11 @@ func makeReadFile(r *Registry) ToolFunc {
 				return "", fmt.Errorf("%s", errSandboxRequiredMessage)
 			case RouteSandbox:
 				out, err := turnExec.ReadFile(ctx, args.Path)
+				if err != nil {
+					slog.Warn("file read sandbox failed", requestctx.WithAttrs(ctx, "path", args.Path, "error", err)...)
+				} else {
+					slog.Debug("file read sandbox complete", requestctx.WithAttrs(ctx, "path", args.Path, "bytes", len(out))...)
+				}
 				if err == nil && looksBinary([]byte(out)) {
 					return binaryRefusal(args.Path, len(out)), nil
 				}
@@ -575,15 +600,19 @@ func makeReadFile(r *Registry) ToolFunc {
 		// workspace store when one is configured.
 		if r.workspaceStore != nil && r.agentID != "" && r.isWorkspacePath(args.Path) {
 			storePath := r.workspacePathForStore(args.Path)
+			slog.Debug("file read workspace store", requestctx.WithAttrs(ctx, "path", args.Path, "store_path", storePath)...)
 			rc, err := r.workspaceStore.Get(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx), storePath)
 			if err != nil {
+				slog.Warn("file read workspace store failed", requestctx.WithAttrs(ctx, "path", args.Path, "store_path", storePath, "error", err)...)
 				return "", fmt.Errorf("workspace get: %w", err)
 			}
 			defer rc.Close()
 			data, err := io.ReadAll(rc)
 			if err != nil {
+				slog.Warn("file read workspace store body failed", requestctx.WithAttrs(ctx, "path", args.Path, "store_path", storePath, "error", err)...)
 				return "", fmt.Errorf("workspace read: %w", err)
 			}
+			slog.Debug("file read workspace store complete", requestctx.WithAttrs(ctx, "path", args.Path, "store_path", storePath, "bytes", len(data))...)
 			if looksBinary(data) {
 				return binaryRefusal(args.Path, len(data)), nil
 			}
@@ -637,9 +666,11 @@ func makeReadFile(r *Registry) ToolFunc {
 			if os.IsNotExist(err) && isSingleSegmentSystemFile(args.Path) {
 				return "", nil
 			}
+			slog.Warn("file read host failed", requestctx.WithAttrs(ctx, "path", args.Path, "host_path", fullPath, "error", err)...)
 			return "", fmt.Errorf("read file: %w", err)
 		}
 
+		slog.Debug("file read host complete", requestctx.WithAttrs(ctx, "path", args.Path, "host_path", fullPath, "bytes", len(data))...)
 		if looksBinary(data) {
 			return binaryRefusal(args.Path, len(data)), nil
 		}
@@ -656,6 +687,7 @@ func makeWriteFile(r *Registry) ToolFunc {
 		if err := validateFileTargetPath(args.Path); err != nil {
 			return "", fmt.Errorf("write_file: %w", err)
 		}
+		slog.Debug("file write requested", requestctx.WithAttrs(ctx, "path", args.Path, "bytes", len(args.Content))...)
 
 		// Identity-file confidentiality gate — also blocks a chatter
 		// from REWRITING the agent's persona via prompt injection.
@@ -667,24 +699,30 @@ func makeWriteFile(r *Registry) ToolFunc {
 			case RouteSystemStore:
 				name := filepath.Clean(args.Path)
 				if err := r.systemFileStore.SaveWorkspaceFile(ctx, r.agentID, r.systemFileUserIDFor(ctx, name), name, []byte(args.Content)); err != nil {
+					slog.Warn("file write system store failed", requestctx.WithAttrs(ctx, "path", args.Path, "store_path", name, "bytes", len(args.Content), "error", err)...)
 					return "", fmt.Errorf("system file save: %w", err)
 				}
+				slog.Debug("file write system store complete", requestctx.WithAttrs(ctx, "path", args.Path, "store_path", name, "bytes", len(args.Content))...)
 				return fmt.Sprintf("Written %d bytes to %s", len(args.Content), name), nil
 			case RouteWorkspaceStore:
 				storePath := r.workspacePathForStore(args.Path)
 				if err := r.workspaceStore.Put(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx), storePath,
 					strings.NewReader(args.Content), int64(len(args.Content)), ""); err != nil {
+					slog.Warn("file write workspace store failed", requestctx.WithAttrs(ctx, "path", args.Path, "store_path", storePath, "bytes", len(args.Content), "error", err)...)
 					if friendly := asIsDirToolError("write_file", args.Path, err); friendly != nil {
 						return "", friendly
 					}
 					return "", fmt.Errorf("workspace put: %w", err)
 				}
+				slog.Debug("file write workspace store complete", requestctx.WithAttrs(ctx, "path", args.Path, "store_path", storePath, "bytes", len(args.Content))...)
 				return fmt.Sprintf("Written %d bytes to %s", len(args.Content), args.Path), nil
 			case RouteSkillStore:
 				full, err := r.writeSkillToHost(ctx, args.Path, args.Content)
 				if err != nil {
+					slog.Warn("file write skill store failed", requestctx.WithAttrs(ctx, "path", args.Path, "bytes", len(args.Content), "error", err)...)
 					return "", err
 				}
+				slog.Debug("file write skill store complete", requestctx.WithAttrs(ctx, "path", args.Path, "host_path", full, "bytes", len(args.Content))...)
 				return fmt.Sprintf("Written %d bytes to %s", len(args.Content), full), nil
 			case RouteHostFS:
 				full, ok := hostHomePath(args.Path)
@@ -695,13 +733,20 @@ func makeWriteFile(r *Registry) ToolFunc {
 					return "", fmt.Errorf("create directory: %w", err)
 				}
 				if err := os.WriteFile(full, []byte(args.Content), 0o644); err != nil {
+					slog.Warn("file write host failed", requestctx.WithAttrs(ctx, "path", args.Path, "host_path", full, "bytes", len(args.Content), "error", err)...)
 					return "", fmt.Errorf("host write %s: %w", full, err)
 				}
+				slog.Debug("file write host complete", requestctx.WithAttrs(ctx, "path", args.Path, "host_path", full, "bytes", len(args.Content))...)
 				return fmt.Sprintf("Written %d bytes to %s", len(args.Content), full), nil
 			case RouteRefuseSuggestSandbox:
 				return "", fmt.Errorf("%s", errSandboxRequiredMessage)
 			case RouteSandbox:
 				out, err := turnExec.WriteFile(ctx, args.Path, args.Content)
+				if err != nil {
+					slog.Warn("file write sandbox failed", requestctx.WithAttrs(ctx, "path", args.Path, "bytes", len(args.Content), "error", err)...)
+				} else {
+					slog.Debug("file write sandbox complete", requestctx.WithAttrs(ctx, "path", args.Path, "bytes", len(args.Content))...)
+				}
 				return MetaSandboxPrefix + out, err
 			}
 		}
@@ -714,11 +759,13 @@ func makeWriteFile(r *Registry) ToolFunc {
 			storePath := r.workspacePathForStore(args.Path)
 			if err := r.workspaceStore.Put(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx), storePath,
 				strings.NewReader(args.Content), int64(len(args.Content)), ""); err != nil {
+				slog.Warn("file write workspace store failed", requestctx.WithAttrs(ctx, "path", args.Path, "store_path", storePath, "bytes", len(args.Content), "error", err)...)
 				if friendly := asIsDirToolError("write_file", args.Path, err); friendly != nil {
 					return "", friendly
 				}
 				return "", fmt.Errorf("workspace put: %w", err)
 			}
+			slog.Debug("file write workspace store complete", requestctx.WithAttrs(ctx, "path", args.Path, "store_path", storePath, "bytes", len(args.Content))...)
 			return fmt.Sprintf("Written %d bytes to %s", len(args.Content), args.Path), nil
 		}
 
@@ -730,6 +777,7 @@ func makeWriteFile(r *Registry) ToolFunc {
 		if r.systemFileStore != nil && r.agentID != "" && isSingleSegmentSystemFile(args.Path) {
 			name := filepath.Clean(args.Path)
 			if err := r.systemFileStore.SaveWorkspaceFile(ctx, r.agentID, r.systemFileUserIDFor(ctx, name), name, []byte(args.Content)); err != nil {
+				slog.Warn("file write system store failed", requestctx.WithAttrs(ctx, "path", args.Path, "store_path", name, "bytes", len(args.Content), "error", err)...)
 				return "", fmt.Errorf("system file save: %w", err)
 			}
 			// Keep a filesystem mirror so the agent runtime (context
@@ -741,6 +789,7 @@ func makeWriteFile(r *Registry) ToolFunc {
 				_ = os.MkdirAll(filepath.Dir(disk), 0o755)
 				_ = os.WriteFile(disk, []byte(args.Content), 0o644)
 			}
+			slog.Debug("file write system store complete", requestctx.WithAttrs(ctx, "path", args.Path, "store_path", name, "bytes", len(args.Content))...)
 			return fmt.Sprintf("Written %d bytes to %s", len(args.Content), name), nil
 		}
 
@@ -751,8 +800,10 @@ func makeWriteFile(r *Registry) ToolFunc {
 		if r.isSkillPath(args.Path) && r.skillRoot() != "" {
 			full, err := r.writeSkillToHost(ctx, args.Path, args.Content)
 			if err != nil {
+				slog.Warn("file write skill store failed", requestctx.WithAttrs(ctx, "path", args.Path, "bytes", len(args.Content), "error", err)...)
 				return "", err
 			}
+			slog.Debug("file write skill store complete", requestctx.WithAttrs(ctx, "path", args.Path, "host_path", full, "bytes", len(args.Content))...)
 			return fmt.Sprintf("Written %d bytes to %s", len(args.Content), full), nil
 		}
 
@@ -770,12 +821,14 @@ func makeWriteFile(r *Registry) ToolFunc {
 		}
 
 		if err := os.WriteFile(fullPath, []byte(args.Content), 0o644); err != nil {
+			slog.Warn("file write host failed", requestctx.WithAttrs(ctx, "path", args.Path, "host_path", fullPath, "bytes", len(args.Content), "error", err)...)
 			if friendly := asIsDirToolError("write_file", args.Path, err); friendly != nil {
 				return "", friendly
 			}
 			return "", fmt.Errorf("write file: %w", err)
 		}
 
+		slog.Debug("file write host complete", requestctx.WithAttrs(ctx, "path", args.Path, "host_path", fullPath, "bytes", len(args.Content))...)
 		return fmt.Sprintf("Written %d bytes to %s", len(args.Content), fullPath), nil
 	}
 }
