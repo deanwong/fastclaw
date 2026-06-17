@@ -282,23 +282,34 @@ func (r *Registry) skillRoot() string {
 	return r.systemRoot
 }
 
-// skillStoreOwner returns the workspace.Store pseudo-owner key the
-// chat-created skill should mirror to. Per-user when userSkillsRoot
-// is set (so the skill follows the chatter across agents); agent ID
-// otherwise (legacy / single-user mode).
-func (r *Registry) skillStoreOwner() string {
-	if r.userSkillsRoot != "" && r.userID != "" {
-		return skills.UserSkillOwner(r.userID)
+// skillStoreOwnerFor returns the workspace.Store pseudo-owner key the
+// chat-created skill draft belongs to. Per-user when userSkillsRoot is set
+// (so the skill follows the chatter across agents); agent ID otherwise.
+func (r *Registry) skillStoreOwnerFor(ctx context.Context) string {
+	if r.userSkillsRoot != "" {
+		return skills.UserSkillOwner(r.chatterUserIDFor(ctx))
 	}
 	return r.agentID
 }
 
-// writeSkillToHost lands a chat-created `skills/<name>/<rel>` file on
-// host disk and mirrors it to the workspace store so SkillsLoader's
-// local scan and any sibling pod's hydrate both see it. Used by the
-// sandbox-mode write_file path (which would otherwise trap the file
-// inside the ephemeral sandbox FS) and by host-mode write_file as a
-// post-write store-sync hook.
+func skillPathParts(path string) (skillName, relPath string, ok bool) {
+	if filepath.IsAbs(path) {
+		return "", "", false
+	}
+	clean := filepath.ToSlash(filepath.Clean(path))
+	if clean == "skills" || !strings.HasPrefix(clean, "skills/") {
+		return "", "", false
+	}
+	rest := strings.TrimPrefix(clean, "skills/")
+	parts := strings.SplitN(rest, "/", 2)
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return "", "", false
+	}
+	return parts[0], parts[1], true
+}
+
+// writeSkillToHost lands a chat-created `skills/<name>/<rel>` file in the
+// active draft. The published runtime skill is changed only by publish_skill.
 //
 // The path arg must already pass isSkillPath. Returns the absolute
 // host path written so the caller can echo it back to the model.
@@ -307,34 +318,45 @@ func (r *Registry) writeSkillToHost(ctx context.Context, path, content string) (
 	if root == "" {
 		return "", fmt.Errorf("write_file: no skills root configured for path %q", path)
 	}
-	full := filepath.Join(root, filepath.Clean(path))
-	if isGlobalSkillsPath(full) {
-		return "", errGlobalSkillsDirWrite
+	skillName, rel, ok := skillPathParts(path)
+	if !ok {
+		return "", fmt.Errorf("write_file: invalid skill path %q", path)
 	}
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		return "", fmt.Errorf("create directory: %w", err)
-	}
-	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
-		return "", fmt.Errorf("write file: %w", err)
-	}
-	// Mirror to the workspace store so a sibling pod (cloud deploy)
-	// hydrates the new skill on its next turn instead of waiting for
-	// pod restart. Best-effort; failures here don't unwrite the file.
-	if r.workspaceStore != nil {
-		if owner := r.skillStoreOwner(); owner != "" {
-			rel := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(path)), "skills/")
-			parts := strings.SplitN(rel, "/", 2)
-			if len(parts) >= 1 && parts[0] != "" {
-				skillName := parts[0]
-				skillsDir := filepath.Join(root, "skills")
-				if err := skills.SyncSkillUp(ctx, r.workspaceStore, owner, skillName, skillsDir); err != nil {
-					slog.Warn("skill mirror to store failed",
-						"owner", owner, "skill", skillName, "error", err)
-				}
-			}
-		}
+	full, err := skills.WriteSkillDraftFile(ctx, r.workspaceStore, r.skillStoreOwnerFor(ctx), skillName, filepath.Join(root, "skills"), rel, []byte(content))
+	if err != nil {
+		return "", fmt.Errorf("write skill draft: %w", err)
 	}
 	return full, nil
+}
+
+func (r *Registry) readSkillFile(ctx context.Context, path string) ([]byte, string, error) {
+	root := r.skillRoot()
+	if root == "" {
+		return nil, "", fmt.Errorf("read_file: no skills root configured for path %q", path)
+	}
+	skillName, rel, ok := skillPathParts(path)
+	if !ok {
+		return nil, "", fmt.Errorf("read_file: invalid skill path %q", path)
+	}
+	return skills.ReadSkillDraftOrPublishedFile(ctx, r.workspaceStore, r.skillStoreOwnerFor(ctx), skillName, filepath.Join(root, "skills"), rel)
+}
+
+func (r *Registry) editSkillFile(ctx context.Context, args editFileArgs) (string, error) {
+	data, full, err := r.readSkillFile(ctx, args.Path)
+	if err != nil {
+		return "", err
+	}
+	if looksBinary(data) {
+		return binaryRefusal(args.Path, len(data)), nil
+	}
+	updated, count, err := applyEdit(args.Path, string(data), args.OldString, args.NewString, args.ReplaceAll)
+	if err != nil {
+		return "", err
+	}
+	if _, err := r.writeSkillToHost(ctx, args.Path, updated); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Edited %s (%d replacement(s)); draft has unpublished changes", full, count), nil
 }
 
 // rootForPath returns the root a relative path should resolve against:
@@ -541,8 +563,7 @@ func makeReadFile(r *Registry) ToolFunc {
 				}
 				return MetaSandboxPrefix + out, err
 			case RouteSkillStore:
-				full := filepath.Join(r.skillRoot(), filepath.Clean(args.Path))
-				if data, err := os.ReadFile(full); err == nil {
+				if data, full, err := r.readSkillFile(ctx, args.Path); err == nil {
 					slog.Debug("file read skill store complete", requestctx.WithAttrs(ctx, "path", args.Path, "host_path", full, "bytes", len(data))...)
 					if looksBinary(data) {
 						return binaryRefusal(args.Path, len(data)), nil
@@ -793,10 +814,9 @@ func makeWriteFile(r *Registry) ToolFunc {
 			return fmt.Sprintf("Written %d bytes to %s", len(args.Content), name), nil
 		}
 
-		// Skill scaffolding takes a dedicated path so the same writeSkillToHost
-		// helper that handles sandbox-mode also lands the file + mirrors to
-		// the workspace store here, instead of duplicating the SyncSkillUp
-		// hook in two places.
+		// Skill scaffolding takes a dedicated path so the same helper used by
+		// sandbox-mode also writes the active draft here. publish_skill is the
+		// only path that promotes draft content into the runtime skill bundle.
 		if r.isSkillPath(args.Path) && r.skillRoot() != "" {
 			full, err := r.writeSkillToHost(ctx, args.Path, args.Content)
 			if err != nil {
@@ -907,7 +927,7 @@ func makeEditFile(r *Registry) ToolFunc {
 				}
 				return editSandboxRMW()
 			case RouteSkillStore:
-				return editSandboxRMW()
+				return r.editSkillFile(ctx, args)
 			case RouteHostFS:
 				full, ok := hostHomePath(args.Path)
 				if !ok {
@@ -991,6 +1011,10 @@ func makeEditFile(r *Registry) ToolFunc {
 				_ = os.WriteFile(disk, []byte(updated), 0o644)
 			}
 			return fmt.Sprintf("Edited %s (%d replacement(s))", name, count), nil
+		}
+
+		if r.isSkillPath(args.Path) && r.skillRoot() != "" {
+			return r.editSkillFile(ctx, args)
 		}
 
 		root := r.rootForPath(args.Path)

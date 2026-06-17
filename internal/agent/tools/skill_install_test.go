@@ -41,10 +41,7 @@ func TestInstallSkillDefaultsToUserScope(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(agentSkills, "demo", "SKILL.md")); !os.IsNotExist(err) {
 		t.Fatalf("agent skill should not be installed, stat err=%v", err)
 	}
-	key := ws.key(skills.UserSkillOwner("u-1"), "", "", "skills/demo/SKILL.md")
-	if _, ok := ws.objects[key]; !ok {
-		t.Fatalf("user skill not mirrored to workspace store, keys=%v", skillInstallObjectKeys(ws.objects))
-	}
+	assertSkillBundleObjects(t, ws, skills.UserSkillOwner("u-1"), "demo")
 }
 
 func TestInstallSkillAgentScopeRequiresAdmin(t *testing.T) {
@@ -95,10 +92,48 @@ func TestInstallSkillAgentScopeInstallsForAdmin(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(agentSkills, "demo", "SKILL.md")); err != nil {
 		t.Fatalf("agent skill not installed: %v", err)
 	}
-	key := ws.key("agent-1", "", "", "skills/demo/SKILL.md")
-	if _, ok := ws.objects[key]; !ok {
-		t.Fatalf("agent skill not mirrored to workspace store, keys=%v", skillInstallObjectKeys(ws.objects))
+	assertSkillBundleObjects(t, ws, "agent-1", "demo")
+}
+
+func TestPublishSkillPublishesConversationDraft(t *testing.T) {
+	root := t.TempDir()
+	userRoot := filepath.Join(root, "users", "u-1")
+	agentSkills := filepath.Join(root, "agent", "skills")
+	ws := newMemoryWorkspaceStore()
+	r := NewRegistry(filepath.Join(root, "agent"), filepath.Join(root, "workspace"))
+	r.SetOwnerUserID("u-1")
+	r.SetUserSkillsRoot(userRoot)
+	r.SetWorkspaceStore(ws, "agent-1")
+	RegisterSkillInstallWithWorkcodeResolver(r, agentSkills, nil, testWorkcodeResolver)
+	registerFile(r)
+
+	ctx := WithTurnState(context.Background(), &TurnState{
+		ChatterUserID: "u-1",
+		failures:      &turnFailureState{},
+	})
+	if _, err := callToolWithContext(t, r, ctx, "write_file", `{"path":"skills/demo/SKILL.md","content":"# demo\nupdated"}`); err != nil {
+		t.Fatalf("write_file: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(userRoot, "skills", "demo", "SKILL.md")); !os.IsNotExist(err) {
+		t.Fatalf("draft write should not create published skill, stat err=%v", err)
+	}
+	draftKey := ws.key(skills.UserSkillOwner("u-1"), "", "", "skill-drafts/demo/files/SKILL.md")
+	if _, ok := ws.objects[draftKey]; !ok {
+		t.Fatalf("draft file not persisted, keys=%v", skillInstallObjectKeys(ws.objects))
+	}
+	out, err := callToolWithContext(t, r, ctx, "publish_skill", `{"name":"demo"}`)
+	if err != nil {
+		t.Fatalf("publish_skill: %v", err)
+	}
+	if !strings.Contains(out, `Published skill "demo"`) {
+		t.Fatalf("unexpected publish output: %s", out)
+	}
+	if data, err := os.ReadFile(filepath.Join(userRoot, "skills", "demo", "SKILL.md")); err != nil {
+		t.Fatalf("published skill missing: %v", err)
+	} else if !strings.Contains(string(data), "updated") {
+		t.Fatalf("published skill content mismatch: %s", string(data))
+	}
+	assertSkillBundleObjects(t, ws, skills.UserSkillOwner("u-1"), "demo")
 }
 
 func stubSkillInstaller(t *testing.T) func() {
@@ -137,4 +172,17 @@ func skillInstallObjectKeys(m map[string]memoryWorkspaceObject) []string {
 		keys = append(keys, k)
 	}
 	return keys
+}
+
+func assertSkillBundleObjects(t *testing.T, ws *memoryWorkspaceStore, owner, skillName string) {
+	t.Helper()
+	for _, path := range []string{
+		"skill-bundles/" + skillName + "/bundle.tar.gz",
+		"skill-bundles/" + skillName + "/manifest.json",
+	} {
+		key := ws.key(owner, "", "", path)
+		if _, ok := ws.objects[key]; !ok {
+			t.Fatalf("skill bundle object %s missing, keys=%v", path, skillInstallObjectKeys(ws.objects))
+		}
+	}
 }
