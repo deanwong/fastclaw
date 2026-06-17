@@ -81,8 +81,8 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 		if owner == "" {
 			owner = skills.GlobalSkillOwner
 		}
-		if uerr := skills.SyncSkillUp(r.Context(), s.workspaceStore, owner, result.Name, targetDir); uerr != nil {
-			slog.Warn("failed to mirror skill to workspace store",
+		if _, uerr := skills.PublishSkillBundle(r.Context(), s.workspaceStore, owner, result.Name, targetDir, skills.BundleSource{Type: "skillhub", Version: result.Version}); uerr != nil {
+			slog.Warn("failed to publish skill bundle to workspace store",
 				"owner", owner, "skill", result.Name, "error", uerr)
 		}
 	}
@@ -394,8 +394,8 @@ func (s *Server) handleUploadSkill(w http.ResponseWriter, r *http.Request) {
 		if owner == "" {
 			owner = skills.GlobalSkillOwner
 		}
-		if uerr := skills.SyncSkillUp(r.Context(), s.workspaceStore, owner, skillName, targetDir); uerr != nil {
-			slog.Warn("failed to mirror uploaded skill to workspace store",
+		if _, uerr := skills.PublishSkillBundle(r.Context(), s.workspaceStore, owner, skillName, targetDir, skills.BundleSource{Type: "upload"}); uerr != nil {
+			slog.Warn("failed to publish uploaded skill bundle to workspace store",
 				"owner", owner, "skill", skillName, "error", uerr)
 		}
 	}

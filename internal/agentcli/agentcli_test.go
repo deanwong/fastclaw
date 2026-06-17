@@ -106,14 +106,14 @@ func TestInitMaaSProviderUsesEnvAPIBase(t *testing.T) {
 	t.Setenv("FASTCLAW_MAAS_API_KEY", "maas-key")
 
 	res, err := Init(context.Background(), st, "alpha", InitOptions{
-		Provider:  "maas",
-		Model:     "maas/corp-model",
+		Provider:  "TalentsView",
+		Model:     "TalentsView/corp-model",
 		APIKeyEnv: "FASTCLAW_MAAS_API_KEY",
 	})
 	if err != nil {
 		t.Fatalf("init: %v", err)
 	}
-	rec, err := st.GetConfigByName(context.Background(), store.KindProvider, "", "", "maas")
+	rec, err := st.GetConfigByName(context.Background(), store.KindProvider, "", "", "TalentsView")
 	if err != nil {
 		t.Fatalf("get provider: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestInitMaaSProviderUsesEnvAPIBase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get model: %v", err)
 	}
-	if model != "maas/corp-model" {
+	if model != "TalentsView/corp-model" {
 		t.Fatalf("model = %#v, want maas/corp-model", model)
 	}
 }
