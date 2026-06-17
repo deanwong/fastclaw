@@ -63,8 +63,9 @@ import { useLocale } from "@/i18n";
 // vary too much to ship a baked-in suggestion).
 const PROVIDER_PRESETS: Record<
   string,
-  { apiBase: string; apiType: string; authType: string; models: string[] }
+  { apiBase: string; apiType: string; authType: string; models: string[]; builtInApiBase?: boolean; lockedTransport?: boolean }
 > = {
+  maas: { apiBase: "", apiType: "openai-chat", authType: "bearer-token", models: [], builtInApiBase: true, lockedTransport: true },
   openai: { apiBase: "https://api.openai.com/v1", apiType: "openai-chat", authType: "bearer-token", models: ["gpt-5.5"] },
   openrouter: { apiBase: "https://openrouter.ai/api/v1", apiType: "openai-chat", authType: "bearer-token", models: [] },
   anthropic: { apiBase: "https://api.anthropic.com", apiType: "anthropic-messages", authType: "api-key", models: ["claude-opus-4-7", "claude-sonnet-4-7", "claude-haiku-4-5"] },
@@ -74,6 +75,7 @@ const PROVIDER_PRESETS: Record<
 };
 
 const PROVIDER_LABELS: Record<string, string> = {
+  maas: "TalentsView",
   openai: "OpenAI",
   openrouter: "OpenRouter",
   anthropic: "Anthropic",
@@ -129,6 +131,42 @@ function presetModelRows(preset: string): ModelEntry[] {
   return ids.map((id) => ({ ...emptyModel(), id, name: id }));
 }
 
+function usesBuiltInApiBase(preset: string, name: string): boolean {
+  return !!PROVIDER_PRESETS[preset]?.builtInApiBase || name.trim().toLowerCase() === "maas";
+}
+
+function usesLockedTransport(preset: string, name: string): boolean {
+  return !!PROVIDER_PRESETS[preset]?.lockedTransport || name.trim().toLowerCase() === "maas";
+}
+
+function providerDisplayName(name: string): string {
+  return PROVIDER_LABELS[name] ?? name;
+}
+
+function applyMaaSPreset(meta?: {
+  key?: string;
+  label?: string;
+  apiBase?: string;
+  apiType?: string;
+  authType?: string;
+}): string {
+  const key = meta?.key || "maas";
+  if (key !== "maas") {
+    delete PROVIDER_PRESETS.maas;
+    delete PROVIDER_LABELS.maas;
+  }
+  PROVIDER_PRESETS[key] = {
+    apiBase: meta?.apiBase || "",
+    apiType: meta?.apiType || "openai-chat",
+    authType: meta?.authType || "bearer-token",
+    models: [],
+    builtInApiBase: true,
+    lockedTransport: true,
+  };
+  PROVIDER_LABELS[key] = meta?.label || "泰为 MaaS";
+  return key;
+}
+
 export default function AgentModelsPage() {
   const agentId = useAgentIdFromURL();
   const agentName = useAgentName(agentId);
@@ -138,6 +176,7 @@ export default function AgentModelsPage() {
   const [model, setModel] = useState("");
   const [systemDefault, setSystemDefault] = useState("");
   const [systemProviders, setSystemProviders] = useState<string[]>([]);
+  const [maasProviderKey, setMaaSProviderKey] = useState("maas");
   // Default true so the toggle reflects the on-state during the brief
   // window before fetchAll resolves. Backend treats absent key as on
   // (agentShareModelConfig in handlers_agents.go) — keep these aligned.
@@ -153,7 +192,7 @@ export default function AgentModelsPage() {
   // scopes (e.g. agent's "openai" override + system's "openai"). Lookups
   // for edit / test must use id.
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [formPreset, setFormPreset] = useState("openrouter");
+  const [formPreset, setFormPreset] = useState("maas");
   const [formName, setFormName] = useState("");
   const [formApiBase, setFormApiBase] = useState("");
   const [formApiKey, setFormApiKey] = useState("");
@@ -170,6 +209,8 @@ export default function AgentModelsPage() {
   const allModelsPassed =
     cleanModelRows.length === 0 ||
     cleanModelRows.every((t) => modelTests[t.idx]?.status === "success");
+  const formUsesBuiltInApiBase = usesBuiltInApiBase(formPreset, formName);
+  const formUsesLockedTransport = usesLockedTransport(formPreset, formName);
 
   // Dropdown lists models from every scope the agent will resolve at
   // runtime — agent overrides shadow user, user overrides system. We
@@ -187,7 +228,7 @@ export default function AgentModelsPage() {
           const value = `${p.name}/${m.id}`;
           if (seen.has(value)) continue;
           seen.add(value);
-          out.push({ value, label: `${p.name}/${m.name || m.id}` });
+          out.push({ value, label: `${providerDisplayName(p.name)}/${m.name || m.id}` });
         }
       }
     }
@@ -240,6 +281,7 @@ export default function AgentModelsPage() {
       setProviders(merged);
       setSystemDefault(cfg?.agents?.defaults?.model || "");
       setSystemProviders(toRows(sysScopeRes).map((r) => r.name));
+      setMaaSProviderKey(applyMaaSPreset(cfg?.meta?.maasProvider));
       // The agent's own model override is already resolved server-side
       // by handleGetAgent → agentScopeModel (configs row at scope=agent,
       // name=agents.defaults). Reading from agentRec keeps this page in
@@ -268,13 +310,15 @@ export default function AgentModelsPage() {
   const openAddDialog = () => {
     setEditingName(null);
     setEditingId(null);
-    setFormPreset("openai");
-    setFormName("openai");
-    setFormApiBase(PROVIDER_PRESETS["openai"].apiBase);
-    setFormApi(PROVIDER_PRESETS["openai"].apiType);
-    setFormAuthType(PROVIDER_PRESETS["openai"].authType);
+    const preset = maasProviderKey;
+    const cfg = PROVIDER_PRESETS[preset];
+    setFormPreset(preset);
+    setFormName(preset);
+    setFormApiBase(cfg.apiBase);
+    setFormApi(cfg.apiType);
+    setFormAuthType(cfg.authType);
     setFormApiKey("");
-    setFormModels(presetModelRows("openai"));
+    setFormModels(presetModelRows(preset));
     setModelTests({});
     setDialogOpen(true);
   };
@@ -353,6 +397,7 @@ export default function AgentModelsPage() {
                 authType: formAuthType,
               })
             : await testProvider({
+                name: formName,
                 apiBase: formApiBase,
                 apiKey: formApiKey,
                 model: id,
@@ -706,7 +751,7 @@ export default function AgentModelsPage() {
                 <TableRow key={`${provider.scope}:${provider.id}`}>
                   <TableCell className="font-medium">
                     <div className="flex items-center gap-2">
-                      {provider.name}
+                      {providerDisplayName(provider.name)}
                       {editable && systemProviders.includes(provider.name) && (
                         <Badge variant="outline" className="text-[10px]">
                           {t("agent.models.shadowsSystem")}
@@ -814,7 +859,7 @@ export default function AgentModelsPage() {
                   onChange={(e) => setFormName(e.target.value)}
                   placeholder="openai"
                   className="font-mono text-sm"
-                  disabled={!!editingName}
+                  disabled={!!editingName || formUsesLockedTransport}
                 />
               </div>
             </div>
@@ -826,6 +871,7 @@ export default function AgentModelsPage() {
                 onChange={(e) => setFormApiBase(e.target.value)}
                 placeholder="https://api.openai.com/v1"
                 className="font-mono text-sm"
+                readOnly={formUsesLockedTransport}
               />
             </div>
 
@@ -852,36 +898,38 @@ export default function AgentModelsPage() {
               )}
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label>{t("models.apiTypeLabel")}</Label>
-                <Select value={formApiType} onValueChange={(v: string | null) => v && setFormApi(v)}>
-                  <SelectTrigger className="w-full">
-                    <SelectValue>
-                      {(v: unknown) => API_TYPE_LABELS[v as string] ?? (v as string) ?? ""}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="openai-chat">OpenAI Chat Completions</SelectItem>
-                    <SelectItem value="anthropic-messages">Anthropic Messages</SelectItem>
-                  </SelectContent>
-                </Select>
+            {!formUsesLockedTransport && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label>{t("models.apiTypeLabel")}</Label>
+                  <Select value={formApiType} onValueChange={(v: string | null) => v && setFormApi(v)}>
+                    <SelectTrigger className="w-full">
+                      <SelectValue>
+                        {(v: unknown) => API_TYPE_LABELS[v as string] ?? (v as string) ?? ""}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="openai-chat">OpenAI Chat Completions</SelectItem>
+                      <SelectItem value="anthropic-messages">Anthropic Messages</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label>{t("models.authTypeLabel")}</Label>
+                  <Select value={formAuthType} onValueChange={(v: string | null) => v && setFormAuthType(v)}>
+                    <SelectTrigger className="w-full">
+                      <SelectValue>
+                        {(v: unknown) => AUTH_TYPE_LABELS[v as string] ?? (v as string) ?? ""}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="bearer-token">Bearer Token</SelectItem>
+                      <SelectItem value="api-key">API Key Header</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
               </div>
-              <div className="space-y-1.5">
-                <Label>{t("models.authTypeLabel")}</Label>
-                <Select value={formAuthType} onValueChange={(v: string | null) => v && setFormAuthType(v)}>
-                  <SelectTrigger className="w-full">
-                    <SelectValue>
-                      {(v: unknown) => AUTH_TYPE_LABELS[v as string] ?? (v as string) ?? ""}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="bearer-token">Bearer Token</SelectItem>
-                    <SelectItem value="api-key">API Key Header</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
+            )}
 
             <div className="space-y-3 pt-2 border-t border-border">
               <div className="flex items-center justify-between">
@@ -966,7 +1014,7 @@ export default function AgentModelsPage() {
                     onClick={handleTestConnection}
                     disabled={
                       batchTesting ||
-                      !formApiBase ||
+                      (!formUsesBuiltInApiBase && !formApiBase) ||
                       cleanModelRows.length === 0
                     }
                   >

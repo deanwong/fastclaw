@@ -164,6 +164,7 @@ func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
 		if blob, err := json.Marshal(r.Data); err == nil {
 			_ = json.Unmarshal(blob, &pc)
 		}
+		pc = config.ApplyProviderDefaults(r.Name, pc)
 		out = append(out, map[string]any{
 			"id":        r.ID,
 			"scope":     r.LegacyScope(),
@@ -218,6 +219,7 @@ func (s *Server) handleCreateProvider(w http.ResponseWriter, r *http.Request) {
 		AuthType: req.AuthType,
 		Models:   req.Models,
 	}
+	pcfg = config.ApplyProviderDefaults(req.Name, pcfg)
 	if err := scope.SaveProviderByScope(r.Context(), s.dataStore, sc, scopeID, req.Name, pcfg); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -267,6 +269,7 @@ func (s *Server) handleUpdateProvider(w http.ResponseWriter, r *http.Request) {
 	if req.Models != nil {
 		pc.Models = req.Models
 	}
+	pc = config.ApplyProviderDefaults(rec.Name, pc)
 	if err := scope.SaveProviderByScope(r.Context(), s.dataStore, rec.LegacyScope(), rec.LegacyScopeID(), rec.Name, pc); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return

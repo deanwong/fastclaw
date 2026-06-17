@@ -88,3 +88,72 @@ func TestSettingPrecedence_AgentBeatsUserBeatsSystem(t *testing.T) {
 		t.Fatalf("clear agent should fall back to user: want openai/gpt-5.5, got %q", got.Model)
 	}
 }
+
+func TestMaaSProviderDefaultsFromEnv(t *testing.T) {
+	t.Setenv("FASTCLAW_MAAS_API_BASE", "https://maas.internal/v1")
+	db, err := store.NewDBStore("sqlite", "file::memory:?cache=shared")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer db.Close()
+	if err := db.Migrate(context.Background()); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	ctx := context.Background()
+
+	if err := SaveProvider(ctx, db, "", "", "maas", config.ProviderConfig{
+		APIKey: "test-key",
+		Models: []config.ModelEntry{
+			{ID: "corp-model", Name: "corp-model"},
+		},
+	}); err != nil {
+		t.Fatalf("save provider: %v", err)
+	}
+
+	rec, err := db.GetConfigByName(ctx, store.KindProvider, "", "", "maas")
+	if err != nil {
+		t.Fatalf("get provider: %v", err)
+	}
+	if rec.Data["apiBase"] != "https://maas.internal/v1" {
+		t.Fatalf("saved apiBase = %#v, want env default", rec.Data["apiBase"])
+	}
+
+	got, err := Providers(ctx, db, "", "")
+	if err != nil {
+		t.Fatalf("providers: %v", err)
+	}
+	if got["maas"].APIBase != "https://maas.internal/v1" {
+		t.Fatalf("resolved apiBase = %q, want env default", got["maas"].APIBase)
+	}
+	if got["maas"].APIType != "openai-chat" || got["maas"].AuthType != "bearer-token" {
+		t.Fatalf("resolved transport defaults missing: %#v", got["maas"])
+	}
+
+	t.Setenv("FASTCLAW_MAAS_API_BASE", "https://maas.staging.internal/v1")
+	got, err = Providers(ctx, db, "", "")
+	if err != nil {
+		t.Fatalf("providers after env change: %v", err)
+	}
+	if got["maas"].APIBase != "https://maas.staging.internal/v1" {
+		t.Fatalf("resolved apiBase after env change = %q, want current env", got["maas"].APIBase)
+	}
+}
+
+func TestMaaSProviderKeyAndLabelFromEnv(t *testing.T) {
+	t.Setenv("FASTCLAW_MAAS_PROVIDER_KEY", "corp-maas")
+	t.Setenv("FASTCLAW_MAAS_PROVIDER_LABEL", "Acme MaaS")
+	t.Setenv("FASTCLAW_MAAS_API_BASE", "https://corp-maas.internal/v1")
+
+	if got := config.MaaSProviderKey(); got != "corp-maas" {
+		t.Fatalf("MaaSProviderKey = %q, want corp-maas", got)
+	}
+	if got := config.MaaSProviderLabel(); got != "Acme MaaS" {
+		t.Fatalf("MaaSProviderLabel = %q, want Acme MaaS", got)
+	}
+	if cfg := config.ProviderDefaults("corp-maas"); cfg.APIBase != "https://corp-maas.internal/v1" {
+		t.Fatalf("corp-maas defaults = %#v", cfg)
+	}
+	if cfg := config.ProviderDefaults("maas"); cfg.APIBase != "" {
+		t.Fatalf("old maas key should not resolve when env key changed: %#v", cfg)
+	}
+}
