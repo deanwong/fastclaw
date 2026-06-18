@@ -58,6 +58,7 @@ type EnvLLM struct {
 	MaaSProviderKey   string // FASTCLAW_MAAS_PROVIDER_KEY — provider key for the built-in company MaaS provider
 	MaaSProviderLabel string // FASTCLAW_MAAS_PROVIDER_LABEL — dashboard label for the built-in company MaaS provider
 	MaaSAPIBase       string // FASTCLAW_MAAS_API_BASE — apiBase for the built-in company MaaS provider
+	SkillHubBaseURL   string // FASTCLAW_SKILLHUB_BASE_URL — base URL for the company SkillHub registry
 }
 
 type EnvLog struct {
@@ -160,6 +161,9 @@ func LoadEnv() *EnvConfig {
 	}
 	if v := os.Getenv("FASTCLAW_MAAS_PROVIDER_LABEL"); v != "" {
 		cfg.LLM.MaaSProviderLabel = v
+	}
+	if v := os.Getenv("FASTCLAW_SKILLHUB_BASE_URL"); v != "" {
+		cfg.LLM.SkillHubBaseURL = v
 	}
 
 	if v := os.Getenv("FASTCLAW_LOG_LEVEL"); v != "" {

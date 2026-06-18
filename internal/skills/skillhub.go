@@ -15,10 +15,12 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/fastclaw-ai/fastclaw/internal/config"
 )
 
 const (
-	skillHubBaseURL      = "http://talentshub-dev.sit.saas.htsc"
+	defaultSkillHubBaseURL = "http://talentshub-dev.sit.saas.htsc"
 	skillHubSearchPath   = "/ai_skillhub_service/api/v1/market/skills"
 	skillHubDetailPath   = "/ai_skillhub_service/api/v1/market/skills"
 	skillHubDownloadPath = "/ai_skillhub_service/api/v1/skills/download"
@@ -217,8 +219,15 @@ func skillHubDownloadRequestBody() map[string]any {
 	}
 }
 
+func skillHubBaseURL() string {
+	if v := strings.TrimSpace(config.LoadEnv().LLM.SkillHubBaseURL); v != "" {
+		return v
+	}
+	return defaultSkillHubBaseURL
+}
+
 func newSkillHubJSONRequest(ctx context.Context, method, relPath string, q url.Values, body any, workcode string) (*http.Request, error) {
-	base := strings.TrimRight(skillHubBaseURL, "/")
+	base := strings.TrimRight(skillHubBaseURL(), "/")
 	u := base + relPath
 	if len(q) > 0 {
 		u += "?" + q.Encode()
