@@ -66,6 +66,11 @@ export interface PlatformNavContextValue {
 }
 export const PlatformNavContext = React.createContext<PlatformNavContextValue | null>(null);
 
+/** Returns true when `p` maps to a keep-alive platform page managed by SidebarLayout. */
+export function isPlatformPath(p: string): boolean {
+  return toPlatformPath(p) !== null;
+}
+
 // ─── Page-header slot ─────────────────────────────────────────────────────────
 // Pages call `usePageHeader(<jsx/>)` to render content to the right of the
 // sidebar-trigger in the global sticky header. Chat uses this to show an
@@ -106,21 +111,12 @@ export function SidebarLayout({ children }: { children: React.ReactNode }) {
   );
 
   // mountedPaths tracks which panels have been injected into the DOM.
+  // Pages are mounted lazily on first visit — no background eager pre-mount,
+  // which would render admin-only pages for non-admin users causing 403s and
+  // TypeError crashes.
   const [mountedPaths, setMountedPaths] = React.useState<Set<string>>(
     () => new Set<string>(initialPlatformPath ? [initialPlatformPath] : []),
   );
-
-  // Background pre-mount: 300ms after the initial active page renders, we
-  // eagerly mount ALL other platform pages as `hidden`. Their JS chunks
-  // download and they fire their initial API requests. When the user clicks
-  // any sidebar menu on their *very first* visit, the switch is instantaneous
-  // because the component is already fully rendered and primed with data.
-  React.useEffect(() => {
-    const timer = setTimeout(() => {
-      setMountedPaths(new Set(Object.keys(PLATFORM_PAGES)));
-    }, 300);
-    return () => clearTimeout(timer);
-  }, []);
 
   // Sync when the user uses browser back/forward or navigates to a platform
   // route via Next.js (e.g. from an external link).

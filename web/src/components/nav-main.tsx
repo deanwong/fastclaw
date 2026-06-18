@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/sidebar";
 import type { LucideIcon } from "lucide-react";
 import { routePath } from "@/lib/base-path";
-import { PlatformNavContext } from "@/components/sidebar";
+import { PlatformNavContext, isPlatformPath } from "@/components/sidebar";
 
 export interface NavItem {
   title: string;
@@ -80,9 +80,12 @@ export function NavMain({
             ? item.onClick
             : item.url
               ? () => {
-                  if (platformNav) {
-                    // Use keep-alive navigation so the page component stays
-                    // mounted and doesn't re-fetch on every click.
+                  // Only use keep-alive navigation for routes managed by
+                  // SidebarLayout's platform pages (overview, agents list,
+                  // models, admin, etc.). Agent-specific routes like
+                  // /agents/:id/chat/ must go through router.push so
+                  // Next.js handles them properly.
+                  if (platformNav && isPlatformPath(item.url!)) {
                     platformNav.navigate(item.url!);
                   } else {
                     router.push(item.url!);
