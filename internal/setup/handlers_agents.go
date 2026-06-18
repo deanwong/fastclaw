@@ -957,6 +957,28 @@ func (s *Server) workspaceSessionScopeForOwnerDraft(ctx context.Context, r *http
 	return tok
 }
 
+// workspaceSessionScopeForUpload resolves the session scope a file upload may
+// write to. Owners keep the existing draft-session fallback; non-owner chatters
+// may upload only when they can read the agent and provide a session token,
+// with a raw-token fallback for a brand-new web chat before SaveSession exists.
+func (s *Server) workspaceSessionScopeForUpload(ctx context.Context, r *http.Request, agentID, urlToken string) string {
+	if chatID := s.workspaceSessionScope(ctx, agentID, urlToken); chatID != "" {
+		return chatID
+	}
+	tok := strings.TrimSpace(urlToken)
+	if tok == "" {
+		return ""
+	}
+	if s.callerOwnsAgent(r, agentID) {
+		return tok
+	}
+	rec, err := s.dataStore.GetAgent(ctx, agentID)
+	if err != nil || !s.canReadAgentRecord(r, rec) {
+		return ""
+	}
+	return tok
+}
+
 func (s *Server) handleAgentFileList(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if s.workspace == nil {
@@ -1467,7 +1489,7 @@ func (s *Server) handleAgentFileUpload(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusServiceUnavailable, map[string]any{"error": "no workspace"})
 		return
 	}
-	if rec := s.requireAgentOwner(w, r, id); rec == nil {
+	if !s.requireAgentReadable(w, r, id) {
 		return
 	}
 	if err := r.ParseMultipartForm(64 << 20); err != nil {
@@ -1480,8 +1502,15 @@ func (s *Server) handleAgentFileUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionKey := r.URL.Query().Get("sessionId")
-	sessionID := s.workspaceSessionScopeForOwnerDraft(r.Context(), r, id, sessionKey)
-	projectID := s.resolveSessionProject(r.Context(), r, id, sessionKey)
+	sessionID := s.workspaceSessionScopeForUpload(r.Context(), r, id, sessionKey)
+	if !s.callerOwnsAgent(r, id) && sessionID == "" {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "sessionId required"})
+		return
+	}
+	projectID := ""
+	if s.callerOwnsAgent(r, id) || s.workspaceSessionScope(r.Context(), id, sessionKey) != "" {
+		projectID = s.resolveSessionProject(r.Context(), r, id, sessionKey)
+	}
 	scope := workspaceScopeForUpload(id, projectID, sessionID)
 	view := workspace.ViewRef{Kind: workspace.ViewKindAgentTree, AgentID: id}
 	switch {

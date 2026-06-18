@@ -1,7 +1,9 @@
 package setup
 
 import (
+	"bytes"
 	"context"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -144,6 +146,101 @@ func TestHandleAgentFileReadsUserScopeSkillFile(t *testing.T) {
 	}
 }
 
+func TestHandleAgentFileUploadAllowsReadableChatterSession(t *testing.T) {
+	ctx := context.Background()
+	s, st := newWorkspaceScopeTestServer(t, ctx)
+
+	const (
+		ownerID   = "u-owner"
+		chatterID = "u-chatter"
+		agentID   = "agt-owner"
+		sessionID = "s-new"
+	)
+	saveWorkspaceScopeAgent(t, ctx, st, agentID, ownerID)
+	rec, err := st.GetAgent(ctx, agentID)
+	if err != nil {
+		t.Fatalf("GetAgent: %v", err)
+	}
+	rec.Visibility = store.AgentVisibilityPublic
+	if err := st.SaveAgent(ctx, rec); err != nil {
+		t.Fatalf("SaveAgent public: %v", err)
+	}
+	rt, err := workspace.NewRuntime(st, workspace.NewLocalBlobStore(filepath.Join(t.TempDir(), "blobs")), filepath.Join(t.TempDir(), "materialized"))
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	t.Cleanup(rt.Close)
+	s.SetWorkspace(rt)
+
+	req := multipartUploadRequest(t, "/api/agents/"+agentID+"/files?sessionId="+sessionID, "report.txt", []byte("hello"))
+	req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{
+		UserID:     chatterID,
+		Role:       users.RoleUser,
+		AuthMethod: "session",
+	}))
+	req.SetPathValue("id", agentID)
+	rr := httptest.NewRecorder()
+
+	s.handleAgentFileUpload(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	rc, err := rt.Store.Get(ctx, agentID, "", sessionID, "report.txt")
+	if err != nil {
+		t.Fatalf("uploaded file not in session scope: %v", err)
+	}
+	defer rc.Close()
+	buf := new(bytes.Buffer)
+	if _, err := buf.ReadFrom(rc); err != nil {
+		t.Fatal(err)
+	}
+	if buf.String() != "hello" {
+		t.Fatalf("uploaded content = %q", buf.String())
+	}
+}
+
+func TestHandleAgentFileUploadRejectsReadableChatterWithoutSession(t *testing.T) {
+	ctx := context.Background()
+	s, st := newWorkspaceScopeTestServer(t, ctx)
+
+	const (
+		ownerID   = "u-owner"
+		chatterID = "u-chatter"
+		agentID   = "agt-owner"
+	)
+	saveWorkspaceScopeAgent(t, ctx, st, agentID, ownerID)
+	rec, err := st.GetAgent(ctx, agentID)
+	if err != nil {
+		t.Fatalf("GetAgent: %v", err)
+	}
+	rec.Visibility = store.AgentVisibilityPublic
+	if err := st.SaveAgent(ctx, rec); err != nil {
+		t.Fatalf("SaveAgent public: %v", err)
+	}
+	rt, err := workspace.NewRuntime(st, workspace.NewLocalBlobStore(filepath.Join(t.TempDir(), "blobs")), filepath.Join(t.TempDir(), "materialized"))
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	t.Cleanup(rt.Close)
+	s.SetWorkspace(rt)
+
+	req := multipartUploadRequest(t, "/api/agents/"+agentID+"/files", "report.txt", []byte("hello"))
+	req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{
+		UserID:     chatterID,
+		Role:       users.RoleUser,
+		AuthMethod: "session",
+	}))
+	req.SetPathValue("id", agentID)
+	rr := httptest.NewRecorder()
+
+	s.handleAgentFileUpload(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400, body = %s", rr.Code, rr.Body.String())
+	}
+}
+
 func newWorkspaceScopeTestServer(t *testing.T, ctx context.Context) (*Server, store.Store) {
 	t.Helper()
 
@@ -173,6 +270,25 @@ func saveWorkspaceScopeAgent(t *testing.T, ctx context.Context, st store.Store, 
 	}); err != nil {
 		t.Fatalf("SaveAgent: %v", err)
 	}
+}
+
+func multipartUploadRequest(t *testing.T, target, filename string, data []byte) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, err := mw.CreateFormFile("file", filename)
+	if err != nil {
+		t.Fatalf("CreateFormFile: %v", err)
+	}
+	if _, err := part.Write(data); err != nil {
+		t.Fatalf("write multipart: %v", err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatalf("close multipart: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, target, &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	return req
 }
 
 func workspaceScopeRequest(sessionID, userID string) *http.Request {
