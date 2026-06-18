@@ -15,8 +15,6 @@ var (
 	installFromSkillHub = skills.InstallFromSkillHub
 )
 
-type WorkcodeResolver func(ctx context.Context, userID string) (string, error)
-
 // RegisterSkillInstall wires the per-agent skill search and install tools
 // into registry r.
 //
@@ -205,24 +203,20 @@ func RegisterSkillInstallWithWorkcodeResolver(r *Registry, agentSkillsDir string
 }
 
 func resolveSkillHubWorkcode(ctx context.Context, r *Registry, resolve WorkcodeResolver) (string, error) {
-	if resolve == nil {
-		return "", fmt.Errorf("SkillHub workcode resolver not configured")
-	}
-	userID := ""
-	if r != nil {
-		userID = r.chatterUserIDFor(ctx)
-	}
-	if userID == "" {
-		return "", fmt.Errorf("current FastClaw user id not available for SkillHub")
-	}
-	workcode, err := resolve(ctx, userID)
+	workcode, err := resolveChatterWorkcode(ctx, r, resolve)
 	if err != nil {
+		if err.Error() == "enterprise workcode resolver not configured" {
+			return "", fmt.Errorf("SkillHub workcode resolver not configured")
+		}
+		if err.Error() == "current FastClaw user id not available for enterprise workcode" {
+			return "", fmt.Errorf("current FastClaw user id not available for SkillHub")
+		}
 		return "", err
 	}
 	if strings.TrimSpace(workcode) == "" {
 		return "", fmt.Errorf("当前用户没有企业工号映射，无法访问 SkillHub")
 	}
-	return strings.TrimSpace(workcode), nil
+	return workcode, nil
 }
 
 type skillInstallTarget struct {

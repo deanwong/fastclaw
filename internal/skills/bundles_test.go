@@ -65,7 +65,6 @@ func TestPublishSkillBundleCleansArchiveWhenManifestPutFails(t *testing.T) {
 		t.Fatal("bundle archive should be cleaned when manifest put fails")
 	}
 }
-
 func TestHydrateSkillBundlesRestoresTree(t *testing.T) {
 	ctx := context.Background()
 	srcRoot := t.TempDir()
@@ -138,7 +137,6 @@ func TestPublishSkillBundleRejectsTooManyFiles(t *testing.T) {
 		t.Fatalf("PublishSkillBundle error = %v, want too many files", err)
 	}
 }
-
 func TestPublishSkillDraftPublishesBundle(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()

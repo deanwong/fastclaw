@@ -253,21 +253,29 @@ func (m *Manager) buildAgent(rc config.ResolvedAgent, prov provider.Provider, mb
 		ag.ReloadWorkspaceFiles()
 	}
 	if m.opts.dataStore != nil {
+		resolveEnterpriseIdentity := func(ctx context.Context, userID string) (tools.EnterpriseIdentityContext, error) {
+			rec, err := m.opts.dataStore.GetExternalIdentityByUser(ctx, users.AuthSourceCorpGateway, userID)
+			if err != nil {
+				if err == store.ErrNotFound {
+					return tools.EnterpriseIdentityContext{Resolved: true, Found: false, Provider: users.AuthSourceCorpGateway}, nil
+				}
+				return tools.EnterpriseIdentityContext{}, fmt.Errorf("lookup enterprise identity: %w", err)
+			}
+			externalID := strings.TrimSpace(rec.ExternalID)
+			return tools.EnterpriseIdentityContext{
+				Resolved:   true,
+				Found:      externalID != "",
+				Provider:   rec.Provider,
+				ExternalID: externalID,
+			}, nil
+		}
 		tools.RegisterSkillInstallWithWorkcodeResolver(
 			ag.registry,
 			rc.Home+"/skills",
 			ag.ReloadWorkspaceFiles,
-			func(ctx context.Context, userID string) (string, error) {
-				rec, err := m.opts.dataStore.GetExternalIdentityByUser(ctx, users.AuthSourceCorpGateway, userID)
-				if err != nil {
-					if err == store.ErrNotFound {
-						return "", fmt.Errorf("当前用户没有企业工号映射，无法访问 SkillHub")
-					}
-					return "", fmt.Errorf("lookup enterprise workcode: %w", err)
-				}
-				return rec.ExternalID, nil
-			},
+			tools.WorkcodeResolverFromEnterprise(resolveEnterpriseIdentity),
 		)
+		ag.RegisterWebSearchChainWithEnterpriseIdentityResolver(resolveEnterpriseIdentity)
 		// Cron tools need the relational store to persist scheduled
 		// jobs; the closure also reads channel/chatID off the registry
 		// at execute time (bindSession stamps them per-turn) so the

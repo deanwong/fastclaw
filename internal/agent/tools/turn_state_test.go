@@ -19,6 +19,7 @@ func TestTurnStateIsolatedPerContext(t *testing.T) {
 	turnA.MessageChatID = "chat-a"
 	turnA.GoalSessionKey = "goal-a"
 	turnA.ChatterUserID = "user-a"
+	turnA.EnterpriseIdentity = EnterpriseIdentityContext{Resolved: true, Found: true, Provider: "corp_gateway", ExternalID: "W-A"}
 	turnA.CallerIsAdmin = true
 	turnA.SkillDirs = []string{"/skills/a"}
 
@@ -29,6 +30,7 @@ func TestTurnStateIsolatedPerContext(t *testing.T) {
 	turnB.MessageChatID = "chat-b"
 	turnB.GoalSessionKey = "goal-b"
 	turnB.ChatterUserID = "user-b"
+	turnB.EnterpriseIdentity = EnterpriseIdentityContext{Resolved: true, Found: true, Provider: "corp_gateway", ExternalID: "W-B"}
 	turnB.CallerIsAdmin = false
 	turnB.SkillDirs = []string{"/skills/b"}
 
@@ -70,6 +72,18 @@ func TestTurnStateIsolatedPerContext(t *testing.T) {
 	}
 	if got := r.chatterUserIDFor(ctxB); got != "user-b" {
 		t.Fatalf("chatter B = %q, want user-b", got)
+	}
+	if got := r.chatterWorkcodeFor(ctxA); got != "W-A" {
+		t.Fatalf("workcode A = %q, want W-A", got)
+	}
+	if got := r.chatterWorkcodeFor(ctxB); got != "W-B" {
+		t.Fatalf("workcode B = %q, want W-B", got)
+	}
+	if got := ChatterEnterpriseIdentityFromContext(ctxA); got != turnA.EnterpriseIdentity {
+		t.Fatalf("enterprise identity A = %#v, want %#v", got, turnA.EnterpriseIdentity)
+	}
+	if got := ChatterEnterpriseIdentityFromContext(ctxB); got != turnB.EnterpriseIdentity {
+		t.Fatalf("enterprise identity B = %#v, want %#v", got, turnB.EnterpriseIdentity)
 	}
 	if !r.callerIsAdminFor(ctxA) {
 		t.Fatal("caller A should be admin")

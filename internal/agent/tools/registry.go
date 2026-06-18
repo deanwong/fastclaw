@@ -189,23 +189,38 @@ type turnFailureState struct {
 	fails map[turnFailKey]string
 }
 
+type EnterpriseIdentityContext struct {
+	Resolved   bool
+	Found      bool
+	Provider   string
+	ExternalID string
+}
+
 // TurnState holds per-turn execution state that must not be shared
 // across concurrent turns of the same physical agent.
 type TurnState struct {
-	SessionID      string
-	RequestID      string
-	ProjectID      string
-	MessageChannel string
-	MessageChatID  string
-	GoalSessionKey string
-	ChatterUserID  string
-	CallerIsAdmin  bool
-	WorkingDir     string
-	Executor       sandbox.Executor
-	SkillDirs      []string
-	DisabledSkills map[string]bool
-	SkillsSummary  string
-	failures       *turnFailureState
+	SessionID          string
+	RequestID          string
+	ProjectID          string
+	MessageChannel     string
+	MessageChatID      string
+	GoalSessionKey     string
+	ChatterUserID      string
+	EnterpriseIdentity EnterpriseIdentityContext
+	CallerIsAdmin      bool
+	WorkingDir         string
+	Executor           sandbox.Executor
+	SkillDirs          []string
+	DisabledSkills     map[string]bool
+	SkillsSummary      string
+	failures           *turnFailureState
+}
+
+func (r *Registry) chatterWorkcodeFor(ctx context.Context) string {
+	if ts := r.turnState(ctx); ts != nil && ts.EnterpriseIdentity.Found {
+		return ts.EnterpriseIdentity.ExternalID
+	}
+	return ""
 }
 
 // WithTurnState binds per-turn state to ctx.

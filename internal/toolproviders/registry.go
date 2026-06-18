@@ -124,6 +124,9 @@ type Chain struct {
 	// GetConfig returns the config for a provider name. Allows per-agent /
 	// per-tenant overrides without the Chain owning any state.
 	GetConfig func(providerName string) ProviderConfig
+	// DecorateConfig can inject per-call dynamic config derived from the
+	// current tool-execution context, such as chatter-bound workcode.
+	DecorateConfig func(ctx context.Context, providerName string, cfg ProviderConfig) ProviderConfig
 }
 
 // Available reports whether at least one provider in Order is registered AND
@@ -153,6 +156,7 @@ func (c *Chain) Available() bool {
 //   - It isn't registered
 //   - Its config has no APIKey or Endpoint
 //   - It returns a retriable error (network, timeout, 429, 5xx, ErrNoResults)
+//
 // Any other error terminates the chain (so config bugs surface fast).
 // When AutoFallback is false, only the first configured provider is tried.
 func (c *Chain) Execute(ctx context.Context, args map[string]any) (Response, error) {
@@ -174,6 +178,9 @@ func (c *Chain) Execute(ctx context.Context, args map[string]any) (Response, err
 			continue
 		}
 		cfg := c.GetConfig(name)
+		if c.DecorateConfig != nil {
+			cfg = c.DecorateConfig(ctx, name, cfg)
+		}
 		cfg.Model = model
 		if cfg.APIKey == "" && cfg.Endpoint == "" && !providerCredentialFree(p) {
 			errs = append(errs, fmt.Errorf("%s: no API key configured", ref))
