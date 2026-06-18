@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -43,7 +44,12 @@ func (s *CatalogBackedStore) Get(ctx context.Context, agentID, projectID, sessio
 	slog.Debug("workspace get requested", requestctx.WithAttrs(ctx, "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p)...)
 	file, err := s.service.ResolveByLogicalPath(ctx, view, p)
 	if err != nil {
-		slog.Warn("workspace get resolve failed", requestctx.WithAttrs(ctx, "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "error", err)...)
+		attrs := requestctx.WithAttrs(ctx, "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "error", err)
+		if errors.Is(err, ErrNotFound) {
+			slog.Debug("workspace get resolve missed", attrs...)
+		} else {
+			slog.Warn("workspace get resolve failed", attrs...)
+		}
 		return nil, err
 	}
 	_, rc, err := s.service.OpenFile(ctx, file.ID)
@@ -60,7 +66,12 @@ func (s *CatalogBackedStore) Stat(ctx context.Context, agentID, projectID, sessi
 	view := viewForIDs(agentID, projectID, sessionID)
 	file, err := s.service.ResolveByLogicalPath(ctx, view, p)
 	if err != nil {
-		slog.Warn("workspace stat failed", requestctx.WithAttrs(ctx, "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "error", err)...)
+		attrs := requestctx.WithAttrs(ctx, "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "error", err)
+		if errors.Is(err, ErrNotFound) {
+			slog.Debug("workspace stat missed", attrs...)
+		} else {
+			slog.Warn("workspace stat failed", attrs...)
+		}
 		return nil, err
 	}
 	slog.Debug("workspace stat complete", requestctx.WithAttrs(ctx, "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "file_id", file.ID, "bytes", file.SizeBytes, "content_type", file.ContentType)...)
