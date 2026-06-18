@@ -29,8 +29,9 @@ type DockerSandbox struct {
 	// /workspace/<sessionID>/ so the chat sees the whole project at
 	// /workspace (siblings included) but its relative writes default
 	// to its own subdir.
-	workdir   string
-	skillDirs []string // host paths to mount read-only at /skills/<name>/
+	workdir        string
+	skillDirs      []string // host paths to mount read-only at /skills/<name>/
+	disabledSkills map[string]bool
 	// userSkillsHostDir, when non-empty, gets bind-mounted RW at
 	// /root/.agents/skills inside the container. That's where
 	// `npx skills add -g -y` (which is how find-skills tells the agent
@@ -87,6 +88,14 @@ func (s *DockerSandbox) SetSkillDirs(dirs []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.skillDirs = append(s.skillDirs[:0], dirs...)
+}
+
+// SetDisabledSkills prevents matching skill folders from being mounted into
+// /skills, even when they remain present on the host filesystem.
+func (s *DockerSandbox) SetDisabledSkills(disabled map[string]bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.disabledSkills = cloneDisabledSkills(disabled)
 }
 
 // SetUserSkillsHostDir tells Create() to bind-mount this host directory
@@ -198,6 +207,9 @@ func (s *DockerSandbox) Create() error {
 		}
 		for _, e := range entries {
 			if !e.IsDir() {
+				continue
+			}
+			if s.disabledSkills[e.Name()] {
 				continue
 			}
 			// Dedupe by container path. Earlier dirs win (per-agent

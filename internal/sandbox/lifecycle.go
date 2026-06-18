@@ -61,9 +61,10 @@ type LifecyclePool struct {
 // can call back into ExecutorPool.Get/Release with the right scope
 // without re-parsing.
 type sandboxScope struct {
-	agentID   string
-	projectID string
-	sessionID string
+	agentID        string
+	projectID      string
+	sessionID      string
+	disabledSkills map[string]bool
 }
 
 // NewLifecyclePool wraps inner with idle tracking. idleTTL=0 disables
@@ -283,7 +284,12 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 //
 // Contract matches ExecutorPool.Get so LifecyclePool is a drop-in wrapper.
 func (p *LifecyclePool) Get(ctx context.Context, agentID, projectID, sessionID string) (Executor, error) {
-	return &lazyExecutor{pool: p, scope: sandboxScope{agentID: agentID, projectID: projectID, sessionID: sessionID}}, nil
+	return &lazyExecutor{pool: p, scope: sandboxScope{
+		agentID:        agentID,
+		projectID:      projectID,
+		sessionID:      sessionID,
+		disabledSkills: cloneDisabledSkills(disabledSkillsFromContext(ctx)),
+	}}, nil
 }
 
 // Release forwards to the inner pool and drops the lastUsed entry. Useful
@@ -331,6 +337,7 @@ func (p *LifecyclePool) getInner(ctx context.Context, sc sandboxScope) (Executor
 	p.scopes[k] = sc
 	p.mu.Unlock()
 
+	ctx = WithDisabledSkills(ctx, sc.disabledSkills)
 	ex, err := p.inner.Get(ctx, sc.agentID, sc.projectID, sc.sessionID)
 	if err != nil {
 		return nil, err

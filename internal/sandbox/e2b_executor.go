@@ -44,11 +44,12 @@ type E2BExecutor struct {
 	// hydrate sources — set by the pool after creation so recreate()
 	// can rebuild /skills + /workspace without reaching back into the
 	// pool. Workspace store is optional; skill dirs may be empty.
-	skillDirs []string
-	workspace workspace.Store
-	agentID   string
-	projectID string
-	sessionID string
+	skillDirs      []string
+	disabledSkills map[string]bool
+	workspace      workspace.Store
+	agentID        string
+	projectID      string
+	sessionID      string
 }
 
 func newE2BExecutor(ctx context.Context, apiKey, template string, timeout time.Duration) (*E2BExecutor, error) {
@@ -157,8 +158,9 @@ func (e *E2BExecutor) recreate(ctx context.Context) error {
 // the next call. Called by the pool right after sandbox creation; the
 // executor then carries them so recreate() can replay everything without
 // asking the pool. Pass nil/empty for any source you don't have.
-func (e *E2BExecutor) SetHydrationSources(skillDirs []string, ws workspace.Store, agentID, projectID, sessionID string) {
+func (e *E2BExecutor) SetHydrationSources(skillDirs []string, disabled map[string]bool, ws workspace.Store, agentID, projectID, sessionID string) {
 	e.skillDirs = append(e.skillDirs[:0], skillDirs...)
+	e.disabledSkills = cloneDisabledSkills(disabled)
 	e.workspace = ws
 	e.agentID = agentID
 	e.projectID = projectID
@@ -203,6 +205,9 @@ func (e *E2BExecutor) Hydrate(ctx context.Context) error {
 			}
 			name := entry.Name()
 			if seen[name] {
+				continue
+			}
+			if e.disabledSkills[name] {
 				continue
 			}
 			seen[name] = true
@@ -881,7 +886,7 @@ func (p *E2BExecutorPool) Get(ctx context.Context, agentID, projectID, sessionID
 	if err != nil {
 		return nil, err
 	}
-	ex.SetHydrationSources(skillDirsForAgent(p.home, agentID), p.workspace, agentID, projectID, sessionID)
+	ex.SetHydrationSources(skillDirsForAgent(p.home, agentID), disabledSkillsFromContext(ctx), p.workspace, agentID, projectID, sessionID)
 	if err := ex.Hydrate(ctx); err != nil {
 		// Hydrate is what chowns /workspace to the non-root `user`
 		// account exec runs as; without it every agent write to
@@ -898,7 +903,9 @@ func (p *E2BExecutorPool) Get(ctx context.Context, agentID, projectID, sessionID
 		_ = ex.Close()
 		return nil, fmt.Errorf("e2b sandbox unusable: %w", err)
 	}
-	warmupCamoufoxDaemon(ctx, ex)
+	if !ex.disabledSkills["camoufox-cli"] {
+		warmupCamoufoxDaemon(ctx, ex)
+	}
 	p.executors[key] = ex
 	return ex, nil
 }

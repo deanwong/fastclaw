@@ -75,11 +75,12 @@ type BoxliteExecutor struct {
 
 	// hydration sources — same shape as E2BExecutor uses, so recreate()
 	// can rebuild /skills + /workspace from scratch when the box is gone.
-	skillDirs []string
-	workspace workspace.Store
-	agentID   string
-	projectID string
-	sessionID string
+	skillDirs      []string
+	disabledSkills map[string]bool
+	workspace      workspace.Store
+	agentID        string
+	projectID      string
+	sessionID      string
 }
 
 func newBoxliteExecutor(ctx context.Context, baseURL, prefix, clientID, apiKey, image string, timeout time.Duration) (*BoxliteExecutor, error) {
@@ -212,10 +213,11 @@ func (e *BoxliteExecutor) startBox(ctx context.Context) error {
 
 // SetHydrationSources records the inputs Hydrate() should pull from. Same
 // shape as E2BExecutor — set after construction so recreate() can replay.
-func (e *BoxliteExecutor) SetHydrationSources(skillDirs []string, ws workspace.Store, agentID, projectID, sessionID string) {
+func (e *BoxliteExecutor) SetHydrationSources(skillDirs []string, disabled map[string]bool, ws workspace.Store, agentID, projectID, sessionID string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.skillDirs = append(e.skillDirs[:0], skillDirs...)
+	e.disabledSkills = cloneDisabledSkills(disabled)
 	e.workspace = ws
 	e.agentID = agentID
 	e.projectID = projectID
@@ -243,6 +245,9 @@ func (e *BoxliteExecutor) Hydrate(ctx context.Context) error {
 			}
 			name := entry.Name()
 			if seen[name] {
+				continue
+			}
+			if e.disabledSkills[name] {
 				continue
 			}
 			seen[name] = true
@@ -874,7 +879,7 @@ func (p *BoxliteExecutorPool) Get(ctx context.Context, agentID, projectID, sessi
 	if err != nil {
 		return nil, err
 	}
-	ex.SetHydrationSources(skillDirsForAgent(p.home, agentID), p.workspace, agentID, projectID, sessionID)
+	ex.SetHydrationSources(skillDirsForAgent(p.home, agentID), disabledSkillsFromContext(ctx), p.workspace, agentID, projectID, sessionID)
 	if err := ex.Hydrate(ctx); err != nil {
 		_ = ex.Close()
 		return nil, fmt.Errorf("boxlite hydrate: %w", err)

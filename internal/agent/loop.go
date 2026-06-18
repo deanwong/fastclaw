@@ -182,8 +182,10 @@ func (a *Agent) SetSandboxPool(p sandbox.ExecutorPool) {
 // Mutating the shared registry across concurrent chats would race, but
 // the current invariant is one chat-in-flight per agent — the gateway
 // serializes per-agent turns. Documenting it here in case that changes.
-func (a *Agent) bindSession(ctx context.Context, channel, sessionID, projectID string) *tools.TurnState {
-	ts := a.registry.NewTurnState()
+func (a *Agent) bindSession(ctx context.Context, ts *tools.TurnState, channel, sessionID, projectID string) *tools.TurnState {
+	if ts == nil {
+		ts = a.registry.NewTurnState()
+	}
 	ts.SessionID = sessionID
 	ts.ProjectID = projectID
 	ts.MessageChannel = channel
@@ -192,6 +194,7 @@ func (a *Agent) bindSession(ctx context.Context, channel, sessionID, projectID s
 	if a.sandboxPool == nil {
 		return ts
 	}
+	ctx = sandbox.WithDisabledSkills(ctx, ts.DisabledSkills)
 	ex, err := a.sandboxPool.Get(ctx, a.name, projectID, sessionID)
 	if err != nil {
 		// Error level (not warn) — when sandbox is required and we
@@ -1975,7 +1978,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	// + writes get session-scoped paths and (when a sandbox pool is
 	// wired) the executor used by exec/read_file/list_dir is tied to a
 	// session-private container.
-	turnState := a.bindSession(ctx, msg.Channel, msg.ChatID, msg.ProjectID)
+	turnState := a.registry.NewTurnState()
 	turnState.RequestID = requestID
 	turnState.CallerIsAdmin = a.isAdminChatter(msg)
 	turnState.GoalSessionKey = sess.SessionKey()
@@ -1983,6 +1986,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	turnState.SkillDirs = skillDirs
 	turnState.DisabledSkills = disabledSkills
 	turnState.SkillsSummary = skillsSummary
+	turnState = a.bindSession(ctx, turnState, msg.Channel, msg.ChatID, msg.ProjectID)
 	ctx = tools.WithTurnState(ctx, turnState)
 
 	// Steering: mark a turn in-flight so messages arriving mid-run are
@@ -2834,7 +2838,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	// for DBStore session writes — Session.ctx() rebuilds ctx from its
 	// own fields, so the chatter has to live on sess itself.
 	sess.SetChatter(chatterUID)
-	turnState := a.bindSession(ctx, msg.Channel, msg.ChatID, msg.ProjectID)
+	turnState := a.registry.NewTurnState()
 	turnState.RequestID = requestID
 	turnState.CallerIsAdmin = a.isAdminChatter(msg)
 	turnState.GoalSessionKey = sess.SessionKey()
@@ -2842,6 +2846,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	turnState.SkillDirs = skillDirs
 	turnState.DisabledSkills = disabledSkills
 	turnState.SkillsSummary = skillsSummary
+	turnState = a.bindSession(ctx, turnState, msg.Channel, msg.ChatID, msg.ProjectID)
 	ctx = tools.WithTurnState(ctx, turnState)
 
 	// Same orphan-tool_use safety net as HandleMessage. The streaming path

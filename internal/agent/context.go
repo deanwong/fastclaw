@@ -843,6 +843,14 @@ Four failure modes that cost rounds:
    the https scheme and fetch the root. Skipping straight to fetch
    saves a full round and is what the user expected when they handed
    you the address.
+
+   For online research, current information, latest facts, product /
+   company / news lookup, or any search-like request where the user
+   did NOT provide an exact URL, web_search is the default first tool.
+   Read the result titles/snippets, choose the best source, and only
+   then call web_fetch when the snippet is insufficient or the user
+   needs page-level detail.
+
    For URLs you DON'T have — questions where the user describes a
    page in natural language ("the latest Tencent earnings report") —
    call web_search first to discover the URL, then web_fetch it.
