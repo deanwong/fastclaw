@@ -61,6 +61,13 @@ export interface SessionRenderState {
   todoItems: TodoItem[];
   todoVisible: boolean;
   subagentProgress: SubagentProgressState | null;
+  /**
+   * Mirrors SessionInternalState.streamingMsgId into the render slice so
+   * chat bubbles can detect whether they are the live streaming target and
+   * skip the heavy Streamdown/Shiki/KaTeX pipeline during token-by-token
+   * streaming. Null when no stream is active.
+   */
+  streamingMsgId: string | null;
 }
 
 /** Non-rendered bookkeeping kept per-session to avoid ref sharing bugs. */
@@ -90,6 +97,7 @@ function makeDefaultRender(): SessionRenderState {
     todoItems: [],
     todoVisible: false,
     subagentProgress: null,
+    streamingMsgId: null,
   };
 }
 
@@ -230,6 +238,51 @@ class ChatSessionStoreClass {
       if (next === prev.messages) return prev;
       return { ...prev, messages: next };
     });
+  }
+
+  /**
+   * Append a single new message without spreading the entire array.
+   * Faster than updateMessages for the common "add one bubble" path
+   * because it avoids the updater closure allocation and the spread
+   * inside updateMessages' callback.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  appendMessage(sessionId: string, msg: any): void {
+    this.updateSession(sessionId, (prev) => ({
+      ...prev,
+      messages: prev.messages.concat(msg),
+    }));
+  }
+
+  /**
+   * Update the message at `index` in-place (non-destructive: returns a new
+   * array with only that slot replaced). When `index` is -1 the last
+   * message is targeted — convenient for the streaming delta path that
+   * always writes to the trailing bubble.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  updateMessageAt(sessionId: string, index: number, updater: (msg: any) => any): void {
+    this.updateSession(sessionId, (prev) => {
+      const msgs = prev.messages;
+      const i = index < 0 ? msgs.length + index : index;
+      if (i < 0 || i >= msgs.length) return prev;
+      const updated = msgs.slice();
+      updated[i] = updater(updated[i]);
+      return { ...prev, messages: updated };
+    });
+  }
+
+  /**
+   * Expose the current streaming bubble id into the render slice so
+   * ChatScreen can skip Streamdown for the actively-streaming bubble.
+   * Call with null when streaming ends.
+   */
+  setStreamingMsgId(sessionId: string, id: string | null): void {
+    // Mirror into internal for dedup logic (existing callers still read
+    // sInternal.streamingMsgId directly — keep both in sync).
+    const internal = this.internalMap.get(sessionId);
+    if (internal) internal.streamingMsgId = id;
+    this.patchSession(sessionId, { streamingMsgId: id });
   }
 
   /**

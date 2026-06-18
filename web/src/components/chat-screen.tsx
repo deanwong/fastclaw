@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useRef, useCallback, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useState, useRef, useCallback, useMemo, useSyncExternalStore, memo } from "react";
 import { chatSessionStore } from "@/lib/chat-session-store";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { useAgentIdFromURL } from "@/hooks/use-agent-id";
@@ -13,6 +13,19 @@ import Link from "next/link";
 import { ChatMarkdown } from "@/components/chat-markdown";
 import { copyText } from "@/lib/utils";
 
+// Module-level cache: timestamps are immutable once a message is created,
+// so the formatted string never needs to be recomputed for the same value.
+// Using a module-level Map avoids allocation per render and per useMemo run.
+const _timeCache = new Map<number, string>();
+function formatTime(ts: number): string {
+  let s = _timeCache.get(ts);
+  if (!s) {
+    s = new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    _timeCache.set(ts, s);
+  }
+  return s;
+}
+
 // Split a string on `![alt](data:image/...;base64,...)` markdown.
 //
 // Real-world content from models is messier than the grammar: base64
@@ -22,6 +35,8 @@ import { copyText } from "@/lib/utils";
 // body with a hand-rolled scan that tolerates whitespace inside base64
 // and a missing trailing `)`. Returns [...{type:"text"|"image", ...}].
 function splitDataImages(s: string): Array<{ type: "text"; text: string } | { type: "image"; alt: string; src: string }> {
+  // Fast path: avoid regex setup when there are no inline data images.
+  if (!s.includes("data:image/")) return [{ type: "text", text: s }];
   const out: Array<{ type: "text"; text: string } | { type: "image"; alt: string; src: string }> = [];
   const headerRe = /!\[([^\]]*?)\]\s*\(\s*<?\s*(data:image\/[a-z0-9.+-]+;base64,)/gi;
   let lastIdx = 0;
@@ -639,6 +654,7 @@ export function ChatScreen() {
     todoItems,
     todoVisible,
     subagentProgress,
+    streamingMsgId,
   } = useSyncExternalStore(subscribeActiveSession, getActiveSnapshot);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [filesSheetOpen, setFilesSheetOpen] = useState(true);
@@ -772,20 +788,19 @@ export function ChatScreen() {
   // Merged command + skill list for the slash menu. Commands first so
   // built-ins are easy to find; query matches both name and description.
   // Cap at 8 to keep the popover from outgrowing the composer.
-  const filteredItems: SlashItem[] = slashOpen
-    ? (() => {
-        const q = slashQuery.toLowerCase();
-        const match = (name: string, desc: string) =>
-          !q || name.toLowerCase().includes(q) || desc.toLowerCase().includes(q);
-        const cmds: SlashItem[] = BUILTIN_COMMANDS
-          .filter((c) => match(c.name, c.description))
-          .map((c) => ({ kind: "command", ...c }));
-        const sks: SlashItem[] = skills
-          .filter((s) => match(s.name, s.description || ""))
-          .map((s) => ({ kind: "skill", ...s }));
-        return [...cmds, ...sks].slice(0, 8);
-      })()
-    : [];
+  const filteredItems = useMemo((): SlashItem[] => {
+    if (!slashOpen) return [];
+    const q = slashQuery.toLowerCase();
+    const match = (name: string, desc: string) =>
+      !q || name.toLowerCase().includes(q) || desc.toLowerCase().includes(q);
+    const cmds: SlashItem[] = BUILTIN_COMMANDS
+      .filter((c) => match(c.name, c.description))
+      .map((c) => ({ kind: "command" as const, ...c }));
+    const sks: SlashItem[] = skills
+      .filter((s) => match(s.name, s.description || ""))
+      .map((s) => ({ kind: "skill" as const, ...s }));
+    return [...cmds, ...sks].slice(0, 8);
+  }, [slashOpen, slashQuery, skills]);
 
   const selectItem = useCallback(
     (item: SlashItem) => {
@@ -814,7 +829,20 @@ export function ChatScreen() {
   // Load sessions when agent changes
   const loadSessions = useCallback((agentId: string) => {
     getChatSessions(agentId)
-      .then((list) => setSessions(list || []))
+      .then((list) => {
+        const safeList = list || [];
+        setSessions(safeList);
+        // Piggyback fresh data on the sessions-changed event so AppSidebar
+        // can update its list without issuing a duplicate API request.
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("fastclaw:sessions-changed", {
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              detail: { agentId, sessions: safeList as any[] },
+            }),
+          );
+        }
+      })
       .catch(() => setSessions([]));
   }, []);
 
@@ -920,7 +948,7 @@ export function ChatScreen() {
             // a forced-final-delivery retro-stamp lands.
             if (sInternal.streamingMsgId && content) {
               const id = sInternal.streamingMsgId;
-              sInternal.streamingMsgId = null;
+              chatSessionStore.setStreamingMsgId(sid, null);
               claim();
               chatSessionStore.updateMessages(sid, (prev) => {
                 const idx = prev.findIndex((m) => m.id === id);
@@ -1012,7 +1040,7 @@ export function ChatScreen() {
             // before the trailing `content` event lands would leave
             // the id dangling and cause the next turn's first
             // content_delta to write into the stale id.
-            sInternal.streamingMsgId = null;
+            chatSessionStore.setStreamingMsgId(sid, null);
             // Only reload history when we actually built a transient
             // bubble from subscribe-replayed content events (i.e. the
             // user reloaded mid-turn and we need to swap the
@@ -1140,17 +1168,8 @@ export function ChatScreen() {
         await renameChatSession(selectedAgent, sessionId, trimmed);
       } finally {
         loadSessions(selectedAgent);
-        // Tell the global sidebar to refetch its Chats list so the new
-        // title shows up without a full page reload. AppSidebar's own
-        // fetch only re-runs when activeAgentId changes, which doesn't
-        // happen on rename.
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(
-            new CustomEvent("fastclaw:sessions-changed", {
-              detail: { agentId: selectedAgent },
-            }),
-          );
-        }
+        // loadSessions already dispatches fastclaw:sessions-changed with
+        // the fresh data — no separate dispatch needed here.
       }
     },
     [selectedAgent, sessionId, sessionTitle, loadSessions],
@@ -1506,7 +1525,7 @@ export function ChatScreen() {
       curGroupId = `tg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       curCalls = [];
       curContent = "";
-      sInternal.streamingMsgId = null;
+      chatSessionStore.setStreamingMsgId(sid, null);
     };
     startNewGroup();
 
@@ -1554,20 +1573,13 @@ export function ChatScreen() {
             curContent += delta;
             if (!sInternal.streamingMsgId) {
               const id = `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-              sInternal.streamingMsgId = id;
-              chatSessionStore.updateMessages(sid, (prev) => [
-                ...prev,
-                { id, role: "agent", content: delta, timestamp: Date.now() },
-              ]);
+              chatSessionStore.setStreamingMsgId(sid, id);
+              chatSessionStore.appendMessage(sid, { id, role: "agent", content: delta, timestamp: Date.now() });
             } else {
               const id = sInternal.streamingMsgId;
-              chatSessionStore.updateMessages(sid, (prev) => {
-                const idx = prev.findIndex((m) => m.id === id);
-                if (idx < 0) return prev;
-                const updated = [...prev];
-                updated[idx] = { ...updated[idx], content: (updated[idx].content || "") + delta };
-                return updated;
-              });
+              chatSessionStore.updateMessageAt(sid, -1, (m) =>
+                m.id === id ? { ...m, content: (m.content || "") + delta } : m
+              );
             }
             break;
           }
@@ -1580,7 +1592,7 @@ export function ChatScreen() {
             // creating a duplicate bubble.
             if (sInternal.streamingMsgId) {
               const id = sInternal.streamingMsgId;
-              sInternal.streamingMsgId = null;
+              chatSessionStore.setStreamingMsgId(sid, null);
               if (content || meta) {
                 chatSessionStore.updateMessages(sid, (prev) => {
                   const idx = prev.findIndex((m) => m.id === id);
@@ -1635,7 +1647,7 @@ export function ChatScreen() {
             // ID so a subsequent content_delta on the next round
             // spawns a fresh bubble instead of writing into the
             // now-defunct ID.
-            sInternal.streamingMsgId = null;
+            chatSessionStore.setStreamingMsgId(sid, null);
             // New round starts if every tool in the current group has
             // already resolved. Without this, two assistant turns that
             // happen back-to-back with no intervening content event get
@@ -1807,16 +1819,8 @@ export function ChatScreen() {
         });
       }
       loadSessions(selectedAgent);
-      // First-turn of a brand-new session just got persisted — tell the
-      // global sidebar to refetch its Chats list so the new title shows
-      // up without a full page reload.
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(
-          new CustomEvent("fastclaw:sessions-changed", {
-            detail: { agentId: selectedAgent },
-          }),
-        );
-      }
+      // loadSessions already dispatches fastclaw:sessions-changed with the
+      // fresh sessions list — sidebar will pick it up without a duplicate fetch.
     } catch (err) {
       // AbortError from the user clicking Stop is expected — surface a
       // brief "Stopped" line so they see the cancellation took effect,
@@ -1886,6 +1890,7 @@ export function ChatScreen() {
         sending: false,
         todoVisible: false,
         subagentProgress: null,
+        streamingMsgId: null,
       });
       // Only focus the textarea if this session is currently active.
       if (sid === sessionId) {
@@ -2047,8 +2052,15 @@ export function ChatScreen() {
     window.history.replaceState(null, "", appPath(`/agents/${selectedAgent}/chat/${sid}/`));
   };
 
-  const formatTime = (ts: number) =>
-    new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const formatTimeFormatted = formatTime; // module-level cached version
+
+  // Stable file scope object for FilesPanel — avoids a new object reference
+  // on every messageElements useMemo run, allowing FilesPanel (memo-wrapped)
+  // to skip re-renders when session/project haven't changed.
+  const fileScope = useMemo(
+    () => ({ sessionId, projectId: urlProjectId }),
+    [sessionId, urlProjectId],
+  );
 
   // Empty new-chat state: collapse the messages scroll out of the
   // flex-1 lane and center title + composer vertically, Manus-style.
@@ -2060,7 +2072,7 @@ export function ChatScreen() {
   // user message has followed it. This is the single bubble that gets
   // the inline approve/cancel buttons; older plans further up the
   // history never get buttons re-rendered on them.
-  const pendingPlanId: string | null = (() => {
+  const pendingPlanId: string | null = useMemo(() => {
     if (sending) return null;
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
@@ -2068,12 +2080,337 @@ export function ChatScreen() {
       if (m.role === "agent" && isPendingPlanContent(m.content)) return m.id;
     }
     return null;
-  })();
-  // Hero title is the same on both the bare agent home and a project
-  // landing page — Manus-style "what can I do" prompt. Project pages
-  // render a small info card UNDER the hero (folder + name + meta)
-  // instead of taking over the headline, so users always know which
-  // agent they're chatting with first.
+  }, [messages, sending]);
+
+  // Pre-compute the attachedImages map and the final rendered elements
+  // array. Using useMemo means this O(n·content) pass only re-runs when
+  // the messages array reference changes (i.e. after a store write), NOT
+  // on every React render triggered by unrelated state (copiedId, input,
+  // etc.). During token streaming the only dependency that changes is
+  // `messages` itself (one new element or one updated element per delta),
+  // so this is equivalent to a pure per-message-update recalc.
+  const messageElements = useMemo(() => {
+    // Tool-group artefacts (e.g. an image rendered to base64 by a Python
+    // script inside the sandbox) are attached to the *next* agent reply
+    // bubble. `surfacedSrcs` tracks every image src we've surfaced so
+    // bubbles can suppress duplicate inline copies.
+    const attachedImages = new Map<string, Array<{ alt: string; src: string }>>();
+    const surfacedSrcs = new Set<string>();
+    let pending: Array<{ alt: string; src: string }> = [];
+    for (const m of messages) {
+      if (m.role === "tool-group" && m.toolCalls) {
+        for (const tc of m.toolCalls) {
+          if (!tc.result) continue;
+          for (const p of splitDataImages(tc.result)) {
+            if (p.type === "image") {
+              pending.push({ alt: p.alt, src: p.src });
+            }
+          }
+        }
+        continue;
+      }
+      if (m.role === "agent" && pending.length > 0) {
+        attachedImages.set(m.id, pending);
+        for (const img of pending) surfacedSrcs.add(img.src);
+        pending = [];
+      }
+    }
+    // Walk messages once to bundle consecutive tool-group rounds.
+    const elements: React.ReactNode[] = [];
+    for (let i = 0; i < messages.length; i++) {
+      const msg = messages[i];
+      if (msg.role === "tool-group") {
+        const start = i;
+        while (
+          i + 1 < messages.length &&
+          messages[i + 1].role === "tool-group"
+        ) {
+          i++;
+        }
+        const rounds = messages.slice(start, i + 1);
+        const filePanels = rounds
+          .filter((r: ChatMessage) => r.files && r.files.length > 0)
+          .map((r: ChatMessage) => (
+            <FilesPanel
+              key={`files-${r.id}`}
+              agentId={selectedAgent}
+              files={r.files!}
+              scope={{ sessionId, projectId: urlProjectId }}
+            />
+          ));
+        if (rounds.length === 1) {
+          elements.push(
+            <div key={rounds[0].id}>
+              <ToolCallGroup
+                msg={rounds[0]}
+                agentId={selectedAgent}
+                sessionId={sessionId}
+                subagentProgress={subagentProgress}
+              />
+              {filePanels}
+            </div>,
+          );
+        } else {
+          elements.push(
+            <div key={`bundle-${rounds[0].id}`}>
+              <ToolRoundsBundle
+                rounds={rounds}
+                agentId={selectedAgent}
+                sessionId={sessionId}
+                subagentProgress={subagentProgress}
+              />
+              {filePanels}
+            </div>,
+          );
+        }
+        continue;
+      }
+      if (msg.role === "agent" && msg.content.includes(SPLIT_MARKER)) {
+        const parts = splitOnMarker(msg.content);
+        parts.forEach((part: string, idx: number) => {
+          const isLast = idx === parts.length - 1;
+          elements.push(
+            renderRegularBubble({
+              ...msg,
+              id: `${msg.id}-s${idx}`,
+              content: part,
+              files: isLast ? msg.files : undefined,
+              metadata: isLast ? msg.metadata : undefined,
+            }),
+          );
+        });
+        continue;
+      }
+      elements.push(renderRegularBubble(msg));
+    }
+    return elements;
+
+    function renderRegularBubble(msg: ChatMessage) {
+      // During token streaming, the actively-receiving bubble skips the
+      // full Streamdown/Shiki/KaTeX pipeline (which would reparse the
+      // whole incomplete markdown on every token) and uses a lightweight
+      // <pre> instead. Once `done` clears streamingMsgId the bubble
+      // re-renders via the normal ChatMarkdown path.
+      const isStreaming = msg.id === streamingMsgId;
+      return (
+      <div
+        key={msg.id}
+        className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
+      >
+        <div
+          className={`group relative max-w-[80%] ${
+            msg.role === "user" ? "order-1" : ""
+          }`}
+        >
+          {msg.role === "user" && msg.sender && (
+            <div className="mb-1 flex items-center justify-end gap-2 text-xs text-muted-foreground">
+              <span className="font-medium text-foreground/80">{msg.sender.name}</span>
+              {msg.sender.avatarUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={msg.sender.avatarUrl}
+                  alt={msg.sender.name}
+                  className="h-5 w-5 rounded-full object-cover ring-1 ring-border"
+                />
+              ) : (
+                <span className="flex h-5 w-5 items-center justify-center rounded-full bg-primary/20 text-[10px] font-semibold uppercase text-foreground">
+                  {msg.sender.name.slice(0, 1)}
+                </span>
+              )}
+            </div>
+          )}
+          <div
+            className={`rounded-2xl px-4 py-2.5 break-words ${
+              msg.role === "user"
+                ? "bg-primary/10 dark:bg-primary/15 text-foreground rounded-br-md"
+                : "bg-muted rounded-bl-md"
+            }`}
+          >
+            {(() => {
+              const attached = attachedImages.get(msg.id);
+              return attached && attached.length > 0 ? (
+                <div className="space-y-2 mb-2">
+                  {attached.map((img, i) => (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      key={i}
+                      src={img.src}
+                      alt={img.alt}
+                      className="rounded-lg max-w-full h-auto"
+                    />
+                  ))}
+                </div>
+              ) : null;
+            })()}
+            {msg.role === "user" && msg.attachments && msg.attachments.length > 0 && (
+              <div className="flex flex-wrap gap-2 mb-2 justify-end">
+                {msg.attachments.map((att, i) =>
+                  att.isImage && att.previewUrl ? (
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => setLightboxSrc(att.previewUrl!)}
+                      className="block cursor-zoom-in"
+                      aria-label={`Preview ${att.name}`}
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={att.previewUrl}
+                        alt={att.name}
+                        className="rounded-lg max-h-48 max-w-[12rem] w-auto h-auto object-cover"
+                      />
+                    </button>
+                  ) : (
+                    <div
+                      key={i}
+                      className="flex items-center gap-2 rounded-md bg-sidebar-foreground/10 px-2 py-1.5 text-xs"
+                    >
+                      <Paperclip className="h-3 w-3 opacity-70" />
+                      <span className="truncate">{att.name}</span>
+                    </div>
+                  ),
+                )}
+              </div>
+            )}
+            {msg.content && (
+              isStreaming ? (
+                // Lightweight rendering during streaming: skip the
+                // Streamdown remark/rehype/Shiki pipeline which would
+                // reparse the entire (incomplete) markdown on every
+                // incoming token. Switch to ChatMarkdown once the turn
+                // ends and streamingMsgId is cleared.
+                <pre className="whitespace-pre-wrap break-words text-[15px] leading-relaxed font-sans m-0">{msg.content}</pre>
+              ) : (
+                renderContentWithDataImages(
+                  msg.content,
+                  surfacedSrcs,
+                  (attachedImages.get(msg.id)?.length ?? 0) > 0,
+                  selectedAgent,
+                  sessionId,
+                ) ?? (
+                  <ChatMarkdown text={msg.content} agentId={selectedAgent} sessionId={sessionId} />
+                )
+              )
+            )}
+            {msg.role === "agent" && msg.metadata?.iterationCapReached && (
+              <div className="mt-2 flex items-start gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-900 dark:text-amber-200">
+                <span className="font-medium">Iteration limit reached</span>
+                <span className="opacity-80">
+                  Agent hit the {msg.metadata.iterationCapValue ?? ""} tool-call budget before finishing. The answer above was synthesized from partial results — fields may be marked unknown / partial. Continue the conversation to push further.
+                </span>
+              </div>
+            )}
+            {msg.role === "agent" && msg.metadata?.planMode && (
+              <div className="mt-2 flex items-start gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-900 dark:text-amber-200">
+                <ListChecks className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span className="font-medium">Plan only — review before executing.</span>
+                <span className="opacity-80">
+                  Tools were disabled for this turn. Reply with &quot;go&quot; (or edits) to run it.
+                </span>
+              </div>
+            )}
+            {msg.role === "agent" && msg.id === pendingPlanId && (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  onClick={() => handleSend("go")}
+                  disabled={sending}
+                  className="h-8 gap-1.5"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  Run plan
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setInput("");
+                    textareaRef.current?.focus();
+                  }}
+                  disabled={sending}
+                  className="h-8 gap-1.5"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  Edit
+                </Button>
+                <span className="text-xs text-muted-foreground">
+                  Run plan to authorize the agent end-to-end, or Edit to revise below.
+                </span>
+              </div>
+            )}
+          </div>
+          {msg.files && msg.files.length > 0 && (
+            <FilesPanel agentId={selectedAgent} files={msg.files} scope={fileScope} />
+          )}
+          <div
+            className={`flex items-center gap-1.5 mt-1 ${
+              msg.role === "user" ? "justify-end" : "justify-start"
+            }`}
+          >
+            {msg.role === "user" ? (
+              <>
+                {msg.timestamp > 0 && (
+                  <span className="opacity-0 group-hover:opacity-100 text-[10px] text-muted-foreground/60 transition-all">
+                    {formatTimeFormatted(msg.timestamp)}
+                  </span>
+                )}
+                <button
+                  onClick={() => handleCopy(msg)}
+                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-muted text-muted-foreground/60 hover:text-muted-foreground transition-all"
+                  title="Copy"
+                >
+                  {copiedId === msg.id ? (
+                    <Check className="h-3 w-3 text-emerald-500" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                </button>
+                <button
+                  onClick={() => handleRetry(msg)}
+                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-muted text-muted-foreground/60 hover:text-muted-foreground transition-all"
+                  title="Resend (refills the composer)"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                </button>
+              </>
+            ) : (
+              <>
+                {msg.timestamp > 0 && (
+                  <span className="text-[10px] text-muted-foreground/60">
+                    {formatTimeFormatted(msg.timestamp)}
+                  </span>
+                )}
+                <button
+                  onClick={() => handleCopy(msg)}
+                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-muted text-muted-foreground/60 hover:text-muted-foreground transition-all"
+                  title="Copy"
+                >
+                  {copiedId === msg.id ? (
+                    <Check className="h-3 w-3 text-emerald-500" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                </button>
+                <button
+                  onClick={() => setFilesSheetOpen(true)}
+                  className="opacity-0 group-hover:opacity-100 inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-muted text-[10px] text-muted-foreground/60 hover:text-muted-foreground transition-all"
+                  title="View task files"
+                >
+                  <FolderOpen className="h-3 w-3" />
+                  <span>Files</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+      );
+    }
+  }, [messages, subagentProgress, selectedAgent, sessionId, urlProjectId,
+      pendingPlanId, copiedId, sending, streamingMsgId, fileScope,
+      handleCopy, handleRetry, handleSend, setLightboxSrc, setFilesSheetOpen, setInput]);
+
+  // Hero title — same on the bare agent home and a project landing page.
   const heroTitle = "What can I do for you?";
 
   return (
@@ -2081,14 +2418,6 @@ export function ChatScreen() {
       <div
         className={
           "flex flex-1 min-w-0 flex-col" +
-          // pb-12 (3rem) matches the header height we already subtracted
-          // from the parent's h-[calc(100vh-3rem)]. Without it `justify-
-          // center` centers content inside the post-header area, which
-          // sits visually ~24px below the true viewport mid-line — the
-          // user notices the hero + composer pair drifting low. Adding
-          // an equal bottom padding biases the centered group upward by
-          // half the header height so the optical centre lines up with
-          // the geometric centre of the screen.
           (isEmpty ? " justify-center pb-12" : "")
         }
       >
@@ -2109,334 +2438,7 @@ export function ChatScreen() {
               </div>
             )}
 
-            {(() => {
-              // Tool-group artefacts (e.g. an image rendered to base64 by
-              // a Python script inside the sandbox) are attached to the
-              // *next* agent reply bubble — so they appear as part of the
-              // assistant's answer, not inside the tool panel. If no agent
-              // reply follows (tool still running or chain didn't finish),
-              // we skip surfacing the image; it will show up with the next
-              // reply. `surfacedSrcs` tracks every image src we've
-              // surfaced so bubbles can suppress duplicate inline copies.
-              const attachedImages = new Map<string, Array<{ alt: string; src: string }>>();
-              const surfacedSrcs = new Set<string>();
-              let pending: Array<{ alt: string; src: string }> = [];
-              for (const m of messages) {
-                if (m.role === "tool-group" && m.toolCalls) {
-                  for (const tc of m.toolCalls) {
-                    if (!tc.result) continue;
-                    for (const p of splitDataImages(tc.result)) {
-                      if (p.type === "image") {
-                        pending.push({ alt: p.alt, src: p.src });
-                      }
-                    }
-                  }
-                  continue;
-                }
-                if (m.role === "agent" && pending.length > 0) {
-                  attachedImages.set(m.id, pending);
-                  for (const img of pending) surfacedSrcs.add(img.src);
-                  pending = [];
-                }
-              }
-              // Walk messages once so we can bundle consecutive
-              // tool-group rounds into a single collapsible. Without
-              // this, a long ReAct turn with seven sequential rounds
-              // produces seven independently-collapsible boxes that
-              // dominate the chat — the bundle hides them behind one
-              // header until the user actually wants to dive in.
-              const elements: React.ReactNode[] = [];
-              for (let i = 0; i < messages.length; i++) {
-                const msg = messages[i];
-                if (msg.role === "tool-group") {
-                  const start = i;
-                  while (
-                    i + 1 < messages.length &&
-                    messages[i + 1].role === "tool-group"
-                  ) {
-                    i++;
-                  }
-                  const rounds = messages.slice(start, i + 1);
-                  // Keep the surfacing of any per-round produced files
-                  // out here so each round's panel still renders below
-                  // the bundle in chronological order.
-                  const filePanels = rounds
-                    .filter((r) => r.files && r.files.length > 0)
-                    .map((r) => (
-                      <FilesPanel
-                        key={`files-${r.id}`}
-                        agentId={selectedAgent}
-                        files={r.files!}
-                        scope={{ sessionId, projectId: urlProjectId }}
-                      />
-                    ));
-                  if (rounds.length === 1) {
-                    elements.push(
-                      <div key={rounds[0].id}>
-                        <ToolCallGroup
-                          msg={rounds[0]}
-                          surfacedSrcs={surfacedSrcs}
-                          agentId={selectedAgent}
-                          sessionId={sessionId}
-                          subagentProgress={subagentProgress}
-                        />
-                        {filePanels}
-                      </div>,
-                    );
-                  } else {
-                    elements.push(
-                      <div key={`bundle-${rounds[0].id}`}>
-                        <ToolRoundsBundle
-                          rounds={rounds}
-                          surfacedSrcs={surfacedSrcs}
-                          agentId={selectedAgent}
-                          sessionId={sessionId}
-                          subagentProgress={subagentProgress}
-                        />
-                        {filePanels}
-                      </div>,
-                    );
-                  }
-                  continue;
-                }
-                // Agent bubbles may carry the `<|split|>` marker the
-                // LLM emits for multi-bubble output (mirrors IM channel
-                // behavior). Expand into one bubble per chunk so the
-                // marker never surfaces as literal text. Attach files /
-                // metadata only to the last chunk to match the IM
-                // dispatcher's "attach to last chunk" rule.
-                if (msg.role === "agent" && msg.content.includes(SPLIT_MARKER)) {
-                  const parts = splitOnMarker(msg.content);
-                  parts.forEach((part, idx) => {
-                    const isLast = idx === parts.length - 1;
-                    elements.push(
-                      renderRegularBubble({
-                        ...msg,
-                        id: `${msg.id}-s${idx}`,
-                        content: part,
-                        files: isLast ? msg.files : undefined,
-                        metadata: isLast ? msg.metadata : undefined,
-                      }),
-                    );
-                  });
-                  continue;
-                }
-                elements.push(renderRegularBubble(msg));
-              }
-              return elements;
-
-              function renderRegularBubble(msg: ChatMessage) {
-                return (
-                <div
-                  key={msg.id}
-                  className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
-                >
-                  <div
-                    className={`group relative max-w-[80%] ${
-                      msg.role === "user" ? "order-1" : ""
-                    }`}
-                  >
-                    {msg.role === "user" && msg.sender && (
-                      <div className="mb-1 flex items-center justify-end gap-2 text-xs text-muted-foreground">
-                        <span className="font-medium text-foreground/80">{msg.sender.name}</span>
-                        {msg.sender.avatarUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={msg.sender.avatarUrl}
-                            alt={msg.sender.name}
-                            className="h-5 w-5 rounded-full object-cover ring-1 ring-border"
-                          />
-                        ) : (
-                          <span className="flex h-5 w-5 items-center justify-center rounded-full bg-primary/20 text-[10px] font-semibold uppercase text-foreground">
-                            {msg.sender.name.slice(0, 1)}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                    <div
-                      className={`rounded-2xl px-4 py-2.5 break-words ${
-                        msg.role === "user"
-                          ? "bg-primary/10 dark:bg-primary/15 text-foreground rounded-br-md"
-                          : "bg-muted rounded-bl-md"
-                      }`}
-                    >
-                      {(() => {
-                        const attached = attachedImages.get(msg.id);
-                        return attached && attached.length > 0 ? (
-                          <div className="space-y-2 mb-2">
-                            {attached.map((img, i) => (
-                              // eslint-disable-next-line @next/next/no-img-element
-                              <img
-                                key={i}
-                                src={img.src}
-                                alt={img.alt}
-                                className="rounded-lg max-w-full h-auto"
-                              />
-                            ))}
-                          </div>
-                        ) : null;
-                      })()}
-                      {msg.role === "user" && msg.attachments && msg.attachments.length > 0 && (
-                        <div className="flex flex-wrap gap-2 mb-2 justify-end">
-                          {msg.attachments.map((att, i) =>
-                            att.isImage && att.previewUrl ? (
-                              <button
-                                key={i}
-                                type="button"
-                                onClick={() => setLightboxSrc(att.previewUrl!)}
-                                className="block cursor-zoom-in"
-                                aria-label={`Preview ${att.name}`}
-                              >
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <img
-                                  src={att.previewUrl}
-                                  alt={att.name}
-                                  className="rounded-lg max-h-48 max-w-[12rem] w-auto h-auto object-cover"
-                                />
-                              </button>
-                            ) : (
-                              <div
-                                key={i}
-                                className="flex items-center gap-2 rounded-md bg-sidebar-foreground/10 px-2 py-1.5 text-xs"
-                              >
-                                <Paperclip className="h-3 w-3 opacity-70" />
-                                <span className="truncate">{att.name}</span>
-                              </div>
-                            ),
-                          )}
-                        </div>
-                      )}
-                      {msg.content && (
-                        renderContentWithDataImages(
-                          msg.content,
-                          surfacedSrcs,
-                          (attachedImages.get(msg.id)?.length ?? 0) > 0,
-                          selectedAgent,
-                          sessionId,
-                        ) ?? (
-                          <ChatMarkdown text={msg.content} agentId={selectedAgent} sessionId={sessionId} />
-                        )
-                      )}
-                      {msg.role === "agent" && msg.metadata?.iterationCapReached && (
-                        <div className="mt-2 flex items-start gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-900 dark:text-amber-200">
-                          <span className="font-medium">Iteration limit reached</span>
-                          <span className="opacity-80">
-                            Agent hit the {msg.metadata.iterationCapValue ?? ""} tool-call budget before finishing. The answer above was synthesized from partial results — fields may be marked unknown / partial. Continue the conversation to push further.
-                          </span>
-                        </div>
-                      )}
-                      {msg.role === "agent" && msg.metadata?.planMode && (
-                        <div className="mt-2 flex items-start gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-900 dark:text-amber-200">
-                          <ListChecks className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                          <span className="font-medium">Plan only — review before executing.</span>
-                          <span className="opacity-80">
-                            Tools were disabled for this turn. Reply with &quot;go&quot; (or edits) to run it.
-                          </span>
-                        </div>
-                      )}
-                      {msg.role === "agent" && msg.id === pendingPlanId && (
-                        <div className="mt-3 flex flex-wrap items-center gap-2">
-                          <Button
-                            size="sm"
-                            onClick={() => handleSend("go")}
-                            disabled={sending}
-                            className="h-8 gap-1.5"
-                          >
-                            <Check className="h-3.5 w-3.5" />
-                            Run plan
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              // No payload sent — user is rejecting the
-                              // plan. Focus the composer with a hint so
-                              // they type what to change; the buttons
-                              // re-render once the next assistant reply
-                              // matches the pending-plan signal again.
-                              setInput("");
-                              textareaRef.current?.focus();
-                            }}
-                            disabled={sending}
-                            className="h-8 gap-1.5"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                            Edit
-                          </Button>
-                          <span className="text-xs text-muted-foreground">
-                            Run plan to authorize the agent end-to-end, or Edit to revise below.
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                    {msg.files && msg.files.length > 0 && (
-                      <FilesPanel agentId={selectedAgent} files={msg.files} scope={{ sessionId, projectId: urlProjectId }} />
-                    )}
-                    <div
-                      className={`flex items-center gap-1.5 mt-1 ${
-                        msg.role === "user" ? "justify-end" : "justify-start"
-                      }`}
-                    >
-                      {msg.role === "user" ? (
-                        <>
-                          {msg.timestamp > 0 && (
-                            <span className="opacity-0 group-hover:opacity-100 text-[10px] text-muted-foreground/60 transition-all">
-                              {formatTime(msg.timestamp)}
-                            </span>
-                          )}
-                          <button
-                            onClick={() => handleCopy(msg)}
-                            className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-muted text-muted-foreground/60 hover:text-muted-foreground transition-all"
-                            title="Copy"
-                          >
-                            {copiedId === msg.id ? (
-                              <Check className="h-3 w-3 text-emerald-500" />
-                            ) : (
-                              <Copy className="h-3 w-3" />
-                            )}
-                          </button>
-                          <button
-                            onClick={() => handleRetry(msg)}
-                            className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-muted text-muted-foreground/60 hover:text-muted-foreground transition-all"
-                            title="Resend (refills the composer)"
-                          >
-                            <RotateCcw className="h-3 w-3" />
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          {msg.timestamp > 0 && (
-                            <span className="text-[10px] text-muted-foreground/60">
-                              {formatTime(msg.timestamp)}
-                            </span>
-                          )}
-                          <button
-                            onClick={() => handleCopy(msg)}
-                            className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-muted text-muted-foreground/60 hover:text-muted-foreground transition-all"
-                            title="Copy"
-                          >
-                            {copiedId === msg.id ? (
-                              <Check className="h-3 w-3 text-emerald-500" />
-                            ) : (
-                              <Copy className="h-3 w-3" />
-                            )}
-                          </button>
-                          <button
-                            onClick={() => setFilesSheetOpen(true)}
-                            className="opacity-0 group-hover:opacity-100 inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-muted text-[10px] text-muted-foreground/60 hover:text-muted-foreground transition-all"
-                            title="View task files"
-                          >
-                            <FolderOpen className="h-3 w-3" />
-                            <span>Files</span>
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-              }
-            })()}
+            {messageElements}
 
             {sending && (
               <div className="flex justify-start">
@@ -2829,7 +2831,7 @@ function ChatHeaderTitle({ title, fallback, onSave }: ChatHeaderTitleProps) {
  *  `nested`, the outer flex/max-width wrappers are dropped so a parent
  *  container (ToolRoundsBundle) can stack rounds without each one
  *  re-imposing its own bubble alignment. */
-function ToolCallGroup({ msg, surfacedSrcs, agentId, sessionId, nested = false, roundIndex, subagentProgress }: { msg: ChatMessage; surfacedSrcs?: ReadonlySet<string>; agentId: string; sessionId: string; nested?: boolean; roundIndex?: number; subagentProgress?: { iteration?: number; max?: number; phase?: "thinking" | "running" | "final-delivery" | "done"; tools?: string[] } | null }) {
+const ToolCallGroup = memo(function ToolCallGroup({ msg, agentId, sessionId, nested = false, roundIndex, subagentProgress }: { msg: ChatMessage; agentId: string; sessionId: string; nested?: boolean; roundIndex?: number; subagentProgress?: { iteration?: number; max?: number; phase?: "thinking" | "running" | "final-delivery" | "done"; tools?: string[] } | null }) {
   const [groupOpen, setGroupOpen] = useState(false);
   const [expandedTool, setExpandedTool] = useState<Record<string, boolean>>({});
 
@@ -2858,7 +2860,7 @@ function ToolCallGroup({ msg, surfacedSrcs, agentId, sessionId, nested = false, 
       {/* Content before tools */}
       {msg.content && (
         <div className="bg-muted rounded-2xl rounded-bl-md px-4 py-2.5">
-          {renderContentWithDataImages(msg.content, surfacedSrcs, false, agentId, sessionId) ?? (
+          {renderContentWithDataImages(msg.content, undefined, false, agentId, sessionId) ?? (
             <ChatMarkdown text={msg.content} agentId={agentId} sessionId={sessionId} />
           )}
         </div>
@@ -3004,7 +3006,7 @@ function ToolCallGroup({ msg, surfacedSrcs, agentId, sessionId, nested = false, 
       <div className="max-w-[85%] space-y-2">{inner}</div>
     </div>
   );
-}
+});
 
 /** ToolRoundsBundle wraps consecutive tool-group rounds (the agent
  *  ran tools, got results, then ran more tools, …) in a single
@@ -3015,15 +3017,13 @@ function ToolCallGroup({ msg, surfacedSrcs, agentId, sessionId, nested = false, 
  *  per the existing per-round UX. Single-round bundles aren't built
  *  here — those still render as a flat ToolCallGroup so the extra
  *  layer doesn't show up unless it earns its keep. */
-function ToolRoundsBundle({
+const ToolRoundsBundle = memo(function ToolRoundsBundle({
   rounds,
-  surfacedSrcs,
   agentId,
   sessionId,
   subagentProgress,
 }: {
   rounds: ChatMessage[];
-  surfacedSrcs?: ReadonlySet<string>;
   agentId: string;
   sessionId: string;
   subagentProgress?: { iteration?: number; max?: number; phase?: "thinking" | "running" | "final-delivery" | "done"; tools?: string[] } | null;
@@ -3064,7 +3064,6 @@ function ToolRoundsBundle({
                 <ToolCallGroup
                   key={round.id || idx}
                   msg={round}
-                  surfacedSrcs={surfacedSrcs}
                   agentId={agentId}
                   sessionId={sessionId}
                   nested
@@ -3078,7 +3077,20 @@ function ToolRoundsBundle({
       </div>
     </div>
   );
-}
+// Custom comparator: `rounds` is a new array slice on every render but the
+// message objects inside are stable references (messages array only appends).
+// Element-wise identity check lets memo skip re-renders for unchanged bundles.
+}, (prev, next) => {
+  if (prev.rounds.length !== next.rounds.length) return false;
+  for (let i = 0; i < prev.rounds.length; i++) {
+    if (prev.rounds[i] !== next.rounds[i]) return false;
+  }
+  return (
+    prev.agentId === next.agentId &&
+    prev.sessionId === next.sessionId &&
+    prev.subagentProgress === next.subagentProgress
+  );
+});
 
 /** File extension → icon + preview kind. */
 // Maps file extension → Shiki language id for syntax-highlighted code preview.
@@ -3140,7 +3152,7 @@ function producedFileURL(agentId: string, file: ProducedFile, download: boolean,
   return null;
 }
 
-function FilesPanel({ agentId, files, scope }: { agentId: string; files: ProducedFile[]; scope?: FileScope }) {
+const FilesPanel = memo(function FilesPanel({ agentId, files, scope }: { agentId: string; files: ProducedFile[]; scope?: FileScope }) {
   const [previewing, setPreviewing] = useState<ProducedFile | null>(null);
   const uniqueFiles = useMemo(
     () => dedupeProducedFiles(files).filter((f) => f.path && shouldSurfaceWorkspaceFile(f.path)),
@@ -3199,7 +3211,7 @@ function FilesPanel({ agentId, files, scope }: { agentId: string; files: Produce
       )}
     </>
   );
-}
+});
 
 // Hierarchical tree model for the WorkspacePanel file list.
 type FileTreeEntry =

@@ -140,11 +140,25 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
   const [settingsUserOnly, setSettingsUserOnly] = React.useState(false);
 
   // Keep status polling so the online dot / admin flag stay fresh.
+  // Use a functional setter that compares values before replacing the
+  // reference — prevents the entire sidebar from re-rendering every 15 s
+  // when the status hasn't actually changed.
   React.useEffect(() => {
-    getStatus().then(setStatus).catch(() => {});
-    const iv = setInterval(() => {
-      getStatus().then(setStatus).catch(() => {});
-    }, 15000);
+    const updateStatus = () => {
+      getStatus()
+        .then((next) => {
+          setStatus((prev) => {
+            // Avoid a reference change (and re-render) when nothing meaningful
+            // has changed. JSON.stringify is fine here: StatusResponse is small
+            // and this only runs every 15 seconds.
+            if (prev != null && JSON.stringify(prev) === JSON.stringify(next)) return prev;
+            return next;
+          });
+        })
+        .catch(() => {});
+    };
+    updateStatus();
+    const iv = setInterval(updateStatus, 15000);
     return () => clearInterval(iv);
   }, []);
 
@@ -226,9 +240,24 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
     };
     refetch();
     const onChange = (e: Event) => {
-      const detail = (e as CustomEvent<{ agentId?: string }>).detail;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const detail = (e as CustomEvent<{ agentId?: string; sessions?: any[] }>).detail;
       if (!detail || !detail.agentId || detail.agentId === activeAgentId) {
-        refetch();
+        if (detail?.sessions) {
+          // chat-screen already fetched sessions and bundled the data in the
+          // event — reuse it directly so we don't issue a duplicate API call.
+          setSessions(
+            detail.sessions.map((s) => ({
+              id: s.id,
+              title: s.title || s.preview || s.id,
+              thumbnailUrl: s.thumbnailUrl,
+              channel: s.channel,
+              projectId: s.projectId,
+            })),
+          );
+        } else {
+          refetch();
+        }
       }
     };
     window.addEventListener("fastclaw:sessions-changed", onChange);
