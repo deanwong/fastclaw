@@ -659,7 +659,7 @@ export default function AgentModelsPage() {
             <SelectTrigger className="font-mono text-sm max-w-md">
               <SelectValue placeholder={inheriting ? `Inherit (${systemDefault || "no system default"})` : "Select a model"} />
             </SelectTrigger>
-            <SelectContent className="!w-auto !min-w-[var(--anchor-width)] !overflow-x-visible">
+            <SelectContent alignItemWithTrigger={false} className="!w-auto !min-w-[var(--anchor-width)] !overflow-x-visible">
               {allModelOptions.map((opt) => (
                 <SelectItem key={opt.value} value={opt.value}>
                   <span className="font-mono text-sm whitespace-nowrap">{opt.value}</span>
