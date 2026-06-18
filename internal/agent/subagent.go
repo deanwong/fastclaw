@@ -76,6 +76,8 @@ func (a *Agent) RunSubagent(ctx context.Context, task string, maxIterations int)
 // tool_result so the parent agent can react.
 func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations int) (string, error) {
 	if a.provider == nil {
+		emitTurnTerminated(ctx, TurnTerminationReasonProviderMissing,
+			"The delegated sub-agent has no usable LLM provider configured.", nil)
 		return "", fmt.Errorf("agent has no provider configured")
 	}
 	if maxIterations <= 0 {
@@ -123,6 +125,7 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 	consecutiveCount := 0
 	allFailedRounds := 0
 	const failedRoundsLimit = 3
+	terminationReason := TurnTerminationReasonIterationCap
 
 	for i := 0; i < maxIterations; i++ {
 		slog.Info("subagent iteration",
@@ -171,11 +174,15 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 			// stream — surface the timeout explicitly so the parent
 			// agent can decide to retry with a tighter task scope.
 			if errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+				emitTurnTerminated(ctx, TurnTerminationReasonSubagentTimeout,
+					fmt.Sprintf("The delegated sub-agent ran out of its %s wall-time budget.", subagentDefaultTimeout),
+					map[string]any{"iteration": i + 1})
 				iterSpan.End(err)
 				return "", fmt.Errorf(
 					"subagent ran out of its %s wall-time budget at iteration %d — task was too large; the parent should retry with a tighter scope or lower max_iterations",
 					subagentDefaultTimeout, i+1)
 			}
+			emitTurnTerminated(ctx, TurnTerminationReasonLLMError, err.Error(), map[string]any{"iteration": i + 1})
 			iterSpan.End(err)
 			return "", fmt.Errorf("subagent chat failed at iteration %d: %w", i+1, err)
 		}
@@ -214,6 +221,7 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 			}
 		}
 		if loopDetected {
+			terminationReason = TurnTerminationReasonLoopDetected
 			iterSpan.End(nil)
 			break
 		}
@@ -264,12 +272,21 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 		"max":       maxIterations,
 		"phase":     "final-delivery",
 	}})
-	finalMessages := append(messages, capReachedNudge(maxIterations))
+	finalMessages := append(messages, forcedFinalDeliveryNudge(terminationReason, maxIterations))
 	finalResp, err := a.provider.Chat(ctx, finalMessages, nil, a.model, a.maxTokens, a.temperature)
 	if err != nil {
+		emitTurnTerminated(ctx, TurnTerminationReasonLLMError, err.Error(), nil)
 		return "", fmt.Errorf("subagent forced final delivery failed: %w", err)
 	}
+	terminationExtra := map[string]any(nil)
+	if terminationReason == TurnTerminationReasonIterationCap {
+		terminationExtra = map[string]any{"maxIterations": maxIterations}
+	}
+	emitTurnTerminated(ctx, terminationReason, forcedFinalDeliveryTerminationMessage(terminationReason, maxIterations), terminationExtra)
 	if finalResp.Content == "" {
+		if terminationReason == TurnTerminationReasonLoopDetected {
+			return "[subagent detected a repeated tool loop without producing a final answer]", nil
+		}
 		return fmt.Sprintf("[subagent reached %d-iteration limit without producing a final answer]", maxIterations), nil
 	}
 	return finalResp.Content, nil

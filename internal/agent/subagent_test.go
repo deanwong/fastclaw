@@ -196,6 +196,80 @@ func TestRunSubagentReadFileUsesParentWorkspaceScope(t *testing.T) {
 	}
 }
 
+func TestRunSubagentTimeoutEmitsTerminationEvent(t *testing.T) {
+	prov := &subagentTestProvider{
+		t: t,
+		chatFn: func(call int, messages []provider.Message, toolDefs []provider.Tool) (*provider.Response, error) {
+			return nil, context.DeadlineExceeded
+		},
+	}
+	ag := newSubagentTestAgent(t, prov)
+	db := openTestAgentDB(t)
+	ctx := ContextWithStream(context.Background(), nil, db, nil, "user-1", ag.Name(), "session-1")
+
+	_, err := ag.runSubagentLoop(ctx, "timeout task", 2)
+	if err == nil {
+		t.Fatal("expected timeout error")
+	}
+
+	events, err := db.ListSessionEventsSince(context.Background(), "user-1", ag.Name(), "session-1", -1)
+	if err != nil {
+		t.Fatalf("ListSessionEventsSince: %v", err)
+	}
+	for _, evt := range events {
+		if evt.Type == "turn_terminated" && strings.Contains(string(evt.Data), "subagent_timeout") {
+			return
+		}
+	}
+	t.Fatalf("subagent_timeout turn_terminated event missing: %#v", events)
+}
+
+func TestRunSubagentLoopDetectedEmitsTerminationEvent(t *testing.T) {
+	prov := &subagentTestProvider{
+		t: t,
+		chatFn: func(call int, messages []provider.Message, toolDefs []provider.Tool) (*provider.Response, error) {
+			switch call {
+			case 1, 2, 3:
+				return &provider.Response{ToolCalls: []provider.ToolCall{{
+					ID:   fmt.Sprintf("tc-%d", call),
+					Type: "function",
+					Function: provider.FunctionCall{
+						Name:      "missing_tool",
+						Arguments: `{"same":true}`,
+					},
+				}}}, nil
+			case 4:
+				return &provider.Response{Content: "loop recovery summary"}, nil
+			default:
+				t.Fatalf("unexpected Chat call %d", call)
+				return nil, nil
+			}
+		},
+	}
+	ag := newSubagentTestAgent(t, prov)
+	db := openTestAgentDB(t)
+	ctx := ContextWithStream(context.Background(), nil, db, nil, "user-1", ag.Name(), "session-1")
+
+	out, err := ag.runSubagentLoop(ctx, "loop task", 5)
+	if err != nil {
+		t.Fatalf("runSubagentLoop: %v", err)
+	}
+	if out == "" {
+		t.Fatal("expected loop recovery output")
+	}
+
+	events, err := db.ListSessionEventsSince(context.Background(), "user-1", ag.Name(), "session-1", -1)
+	if err != nil {
+		t.Fatalf("ListSessionEventsSince: %v", err)
+	}
+	for _, evt := range events {
+		if evt.Type == "turn_terminated" && strings.Contains(string(evt.Data), "loop_detected") {
+			return
+		}
+	}
+	t.Fatalf("loop_detected turn_terminated event missing: %#v", events)
+}
+
 func putWorkspaceText(t *testing.T, ws workspace.Store, agentID, projectID, sessionID, path, content string) {
 	t.Helper()
 	if err := ws.Put(context.Background(), agentID, projectID, sessionID, path,
@@ -233,4 +307,18 @@ func openTestWorkspaceStore(t *testing.T) workspace.Store {
 	}
 	t.Cleanup(rt.Close)
 	return rt.Store
+}
+
+func openTestAgentDB(t *testing.T) *store.DBStore {
+	t.Helper()
+	root := t.TempDir()
+	st, err := store.NewDBStore("sqlite", "file:"+filepath.Join(root, "agent.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	if err := st.Migrate(context.Background()); err != nil {
+		t.Fatalf("migrate store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
 }

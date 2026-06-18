@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { fileUrl, getAgent, getChatHistoryWithCursor, getChatSessions, getChatTodo, getMe, listAgentFiles, listProjects, renameChatSession, revealAgentWorkspace, sendChatStream, steerChat, uploadAgentFiles, getSkills, type ChatHistoryMessage, type ChatStreamEvent, type SkillInfo, type TodoItem, type ToolResultMetadata, type WorkspaceFile } from "@/lib/api";
 import { apiURL, appPath, routePath } from "@/lib/base-path";
+import { terminationDescription, terminationMetadataFromEventData, terminationNoticeTone, terminationTitle } from "@/lib/turn-termination";
 import { Bot, Send, Copy, Check, Pencil, Wrench, ChevronDown, ChevronRight, Download, X, File, FileText, Folder, FolderSearch, Image as ImageIcon, FileCode, Film, Music, Puzzle, SlidersHorizontal, ShieldCheck, Paperclip, Square, FolderOpen, RefreshCw, Eye, Code2, RotateCcw, ListChecks, Terminal } from "lucide-react";
 import Link from "next/link";
 import { ChatMarkdown } from "@/components/chat-markdown";
@@ -177,6 +178,29 @@ interface ChatMessage {
     id?: string;
     channel?: string;
   };
+}
+
+function applyTerminationMetadataToMessages(prev: ChatMessage[], meta: ToolResultMetadata, fallbackContent?: string): ChatMessage[] {
+  const last = prev[prev.length - 1];
+  if (last?.role === "agent") {
+    const updated = [...prev];
+    updated[updated.length - 1] = {
+      ...last,
+      content: last.content || fallbackContent || last.content,
+      metadata: { ...last.metadata, ...meta },
+    };
+    return updated;
+  }
+  return [
+    ...prev,
+    {
+      id: `term-${Date.now()}`,
+      role: "agent",
+      content: fallbackContent || meta.terminationMessage || "Turn terminated.",
+      timestamp: Date.now(),
+      metadata: meta,
+    },
+  ];
 }
 
 // Wire token the agent emits to request a multi-bubble reply — must
@@ -891,6 +915,8 @@ export function ChatScreen() {
         data?: {
           content?: string;
           message?: string;
+            reason?: string;
+            maxIterations?: number;
           metadata?: ToolResultMetadata;
           // ephemeral:true marks slash-command replies that are NOT written to
           // session_messages; subscribe handler skips transientBubbleId for them.
@@ -1010,6 +1036,15 @@ export function ChatScreen() {
               ...prev,
               { id: `e-${Date.now()}`, role: "agent", content: `Error: ${msg}`, timestamp: Date.now() },
             ]);
+            break;
+          }
+          case "turn_terminated": {
+            claim();
+            const meta = terminationMetadataFromEventData(data.data);
+            if (!meta) break;
+            chatSessionStore.updateMessages(sid, (prev) =>
+              applyTerminationMetadataToMessages(prev, meta, data.data?.message),
+            );
             break;
           }
           case "subagent_progress": {
@@ -1769,6 +1804,14 @@ export function ChatScreen() {
               ...prev,
               { id: `e-${Date.now()}`, role: "agent", content: `Error: ${msg}`, timestamp: Date.now() },
             ]);
+            break;
+          }
+          case "turn_terminated": {
+            const meta = terminationMetadataFromEventData(evt.data);
+            if (!meta) break;
+            chatSessionStore.updateMessages(sid, (prev) =>
+              applyTerminationMetadataToMessages(prev, meta, evt.data?.message),
+            );
             break;
           }
         }

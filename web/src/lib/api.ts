@@ -1029,6 +1029,9 @@ export async function steerChat(
 
 export interface ToolResultMetadata {
   sandbox?: boolean;
+  turnTerminated?: boolean;
+  terminationReason?: string;
+  terminationMessage?: string;
   // Stamped on the forced-final-delivery assistant message that the
   // backend emits when the per-turn tool-iteration cap was hit. Lets the
   // UI surface a small badge so the user knows the answer was synthesized
@@ -1047,6 +1050,7 @@ export interface ChatStreamEvent {
     | "content_delta"
     | "tool_call"
     | "tool_result"
+    | "turn_terminated"
     | "steer"
     | "error"
     | "done"
@@ -1071,6 +1075,8 @@ export interface ChatStreamEvent {
     arguments?: string;
     result?: string;
     message?: string;
+    reason?: string;
+    maxIterations?: number;
     metadata?: ToolResultMetadata;
     // ephemeral: true when the content was emitted by a slash command and is
     // NOT stored in session_messages. The subscribe handler uses this flag to
