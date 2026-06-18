@@ -1074,14 +1074,16 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	// reply lands in session_events. The 15-minute cap is the only thing
 	// that can kill it.
 	agentCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), agentTurnTimeout)
-	// cancel lives on the handler, not the agent goroutine: when a slash
-	// queues a continuation we keep the SSE open past HandleMessage's
-	// return, and inner-scope cancel would tear down agentCtx before the
-	// continuation's events can reach this handler's safety-net check.
-	defer cancel()
+	// Do NOT tie cancel to the handler return path: on client disconnect we
+	// intentionally keep the agent goroutine alive on this detached ctx so
+	// an in-flight model call can still finish and persist its terminal
+	// events. We cancel only after the agent goroutine exits; otherwise the
+	// clientGone branch would kill the turn immediately and bypass the
+	// timeout safety net entirely.
 	agentCtx = agent.ContextWithStream(agentCtx, nil, s.dataStore, hub, uid, agentID, req.SessionID)
 
 	agentDone := make(chan struct{})
+	go watchDetachedTurnTimeout(agentCtx, cancel, agentDone, s.dataStore, hub, uid, agentID, req.SessionID, agentTurnTimeout)
 	go func() {
 		defer close(agentDone)
 		// events param stays nil — emitEvent now fans out via the
@@ -1149,11 +1151,6 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			return
-		case <-agentCtx.Done():
-			// Safety net for the turnPending path above: bail out at
-			// the agent context's hard timeout even if no `done` event
-			// ever arrives.
-			return
 		case <-keepalive.C:
 			fmt.Fprintf(w, ": ping\n\n")
 			flusher.Flush()
@@ -1171,6 +1168,100 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+func watchDetachedTurnTimeout(ctx context.Context, cancel context.CancelFunc, agentDone <-chan struct{}, st store.Store, hub *agent.EventHub, userID, agentID, sessionKey string, timeout time.Duration) {
+	defer cancel()
+	select {
+	case <-agentDone:
+		return
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			fallbackCtx := store.WithChatterUserID(context.WithoutCancel(ctx), userID)
+			emitTerminationFallback(
+				fallbackCtx,
+				st,
+				hub,
+				userID,
+				agentID,
+				sessionKey,
+				"Server timeout.",
+				agent.TurnTerminationReasonContextTimeout,
+				fmt.Sprintf("The turn hit the %d-minute server timeout before the agent finished.", int(timeout/time.Minute)),
+				map[string]any{"timeoutMinutes": int(timeout / time.Minute)},
+			)
+		}
+	}
+}
+
+func emitTerminationFallback(ctx context.Context, st store.Store, hub *agent.EventHub, userID, agentID, sessionKey, content string, reason agent.TurnTerminationReason, message string, extra map[string]any) []agent.EventEnvelope {
+	if !agent.TryClaimTopLevelTurnTermination(ctx) {
+		return nil
+	}
+	meta := agent.TurnTerminationMetadata(reason, message, extra)
+	if st != nil && userID != "" && agentID != "" && sessionKey != "" {
+		rec, err := st.GetSession(ctx, userID, agentID, sessionKey)
+		switch {
+		case err == nil && rec != nil:
+			if !hasTerminationMessage(rec, reason) {
+				now := time.Now()
+				msg := store.SessionMessage{
+					Role:      "assistant",
+					Content:   content,
+					Metadata:  meta,
+					Timestamp: now,
+				}
+				rec.Messages = append(rec.Messages, msg)
+				rec.UpdatedAt = now
+				if err := st.SaveSession(ctx, userID, agentID, sessionKey, rec); err != nil {
+					slog.Warn("save timeout fallback session failed", "agent", agentID, "session", sessionKey, "error", err)
+				} else if err := st.AppendSessionMessage(ctx, userID, agentID, sessionKey, msg); err != nil {
+					slog.Warn("append timeout fallback session message failed", "agent", agentID, "session", sessionKey, "error", err)
+				}
+			}
+		case err != nil && !errors.Is(err, store.ErrNotFound):
+			slog.Warn("load timeout fallback session failed", "agent", agentID, "session", sessionKey, "error", err)
+		}
+	}
+
+	contentEnv := persistTerminationEvent(ctx, st, hub, userID, agentID, sessionKey, agent.ChatEvent{Type: "content", Data: map[string]any{
+		"content":  content,
+		"metadata": meta,
+	}})
+	terminatedEnv := persistTerminationEvent(ctx, st, hub, userID, agentID, sessionKey, agent.ChatEvent{Type: "turn_terminated", Data: agent.TurnTerminationEventData(reason, message, extra)})
+	doneEnv := persistTerminationEvent(ctx, st, hub, userID, agentID, sessionKey, agent.ChatEvent{Type: "done"})
+	return []agent.EventEnvelope{contentEnv, terminatedEnv, doneEnv}
+}
+
+func hasTerminationMessage(rec *store.SessionRecord, reason agent.TurnTerminationReason) bool {
+	if rec == nil || len(rec.Messages) == 0 {
+		return false
+	}
+	last := rec.Messages[len(rec.Messages)-1]
+	if last.Role != "assistant" || len(last.Metadata) == 0 {
+		return false
+	}
+	terminated, _ := last.Metadata["turnTerminated"].(bool)
+	reasonValue, _ := last.Metadata["terminationReason"].(string)
+	return terminated && reasonValue == string(reason)
+}
+
+func persistTerminationEvent(ctx context.Context, st store.Store, hub *agent.EventHub, userID, agentID, sessionKey string, evt agent.ChatEvent) agent.EventEnvelope {
+	seq := int64(-1)
+	if st != nil && userID != "" && agentID != "" && sessionKey != "" {
+		blob, _ := json.Marshal(evt.Data)
+		persistedSeq, err := st.AppendSessionEvent(ctx, userID, agentID, sessionKey, evt.Type, blob)
+		if err != nil {
+			slog.Warn("persist timeout fallback event failed", "agent", agentID, "session", sessionKey, "type", evt.Type, "error", err)
+		} else {
+			seq = persistedSeq
+		}
+	}
+	env := agent.EventEnvelope{Seq: seq, Event: evt}
+	if hub != nil && userID != "" && agentID != "" && sessionKey != "" {
+		hub.Publish(userID, agentID, sessionKey, env)
+	}
+	return env
 }
 
 // forwardEvent writes one EventEnvelope to the SSE response. Includes

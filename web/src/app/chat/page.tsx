@@ -3,9 +3,10 @@
 import { useEffect, useState, useRef, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { getStatus, getChatHistory, getChatSessions, sendChatStream, type AgentInfo, type ChatHistoryMessage, type ChatStreamEvent } from "@/lib/api";
+import { getStatus, getChatHistory, getChatSessions, sendChatStream, type AgentInfo, type ChatHistoryMessage, type ChatStreamEvent, type ToolResultMetadata } from "@/lib/api";
 import { useAgentName } from "@/hooks/use-agent-name";
 import { copyText } from "@/lib/utils";
+import { terminationDescription, terminationMetadataFromEventData, terminationNoticeTone, terminationTitle } from "@/lib/turn-termination";
 import { Bot, Send, Copy, Check, SquarePen, MessageSquare, Wrench, ChevronDown, ChevronRight } from "lucide-react";
 import { ChatMarkdown } from "@/components/chat-markdown";
 
@@ -15,6 +16,7 @@ interface ChatMessage {
   content: string;
   timestamp: number;
   toolCalls?: { id: string; name: string; arguments: string; result?: string }[];
+  metadata?: ToolResultMetadata;
 }
 
 interface ChatSession {
@@ -56,17 +58,40 @@ function buildChatMessages(history: ChatHistoryMessage[]): ChatMessage[] {
       });
       // If next is assistant with content (final answer), add it
       if (i < history.length && history[i].role === "assistant" && history[i].content) {
-        msgs.push({ id: `h-${i}`, role: "agent", content: history[i].content || "", timestamp: 0 });
+        msgs.push({ id: `h-${i}`, role: "agent", content: history[i].content || "", timestamp: 0, metadata: history[i].metadata });
         i++;
       }
     } else if (h.role === "assistant") {
-      msgs.push({ id: `h-${i}`, role: "agent", content: h.content || "", timestamp: 0 });
+      msgs.push({ id: `h-${i}`, role: "agent", content: h.content || "", timestamp: 0, metadata: h.metadata });
       i++;
     } else {
       i++; // skip unexpected
     }
   }
   return msgs;
+}
+
+function applyTerminationMetadataToMessages(prev: ChatMessage[], meta: ToolResultMetadata, fallbackContent?: string): ChatMessage[] {
+  const last = prev[prev.length - 1];
+  if (last?.role === "agent") {
+    const updated = [...prev];
+    updated[updated.length - 1] = {
+      ...last,
+      content: last.content || fallbackContent || last.content,
+      metadata: { ...last.metadata, ...meta },
+    };
+    return updated;
+  }
+  return [
+    ...prev,
+    {
+      id: `term-${Date.now()}`,
+      role: "agent",
+      content: fallbackContent || meta.terminationMessage || "Turn terminated.",
+      timestamp: Date.now(),
+      metadata: meta,
+    },
+  ];
 }
 
 export default function ChatPage() {
@@ -190,6 +215,7 @@ export default function ChatPage() {
           }
           case "content": {
             const content = evt.data?.content || "";
+            const meta = evt.data?.metadata;
             if (content === "__NEW_SESSION__") {
               handleNewChat();
               loadSessions(selectedAgent);
@@ -202,7 +228,7 @@ export default function ChatPage() {
                 const idx = prev.findIndex((m) => m.id === id);
                 if (idx < 0) return prev;
                 const updated = [...prev];
-                updated[idx] = { ...updated[idx], content: content || updated[idx].content };
+                updated[idx] = { ...updated[idx], content: content || updated[idx].content, metadata: meta ? { ...updated[idx].metadata, ...meta } : updated[idx].metadata };
                 return updated;
               });
               curContent = content;
@@ -216,7 +242,7 @@ export default function ChatPage() {
             curContent = content;
             setMessages((prev) => [
               ...prev,
-              { id: `a-${Date.now()}`, role: "agent", content, timestamp: Date.now() },
+              { id: `a-${Date.now()}`, role: "agent", content, timestamp: Date.now(), metadata: meta },
             ]);
             break;
           }
@@ -274,6 +300,12 @@ export default function ChatPage() {
               ...prev,
               { id: `e-${Date.now()}`, role: "agent", content: `⚠️ ${message}`, timestamp: Date.now() },
             ]);
+            break;
+          }
+          case "turn_terminated": {
+            const meta = terminationMetadataFromEventData(evt.data);
+            if (!meta) break;
+            setMessages((prev) => applyTerminationMetadataToMessages(prev, meta, evt.data?.message));
             break;
           }
         }
@@ -461,6 +493,12 @@ export default function ChatPage() {
                     >
                       <ChatMarkdown text={msg.content} />
                     </div>
+                    {msg.role === "agent" && msg.metadata?.turnTerminated && (
+                      <div className={`mt-2 flex items-start gap-1.5 rounded-md border px-2.5 py-1.5 text-xs ${terminationNoticeTone(msg.metadata)}`}>
+                        <span className="font-medium">{terminationTitle(msg.metadata)}</span>
+                        <span className="opacity-80">{terminationDescription(msg.metadata)}</span>
+                      </div>
+                    )}
                     <div
                       className={`flex items-center gap-1.5 mt-1 ${
                         msg.role === "user" ? "justify-end" : "justify-start"

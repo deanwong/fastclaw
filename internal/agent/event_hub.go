@@ -99,6 +99,12 @@ type streamCtx struct {
 	userID     string
 	agentID    string
 	sessionKey string
+	turnTerm   *topLevelTurnTerminationState
+}
+
+type topLevelTurnTerminationState struct {
+	mu      sync.Mutex
+	claimed bool
 }
 
 type streamCtxKey struct{}
@@ -114,10 +120,42 @@ func ContextWithStream(ctx context.Context, channel chan<- ChatEvent, sink Event
 		userID:     userID,
 		agentID:    agentID,
 		sessionKey: sessionKey,
+		turnTerm:   &topLevelTurnTerminationState{},
 	})
 }
 
 func streamFromContext(ctx context.Context) *streamCtx {
 	s, _ := ctx.Value(streamCtxKey{}).(*streamCtx)
 	return s
+}
+
+// TryClaimTopLevelTurnTermination returns true exactly once for a top-level
+// assistant turn carried on this ctx. Main-turn termination paths use it to
+// avoid double-emitting assistant termination messages/events when multiple
+// timeout or recovery paths race. Sub-agent termination events deliberately do
+// not use this guard.
+func TryClaimTopLevelTurnTermination(ctx context.Context) bool {
+	stream := streamFromContext(ctx)
+	if stream == nil || stream.turnTerm == nil {
+		return true
+	}
+	stream.turnTerm.mu.Lock()
+	defer stream.turnTerm.mu.Unlock()
+	if stream.turnTerm.claimed {
+		return false
+	}
+	stream.turnTerm.claimed = true
+	return true
+}
+
+// HasTopLevelTurnTerminationClaimed reports whether some top-level turn
+// path already claimed termination on this ctx.
+func HasTopLevelTurnTerminationClaimed(ctx context.Context) bool {
+	stream := streamFromContext(ctx)
+	if stream == nil || stream.turnTerm == nil {
+		return false
+	}
+	stream.turnTerm.mu.Lock()
+	defer stream.turnTerm.mu.Unlock()
+	return stream.turnTerm.claimed
 }

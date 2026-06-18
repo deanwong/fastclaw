@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -1729,8 +1731,7 @@ func (a *Agent) handlePlanMode(ctx context.Context, msg bus.InboundMessage) stri
 
 	if a.provider == nil {
 		noProviderMsg := "Agent is not configured with a usable LLM provider. Check that cfg.Providers contains the prefix referenced by model `" + a.model + "`."
-		emitEvent(ctx, ChatEvent{Type: "error", Data: map[string]any{"message": noProviderMsg}})
-		emitEvent(ctx, ChatEvent{Type: "done"})
+		appendAndEmitTerminatedTurn(ctx, sess, noProviderMsg, TurnTerminationReasonProviderMissing, noProviderMsg, nil)
 		return noProviderMsg
 	}
 
@@ -1761,9 +1762,13 @@ func (a *Agent) handlePlanMode(ctx context.Context, msg bus.InboundMessage) stri
 	resp, err := a.streamChatToResponse(ctx, messages, nil)
 	if err != nil {
 		slog.Error("plan-mode chat failed", "agent", a.name, "error", err)
-		emitEvent(ctx, ChatEvent{Type: "error", Data: map[string]any{"message": err.Error()}})
-		emitEvent(ctx, ChatEvent{Type: "done"})
-		return "Sorry, I couldn't draft the plan — the LLM call failed."
+		reason, terminationContent, terminationMessage := terminationForModelError(ctx, err, "Sorry, I couldn't draft the plan — the LLM call failed.")
+		appendAndEmitTerminatedTurn(ctx, sess, terminationContent, reason, terminationMessage, nil)
+		if reason == TurnTerminationReasonContextTimeout {
+			return terminationContent
+		}
+		content := "Sorry, I couldn't draft the plan — the LLM call failed."
+		return content
 	}
 	a.meterTokens(ctx, sess.Key(), resp.Usage)
 
@@ -1822,6 +1827,9 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	// --- Observability: start turn trace ---
 	tracer := a.runtimeTracerOrNoop()
 	sess0 := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
+	chatterUID := a.chatterUserID(msg)
+	sess0.SetChatter(chatterUID)
+	ctx = store.WithChatterUserID(ctx, chatterUID)
 	var turnInput string
 	if a.obsCfg.Capture.Input {
 		turnInput = observability.RedactText(truncateObsText(msg.Text, 2000), a.obsCfg.Redaction)
@@ -1830,7 +1838,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 		AgentID:       a.agentID,
 		AgentName:     a.name,
 		OwnerUserID:   a.ownerUserID,
-		ChatterUserID: a.chatterUserID(msg),
+		ChatterUserID: chatterUID,
 		SessionKey:    sess0.SessionKey(),
 		Channel:       msg.Channel,
 		AccountID:     msg.AccountID,
@@ -1842,13 +1850,37 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 		Input:         turnInput,
 	}
 	var turnHandle observability.TurnHandle
+	var turnErr error
+	var prepSpan observability.SpanHandle
+	prepSpanEnded := false
 	ctx, turnHandle = tracer.StartTurn(ctx, turnMeta)
 	// Defer: set trace output from named return value, then end span.
 	defer func() {
+		if recovered := recover(); recovered != nil {
+			turnErr = fmt.Errorf("panic recovered: %v", recovered)
+			slog.Error("recovered panic in HandleMessage",
+				"agent", a.name,
+				"channel", msg.Channel,
+				"chat_id", msg.ChatID,
+				"panic", fmt.Sprint(recovered),
+				"stack", string(debug.Stack()))
+			if prepSpan != nil && !prepSpanEnded {
+				prepSpan.End(turnErr)
+				prepSpanEnded = true
+			}
+			reply = appendAndEmitTerminatedTurn(
+				ctx,
+				sess0,
+				panicTerminationContent(),
+				TurnTerminationReasonPanicRecovered,
+				panicTerminationMessage(recovered),
+				nil,
+			).Content
+		}
 		if reply != "" && a.obsCfg.Capture.Output {
 			turnHandle.SetOutput(observability.RedactText(truncateObsText(reply, 2000), a.obsCfg.Redaction))
 		}
-		turnHandle.End(nil)
+		turnHandle.End(turnErr)
 	}()
 
 	// Emit trace_ref so clients can link to the Langfuse trace.
@@ -1862,7 +1894,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	}
 
 	// --- context.prepare span covers skill refresh + session setup + prompt build ---
-	ctx, prepSpan := tracer.StartChild(ctx, observability.SpanContextPrepare, nil)
+	ctx, prepSpan = tracer.StartChild(ctx, observability.SpanContextPrepare, nil)
 
 	// Check for slash commands first. Empty reply means "handled but
 	// intentionally silent" — /goal foo and /goal resume both fall
@@ -1877,6 +1909,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	// while the model is still warming up.
 	if result := a.handleSlashCommand(msg); result.handled {
 		prepSpan.End(nil)
+		prepSpanEnded = true
 		if result.reply != "" {
 			// ephemeral:true tells the web client that this reply is NOT
 			// persisted in session_messages, so the subscribe-side handler
@@ -1913,23 +1946,17 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 			delete(msg.Params, "planMode")
 		} else {
 			prepSpan.End(nil)
+			prepSpanEnded = true
 			return a.handlePlanMode(ctx, msg)
 		}
 	}
 
-	chatterUID := a.chatterUserID(msg)
 	ctx, requestID := a.bindRequestLogContext(ctx, msg, chatterUID)
 	// Tag ctx so the sandbox layer can bind-mount this chatter's
 	// per-user skills dir into the container at /root/.agents/skills
 	// (where `npx skills add -g -y` writes). Tagging happens before
 	// any sandbox.Get call below so attachments + exec inherit it.
 	ctx = sandbox.WithUserID(ctx, chatterUID)
-	// Tag ctx with the chatter so DBStore session writes stamp the
-	// chatter_user_id column (sessions / session_messages /
-	// session_events). user_id stays = UserSpace owner so admin views
-	// continue to list "all sessions on my bots"; chatter_user_id
-	// records the actual participant for per-chatter queries.
-	ctx = store.WithChatterUserID(ctx, chatterUID)
 	// Per-turn channel context for the skill-refresh diagnostic. Lets
 	// us correlate the "skills summary refreshed" log emitted inside
 	// refreshSkillsFromStore with the channel the request arrived on,
@@ -2038,6 +2065,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 
 	// context.prepare span ends here — the ReAct loop is about to start.
 	prepSpan.End(nil)
+	prepSpanEnded = true
 
 	// Loop detection: track consecutive identical tool calls
 	type toolCallSig struct {
@@ -2065,8 +2093,15 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	// channels.SplitMessageMarker at return time; manager.dispatchOutbound
 	// splits on it (AllowSplit=true) or collapses to newlines otherwise.
 	var replyParts []string
+	if a.provider == nil {
+		slog.Error("agent has no provider configured", "agent", a.name, "model", a.model)
+		noProviderMsg := "Agent is not configured with a usable LLM provider. Check that cfg.Providers contains the prefix referenced by model `" + a.model + "`."
+		appendAndEmitTerminatedTurn(ctx, sess, noProviderMsg, TurnTerminationReasonProviderMissing, noProviderMsg, nil)
+		return noProviderMsg
+	}
 
 	// ReAct loop
+	terminationReason := TurnTerminationReasonIterationCap
 	for i := 0; i < a.maxToolIterations; i++ {
 		slog.Info("agent loop iteration",
 			"agent", a.name,
@@ -2091,14 +2126,6 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 			llmMessages = privacy.ScrubMessages(messages)
 		}
 
-		if a.provider == nil {
-			slog.Error("agent has no provider configured", "agent", a.name, "model", a.model)
-			noProviderMsg := "Agent is not configured with a usable LLM provider. Check that cfg.Providers contains the prefix referenced by model `" + a.model + "`."
-			emitEvent(ctx, ChatEvent{Type: "error", Data: map[string]any{"message": noProviderMsg}})
-			emitEvent(ctx, ChatEvent{Type: "done"})
-			iterSpan.End(fmt.Errorf("no provider"))
-			return noProviderMsg
-		}
 		// After enough consecutive rounds where every tool came back
 		// as 4xx/5xx, drop tools from the next call so the model is
 		// forced to produce a text answer with what it has. The
@@ -2126,10 +2153,10 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 
 		if err != nil {
 			slog.Error("LLM chat failed", "agent", a.name, "error", err)
-			emitEvent(ctx, ChatEvent{Type: "error", Data: map[string]any{"message": err.Error()}})
-			emitEvent(ctx, ChatEvent{Type: "done"})
+			reason, terminationContent, terminationMessage := terminationForModelError(ctx, err, "Sorry, I encountered an error processing your request.")
+			appendAndEmitTerminatedTurn(ctx, sess, terminationContent, reason, terminationMessage, nil)
 			iterSpan.End(err)
-			return "Sorry, I encountered an error processing your request."
+			return terminationContent
 		}
 		a.meterTokens(ctx, sess.Key(), resp.Usage)
 		a.maybeRecoverToolCalls(resp)
@@ -2218,6 +2245,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 			}
 		}
 		if loopDetected {
+			terminationReason = TurnTerminationReasonLoopDetected
 			iterSpan.SetAttrs(map[string]any{observability.AttrFCLoopDetected: true})
 			iterSpan.End(nil)
 			break
@@ -2414,12 +2442,18 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	// nudge that tells the model to synthesize what it has. Replaces the
 	// old behavior of just returning a canned warning, which left users
 	// with zero deliverable after a full iteration budget got burned.
-	finalMessages := append(messages, capReachedNudge(a.maxToolIterations))
+	finalMessages := append(messages, forcedFinalDeliveryNudge(terminationReason, a.maxToolIterations))
 	if a.piiScrubEnabled {
 		finalMessages = privacy.ScrubMessages(finalMessages)
 	}
 	finalContent := ""
 	finalResp, finalErr := a.streamChatToResponse(ctx, finalMessages, nil)
+	if finalErr != nil && isTurnContextTimeout(ctx, finalErr) {
+		content := appendAndEmitTerminatedTurn(ctx, sess, contextTimeoutTerminationContent(), TurnTerminationReasonContextTimeout, contextTimeoutTerminationMessage(), nil).Content
+		turnHandle.SetToolCallCount(totalToolCalls)
+		turnHandle.SetIterationCount(a.maxToolIterations)
+		return content
+	}
 	if finalErr == nil {
 		finalContent = finalResp.Content
 		a.meterTokens(ctx, sess.Key(), finalResp.Usage)
@@ -2428,9 +2462,12 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 		// Synthesis call itself failed or returned empty — fall back to
 		// the canned line so the user still gets *something* with the
 		// badge attached.
-		finalContent = fmt.Sprintf("I've reached the maximum number of tool iterations (%d) and couldn't synthesize a final response. The work above represents what I gathered before hitting the limit.", a.maxToolIterations)
+		finalContent = forcedFinalDeliveryFallback(terminationReason, a.maxToolIterations)
 	}
-	capMeta := iterationCapMetadata(a.maxToolIterations)
+	if !TryClaimTopLevelTurnTermination(ctx) {
+		return joinReplyParts(replyParts)
+	}
+	capMeta := forcedFinalDeliveryMetadata(terminationReason, a.maxToolIterations)
 	sess.Append(provider.Message{
 		Role:      "assistant",
 		Content:   finalContent,
@@ -2441,6 +2478,11 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 		"content":  finalContent,
 		"metadata": capMeta,
 	}})
+	terminationExtra := map[string]any(nil)
+	if terminationReason == TurnTerminationReasonIterationCap {
+		terminationExtra = map[string]any{"maxIterations": a.maxToolIterations}
+	}
+	emitTurnTerminated(ctx, terminationReason, forcedFinalDeliveryTerminationMessage(terminationReason, a.maxToolIterations), terminationExtra)
 	if finalContent != "" {
 		replyParts = append(replyParts, finalContent)
 	}
@@ -2703,13 +2745,16 @@ func (a *Agent) runPostTurn(ctx context.Context, msg bus.InboundMessage, message
 // HandleMessageStream processes a message through the ReAct loop and returns
 // a StreamReader for the final response. Tool call iterations use non-streaming Chat;
 // the final text response uses ChatStream for true SSE streaming.
-func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage) *provider.StreamReader {
+func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage) (stream *provider.StreamReader) {
 	// --- Observability: start agent.turn root span (mirrors HandleMessage) ---
 	// Without this, streaming turns have no root span and every llm.generation
 	// / tool span becomes a disconnected root in Langfuse — the trace never
 	// shows a coherent turn view.
 	tracer := a.runtimeTracerOrNoop()
 	sess0 := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
+	chatterUID := a.chatterUserID(msg)
+	sess0.SetChatter(chatterUID)
+	ctx = store.WithChatterUserID(ctx, chatterUID)
 	var streamTurnInput string
 	if a.obsCfg.Capture.Input {
 		streamTurnInput = observability.RedactText(truncateObsText(msg.Text, 2000), a.obsCfg.Redaction)
@@ -2718,7 +2763,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 		AgentID:       a.agentID,
 		AgentName:     a.name,
 		OwnerUserID:   a.ownerUserID,
-		ChatterUserID: a.chatterUserID(msg),
+		ChatterUserID: chatterUID,
 		SessionKey:    sess0.SessionKey(),
 		Channel:       msg.Channel,
 		AccountID:     msg.AccountID,
@@ -2730,6 +2775,30 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 		Input:         streamTurnInput,
 	}
 	ctx, streamTurnHandle := tracer.StartTurn(ctx, streamTurnMeta)
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			turnErr := fmt.Errorf("panic recovered: %v", recovered)
+			slog.Error("recovered panic in HandleMessageStream",
+				"agent", a.name,
+				"channel", msg.Channel,
+				"chat_id", msg.ChatID,
+				"panic", fmt.Sprint(recovered),
+				"stack", string(debug.Stack()))
+			content := appendAndEmitTerminatedTurn(
+				ctx,
+				sess0,
+				panicTerminationContent(),
+				TurnTerminationReasonPanicRecovered,
+				panicTerminationMessage(recovered),
+				nil,
+			).Content
+			if content != "" && a.obsCfg.Capture.Output {
+				streamTurnHandle.SetOutput(observability.RedactText(truncateObsText(content, 2000), a.obsCfg.Redaction))
+			}
+			streamTurnHandle.End(turnErr)
+			stream = a.stringStream(content)
+		}
+	}()
 	if tracer.Enabled() {
 		if span := trace.SpanFromContext(ctx); span != nil && span.SpanContext().IsValid() {
 			emitEvent(ctx, ChatEvent{Type: "trace_ref", Data: map[string]any{
@@ -2755,12 +2824,8 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 		return provider.NewStreamReader(ch)
 	}
 
-	chatterUID := a.chatterUserID(msg)
 	ctx, requestID := a.bindRequestLogContext(ctx, msg, chatterUID)
 	ctx = sandbox.WithUserID(ctx, chatterUID)
-	// Tag ctx so DBStore session writes stamp chatter_user_id — see
-	// the HandleMessage path for the rationale.
-	ctx = store.WithChatterUserID(ctx, chatterUID)
 	slog.Info("turn: refreshing skills",
 		"agent", a.name, "channel", msg.Channel, "chat_id", msg.ChatID, "request_id", requestID, "chatter", chatterUID)
 	skillsSummary, skillDirs, disabledSkills := a.refreshSkillsFromStoreWithContext(ctx, chatterUID, "turn_start")
@@ -2831,6 +2896,15 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	messages = append(messages, sessionMsgs...)
 
 	toolDefs := a.registry.DefinitionsForMode(builtinAllowForMode(a.promptMode))
+	if a.provider == nil {
+		noProviderMsg := "Agent is not configured with a usable LLM provider. Check that cfg.Providers contains the prefix referenced by model `" + a.model + "`."
+		appendAndEmitTerminatedTurn(ctx, sess, noProviderMsg, TurnTerminationReasonProviderMissing, noProviderMsg, nil)
+		if noProviderMsg != "" && a.obsCfg.Capture.Output {
+			streamTurnHandle.SetOutput(observability.RedactText(truncateObsText(noProviderMsg, 2000), a.obsCfg.Redaction))
+		}
+		streamTurnHandle.End(fmt.Errorf("no provider"))
+		return a.stringStream(noProviderMsg)
+	}
 
 	type toolCallSig struct {
 		name string
@@ -2839,6 +2913,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	var lastSig toolCallSig
 	consecutiveCount := 0
 	totalToolCalls := 0
+	terminationReason := TurnTerminationReasonIterationCap
 
 	// ReAct loop - use Chat for tool iterations
 	for i := 0; i < a.maxToolIterations; i++ {
@@ -2853,8 +2928,10 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 
 		if err != nil {
 			slog.Error("LLM chat failed", "agent", a.name, "error", err)
+			reason, terminationContent, terminationMessage := terminationForModelError(ctx, err, "Sorry, I encountered an error processing your request.")
+			appendAndEmitTerminatedTurn(ctx, sess, terminationContent, reason, terminationMessage, nil)
 			streamTurnHandle.End(err)
-			return a.stringStream("Sorry, I encountered an error processing your request.")
+			return a.stringStream(terminationContent)
 		}
 		a.meterTokens(ctx, sess.Key(), resp.Usage)
 		a.maybeRecoverToolCalls(resp)
@@ -2888,12 +2965,30 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 			go func() {
 				defer close(outCh)
 				var full strings.Builder
+				replyPersisted := false
+				var endErr error
 				defer func() {
+					if recovered := recover(); recovered != nil {
+						endErr = fmt.Errorf("panic recovered: %v", recovered)
+						slog.Error("recovered panic in HandleMessageStream final-response goroutine",
+							"agent", a.name,
+							"channel", inboundMsg.Channel,
+							"chat_id", inboundMsg.ChatID,
+							"panic", fmt.Sprint(recovered),
+							"stack", string(debug.Stack()))
+						if !replyPersisted {
+							content := strings.TrimSpace(full.String())
+							if content == "" {
+								content = panicTerminationContent()
+							}
+							appendAndEmitTerminatedTurn(ctx, sess, content, TurnTerminationReasonPanicRecovered, panicTerminationMessage(recovered), nil)
+						}
+					}
 					// Always end the turn span after stream completes or is cancelled.
 					if finalText := full.String(); finalText != "" && capturedObsCfg.Capture.Output {
 						capturedTurnHandle.SetOutput(observability.RedactText(truncateObsText(finalText, 2000), capturedObsCfg.Redaction))
 					}
-					capturedTurnHandle.End(nil)
+					capturedTurnHandle.End(endErr)
 				}()
 				var thinking, thinkingSig string
 				var rawAssistant json.RawMessage
@@ -2922,8 +3017,24 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 					select {
 					case outCh <- chunk:
 					case <-ctx.Done():
+						if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+							content := strings.TrimSpace(full.String())
+							if content == "" {
+								content = contextTimeoutTerminationContent()
+							}
+							appendAndEmitTerminatedTurn(ctx, sess, content, TurnTerminationReasonContextTimeout, contextTimeoutTerminationMessage(), nil)
+							replyPersisted = true
+							endErr = ctx.Err()
+						}
 						return
 					}
+				}
+				if err := sr.Err(); err != nil {
+					reason, terminationContent, terminationMessage := terminationContentForStreamError(ctx, err, full.String(), "Sorry, I encountered an error processing your request.")
+					appendAndEmitTerminatedTurn(ctx, sess, terminationContent, reason, terminationMessage, nil)
+					replyPersisted = true
+					endErr = err
+					return
 				}
 				a.meterTokens(ctx, sess.Key(), streamUsage)
 				resp := &provider.Response{
@@ -2954,7 +3065,12 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 						msg.RawAssistant = raw
 					}
 				}
+				if HasTopLevelTurnTerminationClaimed(ctx) {
+					replyPersisted = true
+					return
+				}
 				sess.Append(msg)
+				replyPersisted = true
 				// Fire PostTurn now that the assistant message is
 				// persisted. Auto-persist (memory.go) lives behind
 				// runPostTurn; without this call the streaming path
@@ -3002,6 +3118,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 			}
 		}
 		if loopDetected {
+			terminationReason = TurnTerminationReasonLoopDetected
 			break
 		}
 
@@ -3037,7 +3154,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	}
 
 	slog.Warn("max tool iterations reached — streaming forced final delivery", "agent", a.name, "max", a.maxToolIterations)
-	return a.streamFinalDeliveryAfterCap(ctx, msg, messages, sess, totalToolCalls, chatterMem, streamTurnHandle)
+	return a.streamFinalDeliveryAfterCap(ctx, msg, messages, sess, totalToolCalls, chatterMem, terminationReason, streamTurnHandle)
 }
 
 // streamFinalDeliveryAfterCap runs one extra ChatStream with tools
@@ -3045,17 +3162,32 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 // with iteration-cap metadata so the chat UI can badge the bubble.
 // Returned StreamReader matches the contract of the normal "final
 // response" branch above so callers don't need a special case.
-func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.InboundMessage, messages []provider.Message, sess *session.Session, toolCallCount int, chatterMem *Memory, turnHandle observability.TurnHandle) *provider.StreamReader {
-	capMeta := iterationCapMetadata(a.maxToolIterations)
-	finalMessages := append(messages, capReachedNudge(a.maxToolIterations))
+func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.InboundMessage, messages []provider.Message, sess *session.Session, toolCallCount int, chatterMem *Memory, terminationReason TurnTerminationReason, turnHandle observability.TurnHandle) *provider.StreamReader {
+	capMeta := forcedFinalDeliveryMetadata(terminationReason, a.maxToolIterations)
+	terminationMessage := forcedFinalDeliveryTerminationMessage(terminationReason, a.maxToolIterations)
+	finalMessages := append(messages, forcedFinalDeliveryNudge(terminationReason, a.maxToolIterations))
 	sr, err := a.provider.ChatStream(ctx, finalMessages, nil, a.model, a.maxTokens, a.temperature)
 	if err != nil {
+		if isTurnContextTimeout(ctx, err) {
+			content := appendAndEmitTerminatedTurn(ctx, sess, contextTimeoutTerminationContent(), TurnTerminationReasonContextTimeout, contextTimeoutTerminationMessage(), nil).Content
+			turnHandle.End(err)
+			return a.stringStream(content)
+		}
 		// Streaming endpoint failed — persist+emit a fallback line
 		// with the badge so the user still gets the signal.
-		fallback := fmt.Sprintf("I've reached the maximum number of tool iterations (%d) and couldn't synthesize a final response. The work above represents what I gathered before hitting the limit.", a.maxToolIterations)
+		fallback := forcedFinalDeliveryFallback(terminationReason, a.maxToolIterations)
+		if !TryClaimTopLevelTurnTermination(ctx) {
+			turnHandle.End(err)
+			return a.stringStream(fallback)
+		}
 		fallbackMsg := provider.Message{Role: "assistant", Content: fallback, Metadata: capMeta, Timestamp: time.Now().UnixMilli()}
 		sess.Append(fallbackMsg)
 		emitEvent(ctx, ChatEvent{Type: "content", Data: map[string]any{"content": fallback, "metadata": capMeta}})
+		terminationExtra := map[string]any(nil)
+		if terminationReason == TurnTerminationReasonIterationCap {
+			terminationExtra = map[string]any{"maxIterations": a.maxToolIterations}
+		}
+		emitTurnTerminated(ctx, terminationReason, terminationMessage, terminationExtra)
 		a.runPostTurn(ctx, inboundMsg, append(messages, fallbackMsg), toolCallCount, chatterMem)
 		if fallback != "" && a.obsCfg.Capture.Output {
 			turnHandle.SetOutput(observability.RedactText(truncateObsText(fallback, 2000), a.obsCfg.Redaction))
@@ -3070,12 +3202,30 @@ func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.
 	go func() {
 		defer close(outCh)
 		var full strings.Builder
+		replyPersisted := false
+		var endErr error
 		defer func() {
+			if recovered := recover(); recovered != nil {
+				endErr = fmt.Errorf("panic recovered: %v", recovered)
+				slog.Error("recovered panic in streamFinalDeliveryAfterCap goroutine",
+					"agent", a.name,
+					"channel", inboundMsg.Channel,
+					"chat_id", inboundMsg.ChatID,
+					"panic", fmt.Sprint(recovered),
+					"stack", string(debug.Stack()))
+				if !replyPersisted {
+					content := strings.TrimSpace(full.String())
+					if content == "" {
+						content = panicTerminationContent()
+					}
+					appendAndEmitTerminatedTurn(ctx, sess, content, TurnTerminationReasonPanicRecovered, panicTerminationMessage(recovered), nil)
+				}
+			}
 			// Always end the turn span when cap-delivery stream finishes or is cancelled.
 			if finalText := full.String(); finalText != "" && capObsCfg.Capture.Output {
 				turnHandle.SetOutput(observability.RedactText(truncateObsText(finalText, 2000), capObsCfg.Redaction))
 			}
-			turnHandle.End(nil)
+			turnHandle.End(endErr)
 		}()
 		var thinking, thinkingSig string
 		var rawAssistant json.RawMessage
@@ -3104,8 +3254,24 @@ func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.
 			select {
 			case outCh <- chunk:
 			case <-ctx.Done():
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					content := strings.TrimSpace(full.String())
+					if content == "" {
+						content = contextTimeoutTerminationContent()
+					}
+					appendAndEmitTerminatedTurn(ctx, sess, content, TurnTerminationReasonContextTimeout, contextTimeoutTerminationMessage(), nil)
+					replyPersisted = true
+					endErr = ctx.Err()
+				}
 				return
 			}
+		}
+		if err := sr.Err(); err != nil {
+			reason, terminationContent, terminationMessage := terminationContentForStreamError(ctx, err, full.String(), forcedFinalDeliveryFallback(terminationReason, a.maxToolIterations))
+			appendAndEmitTerminatedTurn(ctx, sess, terminationContent, reason, terminationMessage, nil)
+			replyPersisted = true
+			endErr = err
+			return
 		}
 		a.meterTokens(ctx, sess.Key(), streamUsage)
 		resp := &provider.Response{
@@ -3117,7 +3283,7 @@ func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.
 		a.maybeRecoverToolCalls(resp)
 		content := resp.Content
 		if content == "" {
-			content = fmt.Sprintf("I've reached the maximum number of tool iterations (%d) and couldn't synthesize a final response. The work above represents what I gathered before hitting the limit.", a.maxToolIterations)
+			content = forcedFinalDeliveryFallback(terminationReason, a.maxToolIterations)
 		}
 		finalMsg := provider.Message{
 			Role:      "assistant",
@@ -3138,7 +3304,12 @@ func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.
 				finalMsg.RawAssistant = raw
 			}
 		}
+		if !TryClaimTopLevelTurnTermination(ctx) {
+			replyPersisted = true
+			return
+		}
 		sess.Append(finalMsg)
+		replyPersisted = true
 		// Out-of-band content event so SSE subscribers + chat_events
 		// archive carry the cap-reached flag — chunks themselves don't
 		// have a metadata field, so we publish it once here.
@@ -3146,6 +3317,11 @@ func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.
 			"content":  "",
 			"metadata": capMeta,
 		}})
+		terminationExtra := map[string]any(nil)
+		if terminationReason == TurnTerminationReasonIterationCap {
+			terminationExtra = map[string]any{"maxIterations": a.maxToolIterations}
+		}
+		emitTurnTerminated(ctx, terminationReason, terminationMessage, terminationExtra)
 		// Fire PostTurn so AutoPersist (and any future PostTurn hook)
 		// runs on the streaming path too — see the no-tool-calls
 		// branch in HandleMessageStream for the rationale.
@@ -3183,15 +3359,111 @@ func capReachedNudge(maxIterations int) provider.Message {
 	}
 }
 
+func forcedFinalDeliveryNudge(reason TurnTerminationReason, maxIterations int) provider.Message {
+	if reason == TurnTerminationReasonLoopDetected {
+		return provider.Message{
+			Role:    "system",
+			Content: "Tool-loop detected: you repeated the same tool call with the same arguments 3 times. Tools are now disabled for this final response — do not attempt to call any. Synthesize what you've already gathered into the most complete deliverable you can, and explicitly mark any remaining gaps as unknown or partial.",
+		}
+	}
+	return capReachedNudge(maxIterations)
+}
+
+func forcedFinalDeliveryTerminationMessage(reason TurnTerminationReason, maxIterations int) string {
+	if reason == TurnTerminationReasonLoopDetected {
+		return "The turn stopped after the agent repeated the same tool call 3 times."
+	}
+	return fmt.Sprintf("The turn stopped after reaching the %d tool-call limit.", maxIterations)
+}
+
+func forcedFinalDeliveryFallback(reason TurnTerminationReason, maxIterations int) string {
+	if reason == TurnTerminationReasonLoopDetected {
+		return "I stopped because I detected the same tool call repeating 3 times. The response above is synthesized from the partial results gathered before the loop was cut off."
+	}
+	return fmt.Sprintf("I've reached the maximum number of tool iterations (%d) and couldn't synthesize a final response. The work above represents what I gathered before hitting the limit.", maxIterations)
+}
+
+func forcedFinalDeliveryMetadata(reason TurnTerminationReason, maxIterations int) map[string]any {
+	if reason == TurnTerminationReasonLoopDetected {
+		return terminationMetadata(reason, forcedFinalDeliveryTerminationMessage(reason, maxIterations), nil)
+	}
+	return iterationCapMetadata(maxIterations)
+}
+
+func terminationForModelError(ctx context.Context, err error, fallbackContent string) (TurnTerminationReason, string, string) {
+	if isTurnContextTimeout(ctx, err) {
+		return TurnTerminationReasonContextTimeout, contextTimeoutTerminationContent(), contextTimeoutTerminationMessage()
+	}
+	return TurnTerminationReasonLLMError, fallbackContent, err.Error()
+}
+
+func terminationContentForStreamError(ctx context.Context, err error, partialContent, fallbackContent string) (TurnTerminationReason, string, string) {
+	reason, content, message := terminationForModelError(ctx, err, fallbackContent)
+	if strings.TrimSpace(partialContent) != "" {
+		content = partialContent
+	}
+	return reason, content, message
+}
+
+func isTurnContextTimeout(ctx context.Context, err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	return errors.Is(context.Cause(ctx), context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded)
+}
+
+func contextTimeoutTerminationContent() string {
+	return "Server timeout."
+}
+
+func contextTimeoutTerminationMessage() string {
+	return "The turn timed out before the agent finished."
+}
+
+func panicTerminationContent() string {
+	return "Turn stopped due to an internal agent error."
+}
+
+func panicTerminationMessage(recovered any) string {
+	return fmt.Sprintf("Recovered internal panic: %v", recovered)
+}
+
+func appendAndEmitTerminatedTurn(ctx context.Context, sess *session.Session, content string, reason TurnTerminationReason, terminationMessage string, extra map[string]any) provider.Message {
+	meta := terminationMetadata(reason, terminationMessage, extra)
+	msg := provider.Message{
+		Role:      "assistant",
+		Content:   content,
+		Metadata:  meta,
+		Timestamp: time.Now().UnixMilli(),
+	}
+	if !TryClaimTopLevelTurnTermination(ctx) {
+		return msg
+	}
+	if sess != nil {
+		sess.Append(msg)
+	}
+	emitEvent(ctx, ChatEvent{Type: "content", Data: map[string]any{
+		"content":  content,
+		"metadata": meta,
+	}})
+	emitTurnTerminated(ctx, reason, terminationMessage, extra)
+	emitEvent(ctx, ChatEvent{Type: "done"})
+	return msg
+}
+
 // iterationCapMetadata is the assistant-side metadata stamped on the
 // forced final-delivery message so the UI can badge the bubble. Kept
 // as a constructor so the key name stays canonical across the streaming
 // and non-streaming paths.
 func iterationCapMetadata(maxIterations int) map[string]any {
-	return map[string]any{
-		"iterationCapReached": true,
-		"iterationCapValue":   maxIterations,
-	}
+	return terminationMetadata(
+		TurnTerminationReasonIterationCap,
+		fmt.Sprintf("The turn stopped after reaching the %d tool-call limit.", maxIterations),
+		map[string]any{
+			"iterationCapReached": true,
+			"iterationCapValue":   maxIterations,
+		},
+	)
 }
 
 // stringStream creates a StreamReader that yields a single string.

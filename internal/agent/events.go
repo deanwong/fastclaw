@@ -14,6 +14,64 @@ type ChatEvent struct {
 	Data map[string]any `json:"data,omitempty"`
 }
 
+type TurnTerminationReason string
+
+const (
+	TurnTerminationReasonIterationCap    TurnTerminationReason = "iteration_cap"
+	TurnTerminationReasonLoopDetected    TurnTerminationReason = "loop_detected"
+	TurnTerminationReasonProviderMissing TurnTerminationReason = "provider_missing"
+	TurnTerminationReasonLLMError        TurnTerminationReason = "llm_error"
+	TurnTerminationReasonPanicRecovered  TurnTerminationReason = "panic_recovered"
+	TurnTerminationReasonSubagentTimeout TurnTerminationReason = "subagent_timeout"
+	TurnTerminationReasonContextTimeout  TurnTerminationReason = "context_timeout"
+)
+
+// terminationMetadata projects a terminal event onto the persisted
+// assistant message so history-only rebuilds can still explain why a
+// turn stopped after the live event stream is gone.
+func terminationMetadata(reason TurnTerminationReason, message string, extra map[string]any) map[string]any {
+	out := map[string]any{
+		"turnTerminated":    true,
+		"terminationReason": string(reason),
+	}
+	if message != "" {
+		out["terminationMessage"] = message
+	}
+	for k, v := range extra {
+		out[k] = v
+	}
+	return out
+}
+
+// TurnTerminationMetadata exposes the canonical assistant-side metadata
+// shape so non-agent callers can persist the same semantics.
+func TurnTerminationMetadata(reason TurnTerminationReason, message string, extra map[string]any) map[string]any {
+	return terminationMetadata(reason, message, extra)
+}
+
+func turnTerminationEventData(reason TurnTerminationReason, message string, extra map[string]any) map[string]any {
+	data := map[string]any{
+		"reason": string(reason),
+	}
+	if message != "" {
+		data["message"] = message
+	}
+	for k, v := range extra {
+		data[k] = v
+	}
+	return data
+}
+
+// TurnTerminationEventData exposes the canonical turn_terminated event
+// payload so server-side fallbacks don't drift from the agent loop.
+func TurnTerminationEventData(reason TurnTerminationReason, message string, extra map[string]any) map[string]any {
+	return turnTerminationEventData(reason, message, extra)
+}
+
+func emitTurnTerminated(ctx context.Context, reason TurnTerminationReason, message string, extra map[string]any) {
+	emitEvent(ctx, ChatEvent{Type: "turn_terminated", Data: turnTerminationEventData(reason, message, extra)})
+}
+
 type chatEventsKey struct{}
 
 // ChatEventsFromContext retrieves the events channel from context, if present.
