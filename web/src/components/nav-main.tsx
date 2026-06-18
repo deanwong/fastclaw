@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/sidebar";
 import type { LucideIcon } from "lucide-react";
 import { routePath } from "@/lib/base-path";
+import { PlatformNavContext } from "@/components/sidebar";
 
 export interface NavItem {
   title: string;
@@ -44,9 +45,14 @@ export function NavMain({
   label?: string;
   items: NavItem[];
 }) {
-  const pathname = usePathname();
-  const currentPath = routePath(pathname);
+  const nextPathname = routePath(usePathname());
   const router = useRouter();
+  const platformNav = React.useContext(PlatformNavContext);
+
+  // When a PlatformNavContext is available, use its activePath for active-state
+  // detection so the highlight updates instantly on keep-alive navigation
+  // (window.history.pushState doesn't update usePathname).
+  const currentPath = platformNav?.activePath ?? nextPathname;
 
   // Prefetch target routes on idle so soft nav is ready when the user
   // clicks — mirrors what <Link> does automatically, but we're opting out
@@ -73,7 +79,15 @@ export function NavMain({
           const handleClick = item.onClick
             ? item.onClick
             : item.url
-              ? () => router.push(item.url!)
+              ? () => {
+                  if (platformNav) {
+                    // Use keep-alive navigation so the page component stays
+                    // mounted and doesn't re-fetch on every click.
+                    platformNav.navigate(item.url!);
+                  } else {
+                    router.push(item.url!);
+                  }
+                }
               : undefined;
           return (
             <SidebarMenuItem key={item.url ?? item.title}>

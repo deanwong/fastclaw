@@ -187,11 +187,12 @@
 @keyframes typing-bounce {
   0%, 60%, 100% {
     opacity: 0.2;
-    transform: translateY(0);
+    /* translateY removed: in a no-GPU environment the compositor still needs
+       to allocate layers for transform animations. Pure opacity suffices for
+       the visual cue and runs lighter on software compositing. */
   }
   30% {
     opacity: 1;
-    transform: translateY(-4px);
   }
 }
 
@@ -221,11 +222,13 @@
 }
 
 @keyframes pulse-glow {
+  /* Changed from box-shadow animation (forces repaint on every frame) to
+     opacity animation (runs on the compositor thread, no repaint). */
   0%, 100% {
-    box-shadow: 0 0 20px rgba(139, 92, 246, 0.1);
+    opacity: 0.7;
   }
   50% {
-    box-shadow: 0 0 40px rgba(139, 92, 246, 0.2);
+    opacity: 1;
   }
 }
 
@@ -329,7 +332,7 @@
   .chat-md [data-streamdown="mermaid-block-actions"],
   .chat-md [data-streamdown="table-wrapper"] > div:first-child {
     @apply !absolute !top-2.5 !right-1.5 !z-10 opacity-0 transition-opacity
-           !bg-background/80 !border !border-border !rounded-md !shadow-sm !backdrop-blur;
+           !bg-background/95 !border !border-border !rounded-md !shadow-sm;
   }
   .chat-md [data-streamdown="table-wrapper"] > div:first-child { @apply !px-1 !py-0.5; }
   .chat-md [data-streamdown="code-block"]:hover [data-streamdown="code-block-actions"],
