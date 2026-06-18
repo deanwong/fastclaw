@@ -195,9 +195,10 @@ var tagLeakHintRE = regexp.MustCompile(`<invoke|<\s*/?\s*[|｜]`)
 // it), so we let either noise group consume it.
 //
 // Captures:
-//   $1 = optional `/` for closing tags
-//   $2 = real tag name (invoke / parameter / tool_calls / function_calls / DSML)
-//   $3 = attributes that follow the tag name (e.g. ` name="exec"`)
+//
+//	$1 = optional `/` for closing tags
+//	$2 = real tag name (invoke / parameter / tool_calls / function_calls / DSML)
+//	$3 = attributes that follow the tag name (e.g. ` name="exec"`)
 //
 // Replacement `<${1}${2}${3}>` reconstructs `<invoke name="exec">` etc.
 // Clean inputs like `<DSML>` / `<invoke name="x">` round-trip unchanged
@@ -230,4 +231,105 @@ func parseInvokeParameters(body string) map[string]any {
 		out[name] = raw
 	}
 	return out
+}
+
+// streamBlockOpenRE / streamBlockCloseRE detect the outer wrapper tags of a
+// leaked DSML / function_calls / tool_calls block in any of the ASCII-pipe,
+// fullwidth-pipe, or plain variants that DeepSeek-style models produce.
+// They are used by streamDSMLFilter to suppress those blocks from live
+// content_delta events during streaming.
+var (
+	streamBlockOpenRE  = regexp.MustCompile(`<(?:[|｜\s]|DSML)*(?:function|tool)_calls(?:[|｜\s]|[^a-zA-Z>])[^>]*>|<(?:[|｜\s]|DSML)*(?:function|tool)_calls>`)
+	streamBlockCloseRE = regexp.MustCompile(`<(?:[|｜\s]|DSML)*/(?:[|｜\s]|DSML)*(?:function|tool)_calls[^>]*>`)
+)
+
+// streamDSMLFilter suppresses leaked DSML / function_calls XML blocks from
+// streaming text deltas so live content_delta events never surface raw
+// tool-call markup in the chat UI during streaming.
+//
+// The resp.Content accumulator is unaffected — maybeRecoverToolCalls /
+// recoverToolCallsFromContent cleans it at turn end as before.
+//
+// Usage:
+//
+//	var f streamDSMLFilter
+//	for _, delta := range deltas {
+//	    if safe := f.Feed(delta); safe != "" { emitDelta(safe) }
+//	}
+//	if residue := f.Flush(); residue != "" { emitDelta(residue) }
+type streamDSMLFilter struct {
+	pending  strings.Builder // buffered content after a '<' pending DSML detection
+	inBlock  bool            // currently inside a DSML wrapper block
+	blockBuf strings.Builder // absorbs block content until the closing tag
+}
+
+// maxTagScanLen is the maximum byte length we buffer when scanning for a
+// DSML opening tag. The longest realistic tag is "<｜｜DSML｜｜tool_calls>"
+// (~28 bytes); 128 gives ample room for any variation.
+const maxTagScanLen = 128
+
+// Feed processes one streaming delta. Returns the portion safe to emit as a
+// content_delta event (may be shorter than the input or empty).
+func (f *streamDSMLFilter) Feed(delta string) string {
+	if delta == "" {
+		return ""
+	}
+	var out strings.Builder
+	s := delta
+	for len(s) > 0 {
+		if f.inBlock {
+			// Inside a DSML block — absorb everything until the closing tag.
+			f.blockBuf.WriteString(s)
+			s = ""
+			full := f.blockBuf.String()
+			if loc := streamBlockCloseRE.FindStringIndex(full); loc != nil {
+				rest := full[loc[1]:]
+				f.blockBuf.Reset()
+				f.inBlock = false
+				s = rest // process content after the closing tag
+			}
+		} else if f.pending.Len() > 0 {
+			// Buffering a potential DSML opener starting at '<'.
+			f.pending.WriteString(s)
+			s = ""
+			pending := f.pending.String()
+			if loc := streamBlockOpenRE.FindStringIndex(pending); loc != nil {
+				// Confirmed opener: emit any safe prefix, enter block mode.
+				out.WriteString(pending[:loc[0]])
+				f.pending.Reset()
+				f.inBlock = true
+				s = pending[loc[1]:]
+			} else if len(pending) >= maxTagScanLen {
+				// Definitely not a DSML tag at this point — flush as safe.
+				out.WriteString(pending)
+				f.pending.Reset()
+			}
+			// else: tag may still complete on the next delta; keep buffering
+		} else {
+			// Fast path: scan for '<' which could start a DSML tag.
+			idx := strings.Index(s, "<")
+			if idx < 0 {
+				out.WriteString(s)
+				s = ""
+			} else {
+				out.WriteString(s[:idx])
+				f.pending.WriteByte('<')
+				s = s[idx+1:]
+			}
+		}
+	}
+	return out.String()
+}
+
+// Flush returns any buffered safe content at end-of-stream. An unclosed
+// DSML block is discarded; a dangling '<' prefix that never completed a
+// tag is returned as-is (it was not DSML).
+func (f *streamDSMLFilter) Flush() string {
+	if f.inBlock {
+		f.blockBuf.Reset()
+		return ""
+	}
+	s := f.pending.String()
+	f.pending.Reset()
+	return s
 }

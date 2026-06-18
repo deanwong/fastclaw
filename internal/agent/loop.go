@@ -747,6 +747,7 @@ func (a *Agent) streamChatToResponse(ctx context.Context, messages []provider.Me
 		thinkingSig    string
 		rawAssistant   json.RawMessage
 		streamUsage    provider.Usage
+		dsmlFilter     streamDSMLFilter
 	)
 	for {
 		chunk, ok := sr.Next()
@@ -755,15 +756,19 @@ func (a *Agent) streamChatToResponse(ctx context.Context, messages []provider.Me
 		}
 		if chunk.Content != "" {
 			contentBuilder.WriteString(chunk.Content)
-			// Push the incremental delta. The web chat panel
-			// appends it to the bubble in progress; consumers
-			// that only know about the legacy `content` event
-			// ignore unknown types and rely on the final
-			// emit (caller's responsibility) instead.
-			emitEvent(ctx, ChatEvent{
-				Type: "content_delta",
-				Data: map[string]any{"delta": chunk.Content},
-			})
+			// Push the incremental delta. Filter out leaked DSML /
+			// function_calls XML blocks (DeepSeek-flash and similar
+			// models echo their tool invocations as raw markup alongside
+			// the structured tool_calls field — without filtering this
+			// appears in the chat UI during streaming). The full
+			// resp.Content is unaffected; maybeRecoverToolCalls cleans
+			// it at turn end.
+			if safe := dsmlFilter.Feed(chunk.Content); safe != "" {
+				emitEvent(ctx, ChatEvent{
+					Type: "content_delta",
+					Data: map[string]any{"delta": safe},
+				})
+			}
 		}
 		if chunk.Done {
 			toolCalls = chunk.ToolCalls
@@ -784,6 +789,14 @@ func (a *Agent) streamChatToResponse(ctx context.Context, messages []provider.Me
 	}
 	if err := sr.Err(); err != nil {
 		return nil, err
+	}
+	// Flush any content the DSML filter held back (e.g. a '<' at the
+	// very end of the stream that never completed a tag).
+	if residue := dsmlFilter.Flush(); residue != "" {
+		emitEvent(ctx, ChatEvent{
+			Type: "content_delta",
+			Data: map[string]any{"delta": residue},
+		})
 	}
 	// Mirror what AnthropicProvider.parseSSE does when no
 	// RawAssistant was emitted but we still captured thinking text:
