@@ -1340,6 +1340,10 @@ export function ChatScreen() {
           messages: built,
           loadedSessionId: sid,
         });
+        stickToBottomRef.current = true;
+        setTimeout(() => {
+          messagesEndRef.current?.scrollIntoView({ behavior: "auto" });
+        }, 0);
       })
       .catch(() => {
         if (chatSessionStore.getInternal(sid).historyGen !== gen) return;
@@ -2483,13 +2487,11 @@ export function ChatScreen() {
             {messageElements}
 
             {sending && (
-              <div className="flex justify-start">
-               <div className="w-full rounded-[22px] rounded-bl-md bg-[#f1f3f4] px-4 py-3 ring-1 ring-border/50 dark:bg-muted">
-                  <div className="flex items-center gap-1">
-                    <span className="typing-dot inline-block h-2 w-2 rounded-full bg-muted-foreground/60" style={{ animationDelay: "0ms" }} />
-                    <span className="typing-dot inline-block h-2 w-2 rounded-full bg-muted-foreground/60" style={{ animationDelay: "200ms" }} />
-                    <span className="typing-dot inline-block h-2 w-2 rounded-full bg-muted-foreground/60" style={{ animationDelay: "400ms" }} />
-                  </div>
+              <div className="flex justify-start px-2 py-4">
+                <div className="flex items-center gap-1.5">
+                  <span className="typing-dot inline-block h-2 w-2 rounded-full bg-foreground/30 dark:bg-foreground/50" style={{ animationDelay: "0ms" }} />
+                  <span className="typing-dot inline-block h-2 w-2 rounded-full bg-foreground/30 dark:bg-foreground/50" style={{ animationDelay: "200ms" }} />
+                  <span className="typing-dot inline-block h-2 w-2 rounded-full bg-foreground/30 dark:bg-foreground/50" style={{ animationDelay: "400ms" }} />
                 </div>
               </div>
             )}
@@ -3422,6 +3424,8 @@ function WorkspacePanel({
   }, [agentId, sessionId, projectId]);
 
   useEffect(() => {
+    setFiles([]);
+    setCollapsedDirs(new Set());
     refresh();
   }, [refresh]);
 
