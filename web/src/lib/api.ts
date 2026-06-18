@@ -1065,6 +1065,11 @@ export interface ChatStreamEvent {
     result?: string;
     message?: string;
     metadata?: ToolResultMetadata;
+    // ephemeral: true when the content was emitted by a slash command and is
+    // NOT stored in session_messages. The subscribe handler uses this flag to
+    // skip the transientBubbleId path (which would otherwise trigger a history
+    // reload on `done` that erases the slash reply from the UI).
+    ephemeral?: boolean;
     // subagent_progress payload — only populated when type === "subagent_progress".
     iteration?: number;
     max?: number;

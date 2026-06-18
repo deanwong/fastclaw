@@ -1815,7 +1815,11 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	if result := a.handleSlashCommand(msg); result.handled {
 		prepSpan.End(nil)
 		if result.reply != "" {
-			emitEvent(ctx, ChatEvent{Type: "content", Data: map[string]any{"content": result.reply}})
+			// ephemeral:true tells the web client that this reply is NOT
+			// persisted in session_messages, so the subscribe-side handler
+			// must not mark it as a transient bubble — doing so would cause
+			// the `done` history-reload to erase it from the UI.
+			emitEvent(ctx, ChatEvent{Type: "content", Data: map[string]any{"content": result.reply, "ephemeral": true}})
 		}
 		if result.continuationQueued {
 			emitEvent(ctx, ChatEvent{Type: "turn_pending"})

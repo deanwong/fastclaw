@@ -863,6 +863,9 @@ export function ChatScreen() {
           content?: string;
           message?: string;
           metadata?: ToolResultMetadata;
+          // ephemeral:true marks slash-command replies that are NOT written to
+          // session_messages; subscribe handler skips transientBubbleId for them.
+          ephemeral?: boolean;
           // subagent_progress fields
           iteration?: number;
           max?: number;
@@ -895,6 +898,14 @@ export function ChatScreen() {
             const content = data.data?.content || "";
             const meta = data.data?.metadata;
             if (!content && !meta) break;
+            // __NEW_SESSION__ is a control signal handled entirely by
+            // the POST stream callback (handleNewChat + navigation).
+            // Subscribe must never render it as a visible bubble, and
+            // must NOT claim the seq — claiming would mark it as seen
+            // and cause the POST stream dedup to skip handleNewChat().
+            if (content === "__NEW_SESSION__") {
+              break;
+            }
             // The active POST sendChatStream is rendering this turn
             // via content_delta into streamingMsgId. Both
             // subscriptions sit on the same hub, so the `content`
@@ -951,7 +962,14 @@ export function ChatScreen() {
                 return prev;
               }
               const id = `resume-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-              sInternal.transientBubbleId = id;
+              // Slash command replies carry ephemeral:true because they are NOT
+              // written to session_messages. Marking such a bubble as transient
+              // would cause the `done` history-reload to silently erase it from
+              // the UI. For ephemeral content, create the bubble but leave
+              // transientBubbleId null so the reload is never triggered.
+              if (!data.data?.ephemeral) {
+                sInternal.transientBubbleId = id;
+              }
               return [...prev, { id, role: "agent", content, timestamp: Date.now(), metadata: meta }];
             });
             break;
@@ -1496,6 +1514,16 @@ export function ChatScreen() {
 
     try {
       await sendChatStream(selectedAgent, sid, fullText, (evt: ChatStreamEvent) => {
+        // __NEW_SESSION__ is a navigation control signal that MUST be
+        // handled by this POST stream callback. Check it before the
+        // seq-dedup gate — subscribe's `done` handler claims a higher
+        // seq (done_seq > content_seq), which would cause dedup to skip
+        // this event and leave handleNewChat() never called.
+        if (evt.type === "content" && evt.data?.content === "__NEW_SESSION__") {
+          handleNewChat();
+          loadSessions(selectedAgent);
+          return;
+        }
         // Dedup against /api/chat/subscribe SSE, which subscribes to
         // the same chat-events hub server-side. Whichever path arrives
         // first renders; the other skips. seq < 0 means persistence
@@ -1545,11 +1573,6 @@ export function ChatScreen() {
           case "content": {
             const content = evt.data?.content || "";
             const meta = evt.data?.metadata;
-            if (content === "__NEW_SESSION__") {
-              handleNewChat();
-              loadSessions(selectedAgent);
-              return;
-            }
             // If the bubble was already streamed in via content_delta,
             // the final `content` carries the same text — just seal
             // the in-flight ID, optionally attach metadata, and skip
