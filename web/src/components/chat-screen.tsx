@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { fileUrl, getAgent, getChatHistoryWithCursor, getChatSessions, getChatTodo, getMe, listAgentFiles, listProjects, renameChatSession, revealAgentWorkspace, sendChatStream, steerChat, uploadAgentFiles, getSkills, type ChatHistoryMessage, type ChatStreamEvent, type SkillInfo, type TodoItem, type ToolResultMetadata, type WorkspaceFile } from "@/lib/api";
 import { apiURL, appPath, routePath } from "@/lib/base-path";
 import { terminationDescription, terminationMetadataFromEventData, terminationNoticeTone, terminationTitle } from "@/lib/turn-termination";
-import { Bot, Send, Copy, Check, Pencil, Wrench, ChevronDown, ChevronRight, Download, X, File, FileText, Folder, FolderSearch, Image as ImageIcon, FileCode, Film, Music, Puzzle, SlidersHorizontal, ShieldCheck, Paperclip, Square, FolderOpen, RefreshCw, Eye, Code2, RotateCcw, ListChecks, Terminal } from "lucide-react";
+import { Bot, ArrowUp, Copy, Check, Pencil, Wrench, ChevronDown, ChevronRight, Download, X, File, FileText, Folder, FolderSearch, Image as ImageIcon, FileCode, Film, Music, Puzzle, SlidersHorizontal, ShieldCheck, Paperclip, Plus, Square, FolderOpen, RefreshCw, Eye, Code2, RotateCcw, ListChecks, Terminal } from "lucide-react";
 import Link from "next/link";
 import { ChatMarkdown } from "@/components/chat-markdown";
 import { copyText } from "@/lib/utils";
@@ -521,12 +521,12 @@ function TodoPanel({ items, active }: { items: TodoItem[]; active: boolean }) {
   const currentIdx = allDone ? total - 1 : items.findIndex((i) => !i.done);
   const current = currentIdx >= 0 ? items[currentIdx] : null;
   return (
-    // Wrapper keeps the panel aligned with the composer's max-w-2xl
-    // column. Only the inner div carries border/background, so the
+    // Wrapper keeps the panel aligned with the composer's chat column.
+    // Only the inner div carries border/background, so the
     // surrounding chat area stays clean — no full-width strip across
     // the page.
     <div className="shrink-0 px-4 pt-2">
-      <div className="mx-auto max-w-2xl">
+      <div className="mx-auto max-w-4xl">
         <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 shadow-sm">
           <button
             type="button"
@@ -681,7 +681,7 @@ export function ChatScreen() {
     streamingMsgId,
   } = useSyncExternalStore(subscribeActiveSession, getActiveSnapshot);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [filesSheetOpen, setFilesSheetOpen] = useState(true);
+  const [filesSheetOpen, setFilesSheetOpen] = useState(false);
   const [sessionTitle, setSessionTitle] = useState<string>("");
   const [attachments, setAttachments] = useState<File[]>([]);
   // Lightbox for clicking either an attachment thumbnail (compose box)
@@ -1226,15 +1226,15 @@ export function ChatScreen() {
         <button
           type="button"
           onClick={() => setFilesSheetOpen((v) => !v)}
-          className={`shrink-0 inline-flex h-8 w-8 items-center justify-center rounded-md transition-colors ${
-            filesSheetOpen
-              ? "bg-muted text-foreground"
-              : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
-          }`}
+          className="shrink-0 inline-flex h-8 w-8 items-center justify-center rounded-md transition-colors text-muted-foreground hover:bg-muted/50 hover:text-foreground"
           title={filesSheetOpen ? "Hide workspace" : "Show workspace"}
           aria-pressed={filesSheetOpen}
         >
-          <FolderOpen className="h-4 w-4" />
+          {filesSheetOpen ? (
+            <X className="h-4 w-4" />
+          ) : (
+            <FolderOpen className="h-4 w-4" />
+          )}
           <span className="sr-only">Toggle workspace</span>
         </button>
       </div>
@@ -2238,11 +2238,11 @@ export function ChatScreen() {
       return (
       <div
         key={msg.id}
-        className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
+        className={`flex w-full ${msg.role === "user" ? "justify-end" : "justify-start"}`}
       >
         <div
-          className={`group relative max-w-[80%] ${
-            msg.role === "user" ? "order-1" : ""
+          className={`group relative ${
+            msg.role === "user" ? "order-1 max-w-[78%]" : "w-full max-w-none"
           }`}
         >
           {msg.role === "user" && msg.sender && (
@@ -2263,10 +2263,10 @@ export function ChatScreen() {
             </div>
           )}
           <div
-            className={`rounded-2xl px-4 py-2.5 break-words ${
+            className={`break-words ${
               msg.role === "user"
-                ? "bg-primary/10 dark:bg-primary/15 text-foreground rounded-br-md"
-                : "bg-muted rounded-bl-md"
+                ? "rounded-[22px] rounded-br-md bg-[#e3f2fd] px-4 py-2.5 text-[#041e49] dark:bg-blue-900 dark:text-blue-100"
+                : "w-full rounded-[22px] rounded-bl-md bg-[#f1f3f4] px-4 py-3 text-foreground ring-1 ring-border/50 dark:bg-muted"
             }`}
           >
             {(() => {
@@ -2471,7 +2471,7 @@ export function ChatScreen() {
             (isEmpty ? "shrink-0" : "flex-1 overflow-y-auto py-4")
           }
         >
-          <div className="mx-auto max-w-2xl space-y-3">
+          <div className="mx-auto max-w-4xl space-y-5">
             {isEmpty && (
               <div className="py-8 text-center">
                 <h1 className="text-3xl md:text-4xl font-semibold tracking-tight">
@@ -2484,7 +2484,7 @@ export function ChatScreen() {
 
             {sending && (
               <div className="flex justify-start">
-               <div className="bg-muted rounded-2xl rounded-bl-md px-4 py-3">
+               <div className="w-full rounded-[22px] rounded-bl-md bg-[#f1f3f4] px-4 py-3 ring-1 ring-border/50 dark:bg-muted">
                   <div className="flex items-center gap-1">
                     <span className="typing-dot inline-block h-2 w-2 rounded-full bg-muted-foreground/60" style={{ animationDelay: "0ms" }} />
                     <span className="typing-dot inline-block h-2 w-2 rounded-full bg-muted-foreground/60" style={{ animationDelay: "200ms" }} />
@@ -2509,7 +2509,7 @@ export function ChatScreen() {
 
         {/* Input */}
         <div className="shrink-0 px-4 pb-6 pt-2">
-          <div className="mx-auto max-w-2xl relative">
+          <div className="mx-auto max-w-4xl relative">
             {isReadOnlyChannel && (
               // The web compose path can't deliver into upstream IM
               // platforms (no reverse channel adapter, no outbound
@@ -2549,8 +2549,8 @@ export function ChatScreen() {
             )}
             <div
               className={
-                "border border-border bg-card focus-within:ring-2 focus-within:ring-ring/20 transition-shadow " +
-                (isEmpty ? "rounded-2xl px-5 pt-4 pb-3" : "rounded-xl px-4 py-3")
+                "border border-[#dadce0] bg-background shadow-[0_2px_12px_rgba(60,64,67,0.14)] focus-within:border-[#c7d2fe] focus-within:shadow-[0_3px_18px_rgba(60,64,67,0.18)] transition-[border-color,box-shadow] dark:border-border dark:bg-card " +
+                (isEmpty ? "rounded-[28px] px-5 pt-4 pb-3" : "rounded-[28px] px-4 py-3")
               }
             >
               {attachments.length > 0 && (
@@ -2636,14 +2636,14 @@ export function ChatScreen() {
                   <div className="mt-2 flex items-center justify-between">
                     <div className="flex items-center gap-2 min-w-0">
                       <label
-                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-border text-muted-foreground transition-colors ${
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#f1f3f4] text-[#202124] transition-colors dark:bg-muted dark:text-foreground ${
                           !selectedAgent || sending || isReadOnlyView
                             ? "opacity-50 cursor-not-allowed"
-                            : "hover:bg-muted hover:text-foreground cursor-pointer"
+                            : "hover:bg-[#e8eaed] cursor-pointer dark:hover:bg-muted/80"
                         }`}
                         aria-label="Attach files"
                       >
-                        <Paperclip className="h-4 w-4" />
+                        <Plus className="h-5 w-5" />
                         <input
                           ref={fileInputRef}
                           type="file"
@@ -2669,7 +2669,7 @@ export function ChatScreen() {
                       <Button
                         onClick={handleStop}
                         size="icon"
-                        className="h-9 w-9 shrink-0 rounded-full"
+                        className="h-11 w-11 shrink-0 rounded-full bg-[#1a73e8] text-white hover:bg-[#1557b0]"
                         aria-label="Stop generating"
                       >
                         <Square className="h-3.5 w-3.5 fill-current" />
@@ -2679,10 +2679,10 @@ export function ChatScreen() {
                         onClick={() => handleSend()}
                         disabled={(!input.trim() && attachments.length === 0) || !selectedAgent || isReadOnlyView}
                         size="icon"
-                        className="h-9 w-9 shrink-0 rounded-full"
+                        className="h-11 w-11 shrink-0 rounded-full bg-[#1a73e8] text-white hover:bg-[#1557b0] disabled:bg-[#d2e3fc] disabled:text-white disabled:opacity-100 dark:disabled:bg-muted"
                         aria-label="Send message"
                       >
-                        <Send className="h-4 w-4" />
+                        <ArrowUp className="h-5 w-5" />
                       </Button>
                     )}
                   </div>
@@ -2690,14 +2690,14 @@ export function ChatScreen() {
               ) : (
                 <div className="flex items-center gap-2">
                   <label
-                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors ${
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#f1f3f4] text-[#202124] transition-colors dark:bg-muted dark:text-foreground ${
                       !selectedAgent || sending || isReadOnlyView
                         ? "opacity-50 cursor-not-allowed"
-                        : "hover:bg-muted hover:text-foreground cursor-pointer"
+                        : "hover:bg-[#e8eaed] cursor-pointer dark:hover:bg-muted/80"
                     }`}
                     aria-label="Attach files"
                   >
-                    <Paperclip className="h-4 w-4" />
+                    <Plus className="h-5 w-5" />
                     <input
                       ref={fileInputRef}
                       type="file"
@@ -2724,14 +2724,14 @@ export function ChatScreen() {
                     }
                     disabled={!selectedAgent || isReadOnlyView}
                     rows={1}
-                    className="flex-1 resize-none bg-transparent text-[15px] leading-8 placeholder:text-muted-foreground/50 outline-none disabled:opacity-50"
-                    style={{ maxHeight: 200, minHeight: 32 }}
+                    className="flex-1 resize-none bg-transparent text-[15px] leading-10 placeholder:text-muted-foreground/50 outline-none disabled:opacity-50"
+                    style={{ maxHeight: 200, minHeight: 40 }}
                   />
                   {sending ? (
                     <Button
                       onClick={handleStop}
                       size="icon"
-                      className="h-8 w-8 shrink-0 rounded-lg"
+                      className="h-11 w-11 shrink-0 rounded-full bg-[#1a73e8] text-white hover:bg-[#1557b0]"
                       aria-label="Stop generating"
                     >
                       <Square className="h-3.5 w-3.5 fill-current" />
@@ -2741,10 +2741,10 @@ export function ChatScreen() {
                       onClick={() => handleSend()}
                       disabled={(!input.trim() && attachments.length === 0) || !selectedAgent || isReadOnlyView}
                       size="icon"
-                      className="h-8 w-8 shrink-0 rounded-lg"
+                      className="h-11 w-11 shrink-0 rounded-full bg-[#1a73e8] text-white hover:bg-[#1557b0] disabled:bg-[#d2e3fc] disabled:text-white disabled:opacity-100 dark:disabled:bg-muted"
                       aria-label="Send message"
                     >
-                      <Send className="h-4 w-4" />
+                      <ArrowUp className="h-5 w-5" />
                     </Button>
                   )}
                 </div>
@@ -2901,7 +2901,7 @@ const ToolCallGroup = memo(function ToolCallGroup({ msg, agentId, sessionId, nes
     <>
       {/* Content before tools */}
       {msg.content && (
-        <div className="bg-muted rounded-2xl rounded-bl-md px-4 py-2.5">
+        <div className="w-full rounded-[22px] rounded-bl-md bg-[#f1f3f4] px-4 py-3 ring-1 ring-border/50 dark:bg-muted">
           {renderContentWithDataImages(msg.content, undefined, false, agentId, sessionId) ?? (
             <ChatMarkdown text={msg.content} agentId={agentId} sessionId={sessionId} />
           )}
@@ -3045,7 +3045,7 @@ const ToolCallGroup = memo(function ToolCallGroup({ msg, agentId, sessionId, nes
   }
   return (
     <div className="flex justify-start">
-      <div className="max-w-[85%] space-y-2">{inner}</div>
+      <div className="w-full max-w-none space-y-2">{inner}</div>
     </div>
   );
 });
@@ -3077,7 +3077,7 @@ const ToolRoundsBundle = memo(function ToolRoundsBundle({
   const allDone = doneCount === totalTools;
   return (
     <div className="flex justify-start">
-      <div className="max-w-[85%] w-full">
+      <div className="w-full max-w-none">
         <div className="rounded-lg border border-border bg-card/50 overflow-hidden">
           <button
             onClick={() => setOpen(!open)}
@@ -3203,7 +3203,7 @@ const FilesPanel = memo(function FilesPanel({ agentId, files, scope }: { agentId
   if (uniqueFiles.length === 0) return null;
   return (
     <>
-      <div className="mt-2 space-y-1.5 max-w-[85%]">
+      <div className="mt-2 space-y-1.5 max-w-none">
         <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground/70">
           Your files
         </p>
@@ -3293,9 +3293,9 @@ function buildFileTree(files: WorkspaceFile[]): FileTreeEntry[] {
   return root;
 }
 
-const FILES_PANEL_MIN = 280;
+const FILES_PANEL_MIN = 300;
 const FILES_PANEL_MAX = 640;
-const FILES_PANEL_DEFAULT = 280;
+const FILES_PANEL_DEFAULT = 320;
 const FILES_PANEL_KEY = "chat:filesPanelWidth";
 
 // WorkspacePanel renders the files in the active scope:
@@ -3546,7 +3546,7 @@ function WorkspacePanel({
     <>
       <aside
         style={{ width }}
-        className="relative z-30 hidden md:flex shrink-0 flex-col border-l border-border bg-muted/20 -mt-12 h-screen"
+        className="relative z-30 hidden h-[calc(100vh)] -mt-12 shrink-0 flex-col border-l border-border bg-background md:flex"
       >
         <div
           onMouseDown={(e) => { e.preventDefault(); setResizing(true); }}
@@ -3559,12 +3559,11 @@ function WorkspacePanel({
             }`}
           />
         </div>
-        <div className="flex items-center justify-between gap-2 px-4 h-12 border-b border-border">
-          <div className="flex items-center gap-2 text-sm font-medium">
-            <FolderOpen className="h-4 w-4" />
-            Workspace
+        <div className="absolute top-0 right-0 left-0 flex h-12 items-center justify-between gap-3 border-b border-border px-4 bg-background z-20">
+          <div className="flex min-w-0 items-center gap-2 text-[15px] font-bold">
+            <span className="truncate">Workspace</span>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <a
               href={
                 files.length > 0
@@ -3572,7 +3571,7 @@ function WorkspacePanel({
                   : undefined
               }
               aria-disabled={files.length === 0}
-              className={`p-1.5 rounded-md transition-colors ${
+              className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
                 files.length === 0
                   ? "text-muted-foreground/40 pointer-events-none"
                   : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
@@ -3590,7 +3589,7 @@ function WorkspacePanel({
               <button
                 onClick={handleReveal}
                 disabled={revealing || (!sessionId && !projectId)}
-                className="p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors disabled:opacity-50"
+                className="flex h-8 w-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground disabled:opacity-50"
                 title="Open folder in Finder"
               >
                 <FolderSearch className="h-4 w-4" />
@@ -3599,21 +3598,22 @@ function WorkspacePanel({
             <button
               onClick={refresh}
               disabled={loading}
-              className="p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors disabled:opacity-50"
+              className="flex h-8 w-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground disabled:opacity-50"
               title="Refresh"
             >
               <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
             </button>
             <button
               onClick={onClose}
-              className="p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
+              className="flex h-8 w-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
               title="Close"
+              aria-label="Close workspace"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
-        <div className="flex-1 overflow-y-auto p-2">
+        <div className="flex-1 overflow-y-auto p-2 pt-[3.25rem]">
           {!loading && files.length === 0 ? (
             <p className="px-3 py-8 text-center text-sm text-muted-foreground">
               {projectId

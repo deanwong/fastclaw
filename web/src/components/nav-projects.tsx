@@ -138,8 +138,8 @@ export function NavSessions({
         <SidebarMenu
           className={
             chatsDropActive
-              ? "rounded-md outline outline-2 outline-primary/40"
-              : ""
+              ? "gap-1 rounded-md outline outline-2 outline-primary/40"
+              : "gap-1"
           }
         >
           {/* Skip chats that belong to a project — they render nested
@@ -227,7 +227,7 @@ function SessionRow({
         isActive={active}
         tooltip={`${channelLabel(session.channel)} · ${session.title}`}
         onClick={onOpen}
-        className="pr-8 py-2" // Reserve right padding for action menu
+        className="h-9 min-h-9 rounded-lg py-2 pl-2.5 pr-8 text-[13px]" // Reserve right padding for action menu
       >
         {session.thumbnailUrl ? (
           // eslint-disable-next-line @next/next/no-img-element

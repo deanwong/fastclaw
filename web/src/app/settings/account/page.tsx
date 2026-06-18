@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Save, Check, Upload, X } from "lucide-react";
+import { Save, Check, Upload, X, LogOut } from "lucide-react";
 import { getMe, updateMe, changeMyPassword } from "@/lib/api";
 import { appPath } from "@/lib/base-path";
 import { logout as doLogout } from "@/lib/auth";
@@ -295,6 +295,24 @@ export default function AccountSettingsPage() {
           </Button>
         </div>
       </form>
+
+      <div className="rounded-lg border border-red-200 bg-red-50/50 p-5 dark:border-red-900/50 dark:bg-red-900/10">
+        <h4 className="font-medium text-red-600 dark:text-red-400 mb-1">{t("common.logOut") || "Sign Out"}</h4>
+        <p className="text-sm text-red-600/80 dark:text-red-400/80 mb-4">
+          End your session and sign out of the application.
+        </p>
+        <button
+          type="button"
+          onClick={() => {
+            doLogout();
+            window.location.href = appPath("/");
+          }}
+          className="flex items-center gap-2 rounded-md bg-red-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700"
+        >
+          <LogOut className="size-4" />
+          {t("common.logOut") || "Sign Out"}
+        </button>
+      </div>
     </div>
   );
 }

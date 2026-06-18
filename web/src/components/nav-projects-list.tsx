@@ -110,7 +110,7 @@ function ProjectSessionList({
     chatSessionStore.getStatusSnapshot,
   );
   return (
-    <SidebarMenuSub>
+    <SidebarMenuSub className="gap-1 py-1">
       {sessions.map((s) => {
         const active = isOnChatRoute && activeSessionKey === s.id;
         const isSending = statuses.get(s.id) === true;
@@ -129,7 +129,7 @@ function ProjectSessionList({
                 e.preventDefault();
                 onOpenSession(s.id);
               }}
-              className="pr-8 py-1.5"
+              className="h-8 rounded-lg py-1.5 pr-8 text-[13px]"
             >
               <div className="flex-1 truncate leading-tight py-0.5">{s.title || s.id}</div>
               {isSending && (
