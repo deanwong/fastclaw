@@ -16,7 +16,6 @@ import { AgentSwitcher, AgentSwitcherItem } from "@/components/team-switcher";
 import { NavMain, NavItem } from "@/components/nav-main";
 import { NavSessions, SessionItem } from "@/components/nav-projects";
 import { NavProjectsList } from "@/components/nav-projects-list";
-import { NavUser } from "@/components/nav-user";
 import { AgentSettingsDialog } from "@/components/agent-settings-dialog";
 import { useLocale } from "@/i18n";
 import {
@@ -357,14 +356,6 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
-        <NavUser
-          name={
-            me?.user?.displayName ||
-            me?.user?.username ||
-            (isAdmin ? "Admin" : "User")
-          }
-          subtitle={t("models.gatewayRunning")}
-        />
       </SidebarFooter>
       <SidebarRail />
       <AgentSettingsDialog
