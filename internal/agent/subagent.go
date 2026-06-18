@@ -285,6 +285,7 @@ func inheritSubagentTurnState(dst, src *tools.TurnState) {
 	dst.MessageChatID = src.MessageChatID
 	dst.GoalSessionKey = src.GoalSessionKey
 	dst.ChatterUserID = src.ChatterUserID
+	dst.EnterpriseIdentity = src.EnterpriseIdentity
 	dst.CallerIsAdmin = src.CallerIsAdmin
 	dst.WorkingDir = src.WorkingDir
 	dst.Executor = src.Executor

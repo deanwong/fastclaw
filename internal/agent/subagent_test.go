@@ -86,16 +86,17 @@ func TestRunSubagentInheritsParentTurnState(t *testing.T) {
 	})
 
 	parentTurn := &tools.TurnState{
-		SessionID:      "session-1",
-		ProjectID:      "project-1",
-		MessageChannel: "telegram",
-		MessageChatID:  "chat-1",
-		GoalSessionKey: "goal-1",
-		ChatterUserID:  "chatter-1",
-		CallerIsAdmin:  true,
-		WorkingDir:     t.TempDir(),
-		SkillDirs:      []string{"/skills/one", "/skills/two"},
-		SkillsSummary:  "skill summary",
+		SessionID:          "session-1",
+		ProjectID:          "project-1",
+		MessageChannel:     "telegram",
+		MessageChatID:      "chat-1",
+		GoalSessionKey:     "goal-1",
+		ChatterUserID:      "chatter-1",
+		EnterpriseIdentity: tools.EnterpriseIdentityContext{Resolved: true, Found: true, Provider: "corp_gateway", ExternalID: "W-1"},
+		CallerIsAdmin:      true,
+		WorkingDir:         t.TempDir(),
+		SkillDirs:          []string{"/skills/one", "/skills/two"},
+		SkillsSummary:      "skill summary",
 	}
 	ctx := tools.WithTurnState(context.Background(), parentTurn)
 
@@ -130,6 +131,9 @@ func TestRunSubagentInheritsParentTurnState(t *testing.T) {
 	}
 	if got.ChatterUserID != parentTurn.ChatterUserID {
 		t.Fatalf("chatterUserID = %q, want %q", got.ChatterUserID, parentTurn.ChatterUserID)
+	}
+	if got.EnterpriseIdentity != parentTurn.EnterpriseIdentity {
+		t.Fatalf("enterpriseIdentity = %#v, want %#v", got.EnterpriseIdentity, parentTurn.EnterpriseIdentity)
 	}
 	if got.CallerIsAdmin != parentTurn.CallerIsAdmin {
 		t.Fatalf("callerIsAdmin = %v, want %v", got.CallerIsAdmin, parentTurn.CallerIsAdmin)

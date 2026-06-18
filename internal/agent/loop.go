@@ -118,6 +118,11 @@ type Agent struct {
 	// so concurrent sessions of the same agent get isolated containers
 	// + isolated /workspace mounts.
 	sandboxPool sandbox.ExecutorPool
+	// webSearchEnterpriseIdentityResolver lazily resolves the current
+	// chatter's enterprise identity when a provider needs it. Stored on Agent so the
+	// resolver can be wired during manager construction before gateway later
+	// registers the provider-backed web_search chain.
+	webSearchEnterpriseIdentityResolver tools.EnterpriseIdentityResolver
 
 	// goalStore is the /goal feature's per-Agent state. Wired by
 	// WireGoals; nil on agents whose Manager didn't provide a data
@@ -957,7 +962,29 @@ func buildUserMessage(msg bus.InboundMessage) provider.Message {
 // provider chain (primary + fallbacks). Pass nil to skip — the tool won't
 // appear in the agent's tool list, so the model can't try to call it.
 func (a *Agent) RegisterWebSearchChain(chain *toolproviders.Chain) {
+	if a.webSearchEnterpriseIdentityResolver != nil {
+		tools.RegisterWebSearchChainWithEnterpriseIdentityResolver(a.registry, chain, a.webSearchEnterpriseIdentityResolver)
+		return
+	}
 	tools.RegisterWebSearchChain(a.registry, chain)
+}
+
+func (a *Agent) RegisterWebSearchChainWithWorkcodeResolver(resolve tools.WorkcodeResolver) {
+	a.webSearchEnterpriseIdentityResolver = func(ctx context.Context, userID string) (tools.EnterpriseIdentityContext, error) {
+		if resolve == nil {
+			return tools.EnterpriseIdentityContext{}, nil
+		}
+		workcode, err := resolve(ctx, userID)
+		if err != nil {
+			return tools.EnterpriseIdentityContext{}, err
+		}
+		workcode = strings.TrimSpace(workcode)
+		return tools.EnterpriseIdentityContext{Resolved: true, Found: workcode != "", Provider: "corp_gateway", ExternalID: workcode}, nil
+	}
+}
+
+func (a *Agent) RegisterWebSearchChainWithEnterpriseIdentityResolver(resolve tools.EnterpriseIdentityResolver) {
+	a.webSearchEnterpriseIdentityResolver = resolve
 }
 
 // RegisterImageGenChain exposes the image_gen tool to this agent.
