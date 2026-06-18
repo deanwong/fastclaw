@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Save, Check, Loader2, RotateCcw } from "lucide-react";
@@ -25,36 +25,54 @@ import { useLocale } from "@/i18n";
 type FileSource = "db" | "owner" | "fs" | "default";
 type FileState = { content: string; source: FileSource; baseContent?: string };
 
+// File names are static; defined at module level so they never cause
+// unnecessary re-renders or recreate the loadAll closure.
+const CUSTOMIZE_FILE_NAMES = [
+  "SOUL.md",
+  "IDENTITY.md",
+  "USER.md",
+  "TOOLS.md",
+  "BOOTSTRAP.md",
+  "HEARTBEAT.md",
+  "MEMORY.md",
+  "AGENTS.md",
+] as const;
+
 export default function AgentCustomizePage() {
   const agentId = useAgentIdFromURL();
   const agentName = useAgentName(agentId);
   const { t } = useLocale();
-  const [activeTab, setActiveTab] = useState("SOUL.md");
+  const [activeTab, setActiveTab] = useState<typeof CUSTOMIZE_FILE_NAMES[number]>("SOUL.md");
 
-  const CUSTOMIZE_FILES = [
-    { name: "SOUL.md", label: t("agent.customize.fileSoul") },
-    { name: "IDENTITY.md", label: t("agent.customize.fileIdentity") },
-    { name: "USER.md", label: t("agent.customize.fileUser") },
-    { name: "TOOLS.md", label: t("agent.customize.fileTools") },
-    { name: "BOOTSTRAP.md", label: t("agent.customize.fileBootstrap") },
-    { name: "HEARTBEAT.md", label: t("agent.customize.fileHeartbeat") },
-    { name: "MEMORY.md", label: t("agent.customize.fileMemory") },
-    { name: "AGENTS.md", label: t("agent.customize.fileAgents") },
-  ];
+  // Build the display labels from translations. useMemo so the array
+  // reference stays stable across re-renders that don't change the locale.
+  const CUSTOMIZE_FILES = useMemo(() => [
+    { name: "SOUL.md" as const,      label: t("agent.customize.fileSoul") },
+    { name: "IDENTITY.md" as const,  label: t("agent.customize.fileIdentity") },
+    { name: "USER.md" as const,      label: t("agent.customize.fileUser") },
+    { name: "TOOLS.md" as const,     label: t("agent.customize.fileTools") },
+    { name: "BOOTSTRAP.md" as const, label: t("agent.customize.fileBootstrap") },
+    { name: "HEARTBEAT.md" as const, label: t("agent.customize.fileHeartbeat") },
+    { name: "MEMORY.md" as const,    label: t("agent.customize.fileMemory") },
+    { name: "AGENTS.md" as const,    label: t("agent.customize.fileAgents") },
+  ], [t]);
+
   const [files, setFiles] = useState<Record<string, FileState>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
 
-  const loadAll = async () => {
+  // useCallback so the function reference is stable and the useEffect
+  // below doesn't re-run on every render.
+  const loadAll = useCallback(async () => {
     const entries = await Promise.all(
-      CUSTOMIZE_FILES.map(async (f) => {
+      CUSTOMIZE_FILE_NAMES.map(async (name) => {
         try {
-          const res = await apiFetch(`/api/agents/${agentId}/system-files/${f.name}`);
+          const res = await apiFetch(`/api/agents/${agentId}/system-files/${name}`);
           if (res.ok) {
             const data = await res.json();
             return [
-              f.name,
+              name,
               {
                 content: data.content || "",
                 source: (data.source || "default") as FileSource,
@@ -63,16 +81,16 @@ export default function AgentCustomizePage() {
             ] as [string, FileState];
           }
         } catch {}
-        return [f.name, { content: "", source: "default" as FileSource }] as [string, FileState];
+        return [name, { content: "", source: "default" as FileSource }] as [string, FileState];
       })
     );
     setFiles(Object.fromEntries(entries));
-  };
+  }, [agentId]);
 
   useEffect(() => {
     setLoading(true);
     loadAll().then(() => setLoading(false));
-  }, [agentId]);
+  }, [loadAll]);
 
   const active = files[activeTab];
 
@@ -198,18 +216,22 @@ export default function AgentCustomizePage() {
 
       {/* Active-tab status line — only shows when there's something
           actionable to say (override active / loaded from repo). The
-          "default" case (empty + no repo base) is silent. */}
-      {(active?.source === "db" || active?.source === "fs") && (
-        <div className="flex items-center gap-2 mb-2 text-xs text-muted-foreground">
-          {sourceBadge(active?.source)}
-          {active?.source === "db" && active.baseContent && (
-            <span>Override active — repo base is {active.baseContent.length} chars.</span>
-          )}
-          {active?.source === "fs" && (
-            <span>Loaded from <code>{`<agent home>/${activeTab}`}</code>. Editing creates a per-agent override.</span>
-          )}
-        </div>
-      )}
+          "default" case (empty + no repo base) is silent.
+          Reserve fixed height (h-6) to prevent layout shifts ("jumping")
+          when switching between tabs with and without badges. */}
+      <div className="flex items-center gap-2 h-6 mb-2 text-xs text-muted-foreground">
+        {(active?.source === "db" || active?.source === "fs") && (
+          <>
+            {sourceBadge(active?.source)}
+            {active?.source === "db" && active.baseContent && (
+              <span>Override active — repo base is {active.baseContent.length} chars.</span>
+            )}
+            {active?.source === "fs" && (
+              <span>Loaded from <code>{`<agent home>/${activeTab}`}</code>. Editing creates a per-agent override.</span>
+            )}
+          </>
+        )}
+      </div>
 
       {/* Editor */}
       <textarea

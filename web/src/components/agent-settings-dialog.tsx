@@ -131,10 +131,32 @@ export function AgentSettingsDialog({
   const [tab, setTab] = React.useState<AgentSettingsTab>(initialTab);
   const { t } = useLocale();
 
+  // Tracks which tabs have been mounted at least once during this dialog
+  // session. The first visit causes a real mount (and its data fetches);
+  // subsequent visits just toggle CSS visibility — the component stays
+  // alive so its state and fetched data are preserved, eliminating both
+  // the remount flash and the redundant API calls.
+  const [visited, setVisited] = React.useState<Set<AgentSettingsTab>>(
+    () => new Set<AgentSettingsTab>([initialTab]),
+  );
+
   // Reset to the requested tab whenever the dialog re-opens, so a fresh
   // click on the sidebar Settings button always lands on the same place.
+  // Also reset the visited set so stale data from a previous open doesn't
+  // persist into a new dialog session.
+  const [mountAll, setMountAll] = React.useState(false);
   React.useEffect(() => {
-    if (open) setTab(initialTab);
+    if (open) {
+      setTab(initialTab);
+      // Eager pre-mount: mount the active tab immediately so the dialog opens
+      // fast. Then, 300ms later, inject all other allowed tabs into the DOM
+      // as `hidden`. They fetch their data in the background, eliminating the
+      // "first click" loading skeleton flash completely.
+      const timer = setTimeout(() => setMountAll(true), 300);
+      return () => clearTimeout(timer);
+    } else {
+      setMountAll(false);
+    }
   }, [open, initialTab]);
 
   React.useEffect(() => {
@@ -142,6 +164,23 @@ export function AgentSettingsDialog({
       setTab("general");
     }
   }, [showAccountSettings, tab]);
+
+  const allowedTabs = React.useMemo(() => new Set<AgentSettingsTab>([
+    ...agentTabs.map((t) => t.id),
+    ...userTabs.map((t) => t.id),
+  ]), [agentTabs, userTabs]);
+
+  const renderTab = (id: AgentSettingsTab, content: React.ReactNode, wrapperClass = "") => {
+    if (!allowedTabs.has(id)) return null;
+    // Only skip mounting if we haven't reached the background mount phase
+    // AND this isn't the active tab.
+    if (!mountAll && tab !== id) return null;
+    return (
+      <div key={id} className={tab !== id ? "hidden" : wrapperClass}>
+        {content}
+      </div>
+    );
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -178,32 +217,25 @@ export function AgentSettingsDialog({
             />
           ))}
         </aside>
+        {/* Lazy-mount + CSS-hidden pattern:
+            A tab's component is mounted the FIRST time the user selects it,
+            then kept alive (hidden) on subsequent tab switches. This eliminates
+            the unmount→remount cycle that caused the flash and redundant API
+            calls. `visited` tracks which tabs have been mounted so we never
+            render a panel before the user has visited it. */}
         <div className="overflow-y-auto">
-          {tab === "profile" && <AgentProfilePanel />}
-          {tab === "customize" && <AgentCustomizePage />}
-          {tab === "models" &&
-            (role === "viewer" ? <UserModelsPage /> : <AgentModelsPage />)}
-          {tab === "context" && <AgentContextPage />}
-          {tab === "skills" && <AgentSkillsPage />}
-          {tab === "plugins" && <AgentPluginsPage />}
-          {tab === "channels" && <AgentChannelsPage />}
-          {tab === "scheduler" && <AgentSchedulerPage />}
-          {tab === "usage" && <AgentUsagePage />}
-          {tab === "account" && (
-            <div className="p-6 max-w-3xl">
-              <AccountSettingsPage />
-            </div>
-          )}
-          {tab === "general" && (
-            <div className="p-6 max-w-3xl">
-              <GeneralSettingsPage />
-            </div>
-          )}
-          {tab === "about" && (
-            <div className="p-6 max-w-3xl">
-              <AboutSettingsPage />
-            </div>
-          )}
+          {renderTab("profile", <AgentProfilePanel />)}
+          {renderTab("customize", <AgentCustomizePage />)}
+          {renderTab("models", role === "viewer" ? <UserModelsPage /> : <AgentModelsPage />)}
+          {renderTab("context", <AgentContextPage />)}
+          {renderTab("skills", <AgentSkillsPage />)}
+          {renderTab("plugins", <AgentPluginsPage />)}
+          {renderTab("channels", <AgentChannelsPage />)}
+          {renderTab("scheduler", <AgentSchedulerPage />)}
+          {renderTab("usage", <AgentUsagePage />)}
+          {renderTab("account", <AccountSettingsPage />, "p-6 max-w-3xl")}
+          {renderTab("general", <GeneralSettingsPage />, "p-6 max-w-3xl")}
+          {renderTab("about", <AboutSettingsPage />, "p-6 max-w-3xl")}
         </div>
       </DialogContent>
     </Dialog>

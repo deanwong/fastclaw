@@ -2350,13 +2350,13 @@ export function ChatScreen() {
             {msg.role === "user" ? (
               <>
                 {msg.timestamp > 0 && (
-                  <span className="opacity-0 group-hover:opacity-100 text-[10px] text-muted-foreground/60 transition-all">
+                  <span className="opacity-0 group-hover:opacity-100 text-[10px] text-muted-foreground/60 transition-[opacity]">
                     {formatTimeFormatted(msg.timestamp)}
                   </span>
                 )}
                 <button
                   onClick={() => handleCopy(msg)}
-                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-muted text-muted-foreground/60 hover:text-muted-foreground transition-all"
+                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-muted text-muted-foreground/60 hover:text-muted-foreground transition-[opacity,background-color,color]"
                   title="Copy"
                 >
                   {copiedId === msg.id ? (
@@ -2367,8 +2367,7 @@ export function ChatScreen() {
                 </button>
                 <button
                   onClick={() => handleRetry(msg)}
-                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-muted text-muted-foreground/60 hover:text-muted-foreground transition-all"
-                  title="Resend (refills the composer)"
+                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-muted text-muted-foreground/60 hover:text-muted-foreground transition-[opacity,background-color,color]"
                 >
                   <RotateCcw className="h-3 w-3" />
                 </button>
@@ -2382,7 +2381,7 @@ export function ChatScreen() {
                 )}
                 <button
                   onClick={() => handleCopy(msg)}
-                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-muted text-muted-foreground/60 hover:text-muted-foreground transition-all"
+                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-muted text-muted-foreground/60 hover:text-muted-foreground transition-[opacity,background-color,color]"
                   title="Copy"
                 >
                   {copiedId === msg.id ? (
@@ -2393,7 +2392,7 @@ export function ChatScreen() {
                 </button>
                 <button
                   onClick={() => setFilesSheetOpen(true)}
-                  className="opacity-0 group-hover:opacity-100 inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-muted text-[10px] text-muted-foreground/60 hover:text-muted-foreground transition-all"
+                  className="opacity-0 group-hover:opacity-100 inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-muted text-[10px] text-muted-foreground/60 hover:text-muted-foreground transition-[opacity,background-color,color]"
                   title="View task files"
                 >
                   <FolderOpen className="h-3 w-3" />
@@ -3658,7 +3657,7 @@ function FilePreview({ agentId, file, scope, onClose }: { agentId: string; file:
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/95 p-4" onClick={onClose}>
       <div className="flex h-[85vh] w-full max-w-4xl flex-col rounded-xl border border-border bg-card shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-border px-4 py-3 shrink-0">
           <div className="flex items-center gap-2 min-w-0">

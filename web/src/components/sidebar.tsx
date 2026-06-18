@@ -1,23 +1,79 @@
 "use client";
 
 import * as React from "react";
-import { useSearchParams } from "next/navigation";
+import dynamic from "next/dynamic";
+import { usePathname, useSearchParams } from "next/navigation";
 import { AppSidebar } from "@/components/app-sidebar";
 import {
   SidebarInset,
   SidebarProvider,
   SidebarTrigger,
 } from "@/components/ui/sidebar";
-// Page-header slot: pages call `usePageHeader(<jsx/>)` to render content
-// to the right of the sidebar-trigger in the global sticky header. When
-// the page unmounts the slot empties. Chat uses this to show an editable
-// session title next to the sidebar toggle.
+import { appPath, routePath } from "@/lib/base-path";
+
+// ─── Platform keep-alive routing ──────────────────────────────────────────────
+//
+// Platform pages (概览, 智能体 list, 模型, 会话, 用户, etc.) are imported here
+// and managed with a lazy-mount + CSS-hidden pattern, exactly like the dialog
+// tabs. The first visit to a route mounts the component and fires its data
+// fetches; subsequent visits just toggle visibility. This eliminates the
+// mount→skeleton→fetch→render cycle that caused the visible flash on every
+// nav click.
+//
+// Pages are loaded with `next/dynamic` + `ssr:false` so their bundles are
+// only pulled in when a user actually visits that section, keeping the initial
+// bundle lean.
+
+const OverviewPage      = dynamic(() => import("@/app/overview/page"),     { ssr: false });
+const AgentsListPage    = dynamic(() => import("@/app/agents/page"),       { ssr: false });
+const ModelsPage        = dynamic(() => import("@/app/models/page"),       { ssr: false });
+const GroupsPage        = dynamic(() => import("@/app/groups/page"),       { ssr: false });
+const SkillsPage        = dynamic(() => import("@/app/skills/page"),       { ssr: false });
+const ToolsPage         = dynamic(() => import("@/app/tools/page"),        { ssr: false });
+const AdminUsersPage    = dynamic(() => import("@/app/admin/users/page"),  { ssr: false });
+const AdminChatsPage    = dynamic(() => import("@/app/admin/chats/page"),  { ssr: false });
+const AdminUsagePage    = dynamic(() => import("@/app/admin/usage/page"),  { ssr: false });
+const ApiKeysPage       = dynamic(() => import("@/app/apikeys/page"),      { ssr: false });
+
+/** Maps canonical (trailing-slash) path → React component. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const PLATFORM_PAGES: Record<string, React.ComponentType<any>> = {
+  "/overview/":      OverviewPage,
+  "/agents/":        AgentsListPage,
+  "/models/":        ModelsPage,
+  "/groups/":        GroupsPage,
+  "/skills/":        SkillsPage,
+  "/tools/":         ToolsPage,
+  "/admin/users/":   AdminUsersPage,
+  "/admin/chats/":   AdminChatsPage,
+  "/admin/usage/":   AdminUsagePage,
+  "/apikeys/":       ApiKeysPage,
+};
+
+/** Returns the canonical platform path if `p` maps to one, else null. */
+function toPlatformPath(p: string): string | null {
+  const norm = p.endsWith("/") ? p : p + "/";
+  return norm in PLATFORM_PAGES ? norm : null;
+}
+
+// Context exposed to NavMain so it can drive keep-alive navigation
+// instead of calling router.push() for platform routes.
+export interface PlatformNavContextValue {
+  /** Currently visible platform route (canonical, trailing-slash). */
+  activePath: string;
+  /** Navigate to a platform route without a Next.js remount. */
+  navigate: (path: string) => void;
+}
+export const PlatformNavContext = React.createContext<PlatformNavContextValue | null>(null);
+
+// ─── Page-header slot ─────────────────────────────────────────────────────────
+// Pages call `usePageHeader(<jsx/>)` to render content to the right of the
+// sidebar-trigger in the global sticky header. Chat uses this to show an
+// editable session title next to the sidebar toggle.
 interface PageHeaderContextValue {
   setNode: (node: React.ReactNode) => void;
 }
-const PageHeaderContext = React.createContext<PageHeaderContextValue | null>(
-  null,
-);
+const PageHeaderContext = React.createContext<PageHeaderContextValue | null>(null);
 
 export function usePageHeader(node: React.ReactNode, deps: React.DependencyList = []) {
   const ctx = React.useContext(PageHeaderContext);
@@ -38,16 +94,102 @@ export function SidebarLayout({ children }: { children: React.ReactNode }) {
   // toggle) keeps the surface focused on the conversation being inspected.
   const isActAsView = !!searchParams?.get("actAs");
 
+  // Current Next.js pathname — used to detect when a non-platform route
+  // (e.g. an agent chat) takes over, and to sync on hard nav / back-forward.
+  const nextPathname = routePath(usePathname());
+  const initialPlatformPath = toPlatformPath(nextPathname);
+
+  // activePlatformPath drives which platform panel is visible.
+  // Initialised from the URL so direct navigations / refreshes land correctly.
+  const [activePlatformPath, setActivePlatformPath] = React.useState<string>(
+    () => initialPlatformPath ?? "/overview/",
+  );
+
+  // mountedPaths tracks which panels have been injected into the DOM.
+  const [mountedPaths, setMountedPaths] = React.useState<Set<string>>(
+    () => new Set<string>(initialPlatformPath ? [initialPlatformPath] : []),
+  );
+
+  // Background pre-mount: 300ms after the initial active page renders, we
+  // eagerly mount ALL other platform pages as `hidden`. Their JS chunks
+  // download and they fire their initial API requests. When the user clicks
+  // any sidebar menu on their *very first* visit, the switch is instantaneous
+  // because the component is already fully rendered and primed with data.
+  React.useEffect(() => {
+    const timer = setTimeout(() => {
+      setMountedPaths(new Set(Object.keys(PLATFORM_PAGES)));
+    }, 300);
+    return () => clearTimeout(timer);
+  }, []);
+
+  // Sync when the user uses browser back/forward or navigates to a platform
+  // route via Next.js (e.g. from an external link).
+  React.useEffect(() => {
+    const p = toPlatformPath(nextPathname);
+    if (!p) return;
+    setActivePlatformPath(p);
+    setMountedPaths((prev) =>
+      prev.has(p) ? prev : new Set([...prev, p]),
+    );
+  // nextPathname is the only dep; activePlatformPath intentionally omitted
+  // to avoid a feedback loop.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nextPathname]);
+
+  /** Navigate to a platform route without triggering a Next.js page remount. */
+  const navigatePlatform = React.useCallback((path: string) => {
+    const norm = path.endsWith("/") ? path : path + "/";
+    setActivePlatformPath(norm);
+    setMountedPaths((prev) =>
+      prev.has(norm) ? prev : new Set([...prev, norm]),
+    );
+    // Update the browser URL without a Next.js navigation so the address bar
+    // stays in sync while the keep-alive components remain mounted.
+    if (typeof window !== "undefined") {
+      window.history.pushState(null, "", appPath(norm));
+    }
+  }, []);
+
+  const platformNavValue = React.useMemo<PlatformNavContextValue>(
+    () => ({ activePath: activePlatformPath, navigate: navigatePlatform }),
+    [activePlatformPath, navigatePlatform],
+  );
+
   const headerCtx = React.useMemo<PageHeaderContextValue>(
     () => ({ setNode: setHeaderNode }),
     [],
+  );
+
+  // Are we currently on a platform route from Next.js's perspective?
+  const onPlatformRoute = toPlatformPath(nextPathname) !== null;
+
+  // Platform panel area: all visited pages are kept in the DOM, inactive
+  // ones are CSS-hidden so their state and data survive tab switches.
+  const platformArea = (
+    <PlatformNavContext.Provider value={platformNavValue}>
+      {Array.from(mountedPaths).map((path) => {
+        const Component = PLATFORM_PAGES[path];
+        if (!Component) return null;
+        // Hide all platform panels when viewing a non-platform route (like chat),
+        // otherwise only show the active platform panel.
+        const isVisible = onPlatformRoute && activePlatformPath === path;
+        return (
+          <div
+            key={path}
+            className={isVisible ? undefined : "hidden"}
+          >
+            <Component />
+          </div>
+        );
+      })}
+    </PlatformNavContext.Provider>
   );
 
   if (isActAsView) {
     return (
       <PageHeaderContext.Provider value={headerCtx}>
         <div className="flex min-h-svh flex-col">
-          <header className="sticky top-0 z-20 flex h-12 items-center gap-2 bg-background/80 px-3 backdrop-blur">
+          <header className="sticky top-0 z-20 flex h-12 items-center gap-2 bg-background border-b border-border px-3">
             {headerNode}
           </header>
           <div className="flex-1">{children}</div>
@@ -61,11 +203,17 @@ export function SidebarLayout({ children }: { children: React.ReactNode }) {
       <SidebarProvider>
         <AppSidebar />
         <SidebarInset>
-          <header className="sticky top-0 z-20 flex h-12 items-center gap-2 bg-background/80 px-3 backdrop-blur">
+          <header className="sticky top-0 z-20 flex h-12 items-center gap-2 bg-background border-b border-border px-3">
             <SidebarTrigger className="-ml-1" />
             {headerNode}
           </header>
-          <div className="flex-1">{children}</div>
+          <div className="flex-1">
+            {/* Platform pages: kept alive with CSS-hidden toggling. */}
+            {mountedPaths.size > 0 && platformArea}
+            {/* Non-platform pages (agent routes, etc.): rendered by Next.js normally.
+                Hidden when the user is on a platform route so we don't double-render. */}
+            {!onPlatformRoute && children}
+          </div>
         </SidebarInset>
       </SidebarProvider>
     </PageHeaderContext.Provider>
