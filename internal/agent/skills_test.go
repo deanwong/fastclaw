@@ -140,3 +140,42 @@ body`
 		t.Fatal("DisabledSkills should include camoufox-cli")
 	}
 }
+
+func TestDisabledMetaSkillsHideDirectiveSteps(t *testing.T) {
+	t.Setenv("FASTCLAW_HOME", t.TempDir())
+	home := t.TempDir()
+	for _, name := range []string{"find-skills", "skill-creator"} {
+		skillDir := filepath.Join(home, "skills", name)
+		if err := os.MkdirAll(skillDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := "---\nname: " + name + "\ndescription: " + name + "\n---\nbody"
+		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	loader := NewSkillsLoaderWithGlobal(
+		home,
+		t.TempDir(),
+		"",
+		config.SkillsConfig{},
+		config.SkillsCfg{
+			Entries: map[string]config.SkillEntryCfg{
+				"find-skills":   {Enabled: false},
+				"skill-creator": {Enabled: false},
+			},
+		},
+	)
+	summary := loader.BuildSkillsSummary(loader.LoadSkills())
+
+	if strings.Contains(summary, "find-skills") {
+		t.Fatalf("summary should not mention disabled find-skills:\n%s", summary)
+	}
+	if strings.Contains(summary, "skill-creator") {
+		t.Fatalf("summary should not mention disabled skill-creator:\n%s", summary)
+	}
+	if strings.Contains(summary, "Skipping step 1") {
+		t.Fatalf("summary should not keep find-skills skip rule:\n%s", summary)
+	}
+}

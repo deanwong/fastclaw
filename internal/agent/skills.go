@@ -368,10 +368,18 @@ func (sl *SkillsLoader) DisabledSkills() map[string]bool {
 
 func (sl *SkillsLoader) skillsDirective() string {
 	disabled := sl.DisabledSkills()
+	directive := skillsDirective
 	if disabled[camoufoxSkillName] {
-		return strings.ReplaceAll(skillsDirective, camoufoxSandboxCapability, "")
+		directive = strings.ReplaceAll(directive, camoufoxSandboxCapability, "")
 	}
-	return skillsDirective
+	if disabled["find-skills"] {
+		directive = strings.ReplaceAll(directive, findSkillsDirectiveStep, "")
+		directive = strings.ReplaceAll(directive, findSkillsDirectiveSkipRule, "")
+	}
+	if disabled["skill-creator"] {
+		directive = strings.ReplaceAll(directive, skillCreatorDirectiveStep, "")
+	}
+	return directive
 }
 
 func (sl *SkillsLoader) alwaysLoadSet() map[string]bool {
@@ -432,14 +440,21 @@ HTML preview: when the user asks to see / preview a web artifact, write the fina
 
 When the listed skills don't cover what the user asked for, follow this order BEFORE running any package install (pip / npm / apt / brew / cargo / gem / go install / …) via exec:
 
-1. If a "find-skills" skill is listed above, run it FIRST to search the open skill ecosystem. If a credible match exists, surface it and offer to install it instead of installing the package yourself.
-2. If no published skill fits, use "skill-creator" (if listed) to scaffold a new skill under skills/<name>/, then invoke it. Prefer this over inline scripts whenever the user might ask the same kind of thing again.
-3. Only if find-skills found nothing AND skill-creator isn't appropriate (e.g. truly one-time throwaway like printing the date), fall through to the direct package install.
+` + findSkillsDirectiveStep + skillCreatorDirectiveStep + `3. Only if find-skills found nothing AND skill-creator isn't appropriate (e.g. truly one-time throwaway like printing the date), fall through to the direct package install.
 
-Skipping step 1 to "save time" is not allowed — it costs one tool call and prevents reinventing wheels the community has already published.
+` + findSkillsDirectiveSkipRule + `
 </skill_usage_rules>`
 
 const camoufoxSandboxCapability = "The sandbox image already has the camoufox-cli anti-detect browser (run as `camoufox-cli open <url>` then `camoufox-cli snapshot -i` for refs; Camoufox/Firefox is pre-downloaded).\n\n"
+
+const findSkillsDirectiveStep = `1. If a "find-skills" skill is listed above, run it FIRST to search the open skill ecosystem. If a credible match exists, surface it and offer to install it instead of installing the package yourself.
+`
+
+const skillCreatorDirectiveStep = `2. If no published skill fits, use "skill-creator" (if listed) to scaffold a new skill under skills/<name>/, then invoke it. Prefer this over inline scripts whenever the user might ask the same kind of thing again.
+`
+
+const findSkillsDirectiveSkipRule = `Skipping step 1 to "save time" is not allowed — it costs one tool call and prevents reinventing wheels the community has already published.
+`
 
 // SkillEnvVars returns environment variables for a specific skill from global config.
 func (sl *SkillsLoader) SkillEnvVars(skillName string) map[string]string {

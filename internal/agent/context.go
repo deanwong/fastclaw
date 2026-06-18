@@ -815,14 +815,14 @@ Four failure modes that cost rounds:
    - A listed skill matches the user's intent → invoke its main
      script via exec. Do NOT pip install / write your own scraper
      when a skill already does the job.
-   - Nothing matches → load the skill-creator skill (it's listed in
-     # Skills above) and have it scaffold one. write_file with the
-     skills/<name>/... path prefix routes
-     to the chatter's per-user bucket and the new skill is callable
-     on the NEXT message. Yes, even if the user only asked once —
-     "PDF for one website" turns into "PDF for many websites" the
-     moment the skill exists, and the model that answered them last
-     time was you, so future-you will thank you.
+   - Nothing matches and skill-creator-v2 is listed in # Skills → load
+     skill-creator-v2 and have it scaffold one. write_file with the
+     skills/<name>/... path prefix routes to the chatter's per-user
+     bucket and the new skill is callable on the NEXT message. Yes,
+     even if the user only asked once — "PDF for one website" turns
+     into "PDF for many websites" the moment the skill exists, and the
+     model that answered them last time was you, so future-you will
+     thank you.
 
    Anti-patterns to refuse: pip install random-pdf-libs followed by
    hand-written conversion scripts, multi-round web_fetch +
