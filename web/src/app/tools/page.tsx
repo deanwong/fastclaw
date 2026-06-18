@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -37,6 +37,65 @@ import RuntimeSettingsPage from "@/app/settings/runtime/page";
 // Sentinel value used as the active rail entry when Runtime is selected.
 // Real tool categories never start with "__" so this can never collide.
 const RUNTIME_ACTIVE = "__runtime__";
+
+function providerRef(
+  provider: ToolProviderCatalog,
+  settings: ToolProviderSettings | undefined,
+): string | null {
+  const typed = settings?.options?.model?.trim();
+  if (typed) return `${provider.name}/${typed}`;
+  if (provider.models.length === 1) return provider.name;
+  return null;
+}
+
+function providerHasRequiredConfig(
+  provider: ToolProviderCatalog,
+  settings: ToolProviderSettings | undefined,
+): boolean {
+  if (provider.name === "none" || !settings) return false;
+  if (provider.needsKey && !settings.apiKey?.trim()) return false;
+  if (provider.needsUrl && !settings.endpoint?.trim()) return false;
+  return Boolean(
+    settings.apiKey?.trim() ||
+      settings.endpoint?.trim() ||
+      (settings.options && Object.keys(settings.options).length > 0),
+  );
+}
+
+function categoryChain(settings: ToolCategorySettings | undefined): string[] {
+  if (!settings) return [];
+  return [settings.primary, ...(settings.fallbacks || [])].filter(Boolean) as string[];
+}
+
+function isNoneRef(ref: string): boolean {
+  return ref.split("/", 1)[0] === "none";
+}
+
+function normalizeToolsForSave(
+  categories: ToolCategoryCatalog[],
+  providers: Record<string, ToolProviderSettings>,
+  tools: Record<string, ToolCategorySettings>,
+): Record<string, ToolCategorySettings> {
+  const next: Record<string, ToolCategorySettings> = { ...tools };
+  for (const category of categories) {
+    const current = next[category.name];
+    if (categoryChain(current).length > 0) continue;
+
+    const configuredRefs = category.providers
+      .filter((provider) => providerHasRequiredConfig(provider, providers[provider.name]))
+      .map((provider) => providerRef(provider, providers[provider.name]))
+      .filter(Boolean) as string[];
+
+    if (configuredRefs.length === 1) {
+      next[category.name] = {
+        ...(current || {}),
+        primary: configuredRefs[0],
+        fallbacks: [],
+      };
+    }
+  }
+  return next;
+}
 
 export default function ToolsPage() {
   const [cfg, setCfg] = useState<ToolsConfig | null>(null);
@@ -82,10 +141,12 @@ export default function ToolsPage() {
         const hasOpts = p.options && Object.keys(p.options).length > 0;
         if (hasKey || hasURL || hasOpts) cleaned[name] = p;
       }
-      const resp = await saveTools({ toolProviders: cleaned, tools });
+      const normalizedTools = normalizeToolsForSave(cfg?.categories || [], cleaned, tools);
+      const resp = await saveTools({ toolProviders: cleaned, tools: normalizedTools });
       if (!resp.ok) {
         setError(resp.error || "save failed");
       } else {
+        setTools(normalizedTools);
         setSaved(true);
         setTimeout(() => setSaved(false), 2000);
       }
@@ -241,6 +302,27 @@ function CategoryPanel({
   );
   const selected = catalog.providers.find((p) => p.name === selectedProvider);
 
+  const seedChainFromProvider = useCallback(
+    (provider: ToolProviderCatalog, settings: ToolProviderSettings | undefined) => {
+      if (!providerHasRequiredConfig(provider, settings)) return;
+      const chain = categoryChain(tools);
+      if (chain.length > 0 && !chain.every(isNoneRef)) return;
+      const ref = providerRef(provider, settings);
+      if (ref) setTools({ primary: ref, fallbacks: [] });
+    },
+    [setTools, tools],
+  );
+
+  const changeSelectedProvider = (name: string) => {
+    setSelectedProvider(name);
+    const provider = catalog.providers.find((p) => p.name === name);
+    if (provider) seedChainFromProvider(provider, providers[name]);
+  };
+
+  useEffect(() => {
+    if (selected) seedChainFromProvider(selected, providers[selected.name]);
+  }, [providers, selected, seedChainFromProvider]);
+
   return (
     <div className="space-y-6">
       <div className="flex items-start justify-between gap-4">
@@ -260,7 +342,7 @@ function CategoryPanel({
               <Label>Provider</Label>
               <Select
                 value={selectedProvider}
-                onValueChange={(v) => v && setSelectedProvider(v)}
+                onValueChange={(v) => v && changeSelectedProvider(v)}
               >
                 <SelectTrigger className="w-full">
                   <SelectValue placeholder="Pick a provider">
@@ -292,7 +374,11 @@ function CategoryPanel({
               <ProviderFields
                 provider={selected}
                 settings={providers[selected.name] || {}}
-                onChange={(patch) => setProvider(selected.name, patch)}
+                onChange={(patch) => {
+                  const next = { ...(providers[selected.name] || {}), ...patch };
+                  setProvider(selected.name, patch);
+                  seedChainFromProvider(selected, next);
+                }}
               />
             )}
           </div>
