@@ -89,6 +89,9 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := runInstall(r.Context(), req.Source, req.Name, req.SkillID, req.Repo, workcode, targetDir)
 	if err != nil {
+		slog.Warn("skill install failed",
+			"source", req.Source, "name", req.Name, "skillId", req.SkillID,
+			"repo", req.Repo, "registry", skills.RegistryMode(), "error", err)
 		jsonResponse(w, http.StatusNotFound, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -746,6 +749,8 @@ func (s *Server) handleSearchSkills(w http.ResponseWriter, r *http.Request) {
 		}
 		results, err := skills.SearchSkillHub(r.Context(), query, workcode)
 		if err != nil {
+			slog.Warn("skillhub search failed",
+				"query", query, "error", err)
 			jsonResponse(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
@@ -757,6 +762,8 @@ func (s *Server) handleSearchSkills(w http.ResponseWriter, r *http.Request) {
 	case "auto", "skillssh", "skills.sh":
 		results, err := searchSkillsSh(query)
 		if err != nil {
+			slog.Warn("skills.sh search failed",
+				"query", query, "error", err)
 			jsonResponse(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}

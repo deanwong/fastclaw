@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
 
@@ -246,6 +247,8 @@ func registerLegacySkillInstall(r *Registry, agentSkillsDir string, onReload fun
 					fmt.Fprintf(&b, "- %s (from %s, %d installs)\n", result.SkillID, result.Source, result.Installs)
 				}
 			} else if shErr != nil {
+				slog.Warn("skills.sh search failed",
+					"query", params.Query, "error", shErr)
 				fmt.Fprintf(&b, "skills.sh search error: %v\n", shErr)
 			} else {
 				b.WriteString("skills.sh: no matches\n")
@@ -321,6 +324,9 @@ func registerLegacySkillInstall(r *Registry, agentSkillsDir string, onReload fun
 				result, err = installSkillAuto(params.Name, target.dir)
 			}
 			if err != nil {
+				slog.Warn("internet skill install failed",
+					"name", params.Name, "skillId", params.SkillID,
+					"repo", params.Repo, "source", source, "error", err)
 				return "", fmt.Errorf("%w — if the user still wants this capability, offer to build a custom skill using the skill-creator skill", err)
 			}
 			if target.owner != "" && r.workspaceStore != nil {
