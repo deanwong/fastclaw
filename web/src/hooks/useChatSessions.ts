@@ -50,3 +50,14 @@ export function useChatSessions(agentId: string | null | undefined) {
 export function invalidateChatSessions(agentId: string) {
   return globalMutate(chatSessionsKey(agentId));
 }
+
+/**
+ * addOptimisticChatSession appends a new session to the local SWR cache immediately,
+ * without triggering a background fetch.
+ */
+export function addOptimisticChatSession(agentId: string, session: ChatSessionEntry) {
+  return globalMutate(chatSessionsKey(agentId), (prev: ChatSessionEntry[] = []) => {
+    if (prev.some((s) => s.id === session.id)) return prev;
+    return [session, ...prev];
+  }, { revalidate: false });
+}

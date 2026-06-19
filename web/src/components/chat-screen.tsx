@@ -34,7 +34,7 @@ import { ChatHeaderTitle } from "@/components/chat/ChatHeaderTitle";
 import { ChatMessageList } from "@/components/chat/ChatMessageList";
 import type { VirtuosoHandle } from "react-virtuoso";
 import { useChatStream } from "@/hooks/useChatStream";
-import { useChatSessions, invalidateChatSessions } from "@/hooks/useChatSessions";
+import { useChatSessions, invalidateChatSessions, addOptimisticChatSession } from "@/hooks/useChatSessions";
 import { useAgent } from "@/hooks/useAgent";
 import { useGlobalSkills } from "@/hooks/useSkills";
 import { usePageHeader } from "@/components/sidebar";
@@ -415,6 +415,30 @@ export function ChatScreen() {
     // to bottom even if the user had scrolled up to read earlier in the
     // conversation.
     stickToBottomRef.current = true;
+
+    if (messages.length === 0) {
+      const optimisticSession = {
+        id: sid,
+        title: text.slice(0, 30) || "New chat",
+        channel: "web",
+        projectId: projectIdHint || undefined,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString()
+      };
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      addOptimisticChatSession(selectedAgent, optimisticSession as any);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("fastclaw:sessions-changed", {
+            detail: {
+              agentId: selectedAgent,
+              appendSession: optimisticSession,
+            },
+          }),
+        );
+      }
+    }
+
     chatSessionStore.updateMessages(sid, (prev) => [
       ...prev,
       {
@@ -835,6 +859,21 @@ export function ChatScreen() {
         subagentProgress: null,
         streamingMsgId: null,
       });
+
+      // If this was the first turn, always re-sync the session list at the end.
+      // If the request failed completely and wasn't saved, this re-fetch will
+      // sweep away the optimistic session we inserted, fixing the "ghost chat" bug.
+      if (messages.length === 0) {
+        invalidateChatSessions(selectedAgent);
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("fastclaw:sessions-changed", {
+              detail: { agentId: selectedAgent },
+            }),
+          );
+        }
+      }
+
       // Only focus the textarea if this session is currently active.
       if (sid === sessionId) {
         textareaRef.current?.focus();

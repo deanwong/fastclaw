@@ -342,3 +342,16 @@ class ChatSessionStoreClass {
  * without needing a component reference.
  */
 export const chatSessionStore = new ChatSessionStoreClass();
+
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", (e) => {
+    const statuses = chatSessionStore.getStatusSnapshot();
+    for (const isSending of statuses.values()) {
+      if (isSending) {
+        e.preventDefault();
+        e.returnValue = "You have active tasks running. Are you sure you want to leave?";
+        return e.returnValue;
+      }
+    }
+  });
+}
