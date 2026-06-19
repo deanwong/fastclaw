@@ -186,7 +186,8 @@ through the dashboard or `fastclaw agents config`.
 | `FASTCLAW_SANDBOX_BACKEND` | dashboard | `docker` or `e2b`. |
 | `FASTCLAW_SANDBOX_IMAGE` | dashboard | Docker image (Docker backend) or template id (E2B). |
 | `FASTCLAW_OBJECT_STORE_*` | unset | S3-compatible blob store for distributed deploys (multi-pod skill / file hydration). |
-| `FASTCLAW_SKILLHUB_BASE_URL` | built-in default | Company SkillHub base URL used by skill search / install. |
+| `FASTCLAW_SKILL_REGISTRY` | `skillhub` | `skillhub` uses the company SkillHub; `internet` uses skills.sh + ClawHub. |
+| `FASTCLAW_SKILLHUB_BASE_URL` | built-in default | Company SkillHub base URL used by skill search / install when `FASTCLAW_SKILL_REGISTRY=skillhub`. |
 | `FASTCLAW_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error`. |
 
 Anything not on this list — providers, models, default model, skill

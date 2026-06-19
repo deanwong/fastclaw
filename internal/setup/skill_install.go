@@ -20,11 +20,22 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/users"
 )
 
-// handleInstallSkill installs a skill from company SkillHub. Body:
+var (
+	installFromSkillHub = skills.InstallFromSkillHub
+	installFromGitHub   = skills.InstallFromGitHubRepo
+	installFromClawHub  = skills.InstallFromClawHub
+	searchSkillsSh      = skills.SearchSkillsSh
+	installFromSkillsSh = skills.InstallFromSkillsSh
+	installAutoSkill    = skills.InstallAuto
+)
+
+// handleInstallSkill installs a skill from the configured registry. Body:
 //
 //	{
-//	  "source": "skillhub" | "" (auto),
-//	  "name":   "<skill slug / folder name>",
+//	  "source":  "skillhub" | "skillssh" | "clawhub" | "github" | "" (auto),
+//	  "name":    "<skill slug / folder name>",
+//	  "skillId": "<skills.sh folder id>" (optional, internet registry mode only),
+//	  "repo":    "owner/repo"  (github; also skills.sh source when skillId is set),
 //	  "agent":  "<agent-id>"  (optional; if set, install into the agent's own
 //	                           skills dir and hot-reload it; otherwise install
 //	                           globally — admin only)
@@ -34,11 +45,12 @@ import (
 // cannot modify shared skills through this endpoint.
 func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Source string `json:"source"`
-		Name   string `json:"name"`
-		Skill  string `json:"skill"` // legacy alias for "name"
-		Repo   string `json:"repo"`
-		Agent  string `json:"agent"`
+		Source  string `json:"source"`
+		Name    string `json:"name"`
+		Skill   string `json:"skill"` // legacy alias for "name"
+		SkillID string `json:"skillId"`
+		Repo    string `json:"repo"`
+		Agent   string `json:"agent"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid request"})
@@ -61,12 +73,15 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	workcode, err := s.skillHubWorkcodeForRequest(r)
-	if err != nil {
-		jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": err.Error()})
-		return
+	var workcode string
+	if skills.UseSkillHubRegistry() {
+		workcode, err = s.skillHubWorkcodeForRequest(r)
+		if err != nil {
+			jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
 	}
-	result, err := runInstall(r.Context(), req.Source, req.Name, req.Repo, workcode, targetDir)
+	result, err := runInstall(r.Context(), req.Source, req.Name, req.SkillID, req.Repo, workcode, targetDir)
 	if err != nil {
 		jsonResponse(w, http.StatusNotFound, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -81,7 +96,7 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 		if owner == "" {
 			owner = skills.GlobalSkillOwner
 		}
-		if _, uerr := skills.PublishSkillBundle(r.Context(), s.workspaceStore, owner, result.Name, targetDir, skills.BundleSource{Type: "skillhub", Version: result.Version}); uerr != nil {
+		if _, uerr := skills.PublishSkillBundle(r.Context(), s.workspaceStore, owner, result.Name, targetDir, skills.BundleSource{Type: result.Source, Version: result.Version}); uerr != nil {
 			slog.Warn("failed to publish skill bundle to workspace store",
 				"owner", owner, "skill", result.Name, "error", uerr)
 		}
@@ -158,17 +173,67 @@ func resolveInstallTarget(r *http.Request, agentID string) (string, error) {
 	return dir, nil
 }
 
-// runInstall dispatches to SkillHub. Public registries are intentionally not
-// exposed through the Web API path in the company build.
-func runInstall(ctx context.Context, source, name, repo, workcode, targetDir string) (*skills.Result, error) {
-	switch source {
-	case "", "auto", "skillhub":
-		if repo != "" {
-			return nil, fmt.Errorf("github skill installs are disabled; use SkillHub")
+// runInstall dispatches to the configured skill registry.
+func runInstall(ctx context.Context, source, name, skillID, repo, workcode, targetDir string) (*skills.Result, error) {
+	if skills.UseSkillHubRegistry() {
+		switch source {
+		case "", "auto", "skillhub":
+			if repo != "" {
+				return nil, fmt.Errorf("github skill installs are disabled; use SkillHub")
+			}
+			return installFromSkillHub(ctx, name, "", workcode, targetDir)
+		default:
+			return nil, fmt.Errorf("unsupported skill source %q; use skillhub", source)
 		}
-		return skills.InstallFromSkillHub(ctx, name, "", workcode, targetDir)
+	}
+
+	switch source {
+	case "github":
+		if repo == "" {
+			return nil, fmt.Errorf("source=github requires 'repo'")
+		}
+		return installFromGitHub(repo, name, targetDir)
+	case "clawhub":
+		return installFromClawHub(name, targetDir)
+	case "skillssh", "skills.sh":
+		if skillID != "" || repo != "" {
+			if skillID == "" {
+				return nil, fmt.Errorf("source=skills.sh with repo requires 'skillId'")
+			}
+			if repo == "" {
+				return nil, fmt.Errorf("source=skills.sh with skillId requires 'repo'")
+			}
+			return installFromSkillsSh(skills.SkillsShResult{
+				ID:      name,
+				SkillID: skillID,
+				Source:  repo,
+			}, targetDir)
+		}
+		results, err := searchSkillsSh(name)
+		if err != nil {
+			return nil, err
+		}
+		pick := skills.PickSkillsShExact(results, name)
+		if pick == nil || pick.SkillID != name {
+			return nil, fmt.Errorf("skill %q not found on skills.sh", name)
+		}
+		return installFromSkillsSh(*pick, targetDir)
+	case "", "auto":
+		if skillID != "" || repo != "" {
+			if skillID == "" || repo == "" {
+				return nil, fmt.Errorf("selected skills.sh install requires both 'skillId' and 'repo'")
+			}
+			return installFromSkillsSh(skills.SkillsShResult{
+				ID:      name,
+				SkillID: skillID,
+				Source:  repo,
+			}, targetDir)
+		}
+		return installAutoSkill(name, targetDir)
+	case "skillhub":
+		return nil, fmt.Errorf("unsupported skill source %q; skill registry is internet, use auto, skills.sh, clawhub, or github", source)
 	default:
-		return nil, fmt.Errorf("unsupported skill source %q; use skillhub", source)
+		return nil, fmt.Errorf("unknown source %q", source)
 	}
 }
 
@@ -521,17 +586,22 @@ func validateSkillZipLimits(files []*zip.File, stripPrefix string) error {
 	return nil
 }
 
-// handleSearchSkills returns company SkillHub search results.
-// GET /api/skills/search?q=xxx&source=skillhub
+// handleSearchSkills returns results from the configured registry.
+// GET /api/skills/search?q=xxx&source=auto
 func (s *Server) handleSearchSkills(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query().Get("q")
 	source := r.URL.Query().Get("source")
 	if source == "" {
-		source = "skillhub"
+		source = "auto"
 	}
 
-	switch source {
-	case "skillhub", "auto":
+	if skills.UseSkillHubRegistry() {
+		switch source {
+		case "skillhub", "auto":
+		default:
+			jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "unsupported source; use skillhub"})
+			return
+		}
 		workcode, err := s.skillHubWorkcodeForRequest(r)
 		if err != nil {
 			jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": err.Error()})
@@ -543,7 +613,28 @@ func (s *Server) handleSearchSkills(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		jsonResponse(w, http.StatusOK, map[string]any{"source": "skillhub", "results": results})
+		return
+	}
+
+	switch source {
+	case "auto", "skillssh", "skills.sh":
+		results, err := searchSkillsSh(query)
+		if err != nil {
+			jsonResponse(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		out := make([]skills.SkillHubResult, 0, len(results))
+		for _, r := range results {
+			out = append(out, skills.SkillHubResult{
+				ID:       r.ID,
+				SkillID:  r.SkillID,
+				Name:     r.Name,
+				Source:   r.Source,
+				Installs: r.Installs,
+			})
+		}
+		jsonResponse(w, http.StatusOK, map[string]any{"source": "skillssh", "results": out})
 	default:
-		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "unsupported source; use skillhub"})
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "unsupported source; use auto or skillssh"})
 	}
 }

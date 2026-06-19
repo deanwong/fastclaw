@@ -31,6 +31,7 @@ import {
   uploadSkill,
   getConfig,
   type SkillInfo,
+  type InstallSkillRequest,
   type SkillSearchResult,
 } from "@/lib/api";
 import { ConfigureSkillDialog, type SkillEntryView } from "@/components/configure-skill-dialog";
@@ -449,7 +450,7 @@ function InstallSkillDialog({
     setInstallError(null);
     setInstallingId(r.id);
     try {
-      const resp = await installSkill({ source: "skillhub", name: r.id, version: r.version });
+      const resp = await installSkill(buildInstallRequest(r));
       if (!resp.ok) {
         setInstallError(resp.error || "install failed");
         return;
@@ -468,7 +469,7 @@ function InstallSkillDialog({
         <DialogHeader>
           <DialogTitle>Install Skill</DialogTitle>
           <DialogDescription>
-            Search SkillHub for a company skill. Installs land in{" "}
+            Search the configured skill registry. Installs land in{" "}
             <code className="font-mono text-xs">~/.fastclaw/skills/</code> and
             become available to every agent.
           </DialogDescription>
@@ -490,7 +491,7 @@ function InstallSkillDialog({
             <div className="flex flex-col items-center justify-center py-12 text-center">
               <Sparkles className="h-8 w-8 text-muted-foreground/40 mb-3" />
               <p className="text-sm text-muted-foreground">
-                Start typing to search SkillHub
+                Start typing to search the skill registry
               </p>
             </div>
           ) : searching ? (
@@ -502,7 +503,7 @@ function InstallSkillDialog({
           ) : visible.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-10 text-center">
               <p className="text-sm text-muted-foreground mb-1">
-                No skills found on SkillHub for{" "}
+                No skills found for{" "}
                 <strong className="text-foreground">{query}</strong>
               </p>
               <p className="text-xs text-muted-foreground/70 max-w-sm">
@@ -514,7 +515,7 @@ function InstallSkillDialog({
           ) : (
             <>
               <p className="text-[10px] uppercase tracking-wider text-muted-foreground/70 mb-1.5 px-1">
-                Results from SkillHub
+                Results from skill registry
               </p>
               <div className="space-y-1.5 py-1">
                 {visible.map((r) => {
@@ -573,4 +574,20 @@ function InstallSkillDialog({
       </DialogContent>
     </Dialog>
   );
+}
+
+function buildInstallRequest(r: SkillSearchResult): InstallSkillRequest {
+  if (r.source === "skillhub") {
+    return { source: "skillhub", name: r.id, version: r.version };
+  }
+  if (r.source && r.skillId) {
+    return {
+      source: "skills.sh",
+      name: r.id || r.skillId,
+      skillId: r.skillId,
+      repo: r.source,
+      version: r.version,
+    };
+  }
+  return { source: "auto", name: r.skillId || r.id, version: r.version };
 }

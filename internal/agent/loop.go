@@ -3725,7 +3725,6 @@ func (a *Agent) ReloadWorkspaceFiles() {
 	skills := loader.LoadSkills()
 	skillsSummary := loader.BuildSkillsSummary(skills)
 	tools.RegisterLoadSkillWithDisabled(a.registry, loader.AllSkillDirs(), loader.DisabledSkills())
-	tools.RegisterSkillInstall(a.registry, filepath.Join(a.homePath, "skills"), a.ReloadWorkspaceFiles)
 	a.ctxBuilder = NewContextBuilder(a.homePath, a.memory, skillsSummary)
 	a.ctxBuilder.SetWorkspace(a.workspacePath)
 	a.ctxBuilder.SetPromptMode(a.promptMode)

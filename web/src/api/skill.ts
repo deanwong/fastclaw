@@ -47,8 +47,10 @@ export interface SkillSearchResult {
 
 export interface InstallSkillRequest {
   name: string;
-  source?: "skillhub" | "auto";
+  source?: "skillhub" | "skillssh" | "skills.sh" | "clawhub" | "github" | "auto";
+  skillId?: string;
   version?: string;
+  repo?: string;
   agent?: string; // omit for global install (admin only)
 }
 
@@ -112,7 +114,7 @@ export async function searchSkills(
 ): Promise<SkillSearchResult[]> {
   if (!query.trim()) return [];
   const res = await apiFetch(
-    `/api/skills/search?source=skillhub&q=${encodeURIComponent(query)}`,
+    `/api/skills/search?source=auto&q=${encodeURIComponent(query)}`,
   );
   if (!res.ok) return [];
   const data = await res.json();

@@ -4,11 +4,13 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
+	"github.com/fastclaw-ai/fastclaw/internal/skills"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 	"github.com/fastclaw-ai/fastclaw/internal/users"
 )
@@ -176,9 +178,135 @@ func TestSkillHubWorkcodeForUserErrorsWhenMappingMissing(t *testing.T) {
 	}
 }
 
+func TestRunInstallSkillHubModeRejectsLegacySources(t *testing.T) {
+	t.Setenv("FASTCLAW_SKILL_REGISTRY", "skillhub")
+	if _, err := runInstall(context.Background(), "skillssh", "demo", "", "", "W123", t.TempDir()); err == nil {
+		t.Fatal("runInstall accepted internet source in skillhub mode")
+	}
+}
+
+func TestRunInstallInternetModeUsesInternetInstallers(t *testing.T) {
+	t.Setenv("FASTCLAW_SKILL_REGISTRY", "internet")
+	calls, restore := stubSetupInternetInstallers(t)
+	defer restore()
+
+	result, err := runInstall(context.Background(), "auto", "demo", "", "", "", t.TempDir())
+	if err != nil {
+		t.Fatalf("runInstall internet auto: %v", err)
+	}
+	if result.Source != "internet-auto" {
+		t.Fatalf("source = %q, want internet-auto", result.Source)
+	}
+
+	result, err = runInstall(context.Background(), "github", "demo", "", "owner/repo", "", t.TempDir())
+	if err != nil {
+		t.Fatalf("runInstall internet github: %v", err)
+	}
+	if result.Source != "github" {
+		t.Fatalf("source = %q, want github", result.Source)
+	}
+	if calls.auto != 1 || calls.github != 1 || calls.skillsSh != 0 {
+		t.Fatalf("calls = auto:%d github:%d skillsSh:%d", calls.auto, calls.github, calls.skillsSh)
+	}
+}
+
+func TestRunInstallInternetModeRejectsExplicitSkillHubSource(t *testing.T) {
+	t.Setenv("FASTCLAW_SKILL_REGISTRY", "internet")
+	calls, restore := stubSetupInternetInstallers(t)
+	defer restore()
+
+	if _, err := runInstall(context.Background(), "skillhub", "demo", "", "", "", t.TempDir()); err == nil {
+		t.Fatal("runInstall accepted explicit skillhub source in internet mode")
+	}
+	if calls.auto != 0 || calls.github != 0 || calls.search != 0 || calls.skillsSh != 0 {
+		t.Fatalf("calls = auto:%d github:%d search:%d skillsSh:%d", calls.auto, calls.github, calls.search, calls.skillsSh)
+	}
+}
+
+func TestRunInstallInternetModeUsesSelectedSkillsShResult(t *testing.T) {
+	t.Setenv("FASTCLAW_SKILL_REGISTRY", "internet")
+	calls, restore := stubSetupInternetInstallers(t)
+	defer restore()
+
+	result, err := runInstall(context.Background(), "auto", "owner-a/repo-a/weather", "weather", "owner-a/repo-a", "", t.TempDir())
+	if err != nil {
+		t.Fatalf("runInstall selected skills.sh: %v", err)
+	}
+	if result.Source != "skills.sh" {
+		t.Fatalf("source = %q, want skills.sh", result.Source)
+	}
+	if result.Name != "weather" {
+		t.Fatalf("name = %q, want weather", result.Name)
+	}
+	if calls.auto != 0 || calls.github != 0 || calls.search != 0 || calls.skillsSh != 1 {
+		t.Fatalf("calls = auto:%d github:%d search:%d skillsSh:%d", calls.auto, calls.github, calls.search, calls.skillsSh)
+	}
+}
+
 func skillInstallRequest(ident auth.Identity) *http.Request {
 	req := httptest.NewRequest(http.MethodPost, "/api/skills/install", nil)
 	return req.WithContext(auth.WithIdentity(req.Context(), ident))
+}
+
+type setupInternetInstallerCalls struct {
+	auto     int
+	github   int
+	search   int
+	skillsSh int
+}
+
+func stubSetupInternetInstallers(t *testing.T) (*setupInternetInstallerCalls, func()) {
+	t.Helper()
+	calls := &setupInternetInstallerCalls{}
+	origAuto := installAutoSkill
+	origGitHub := installFromGitHub
+	origSearch := searchSkillsSh
+	origSkillsSh := installFromSkillsSh
+	installAutoSkill = func(name, targetDir string) (*skills.Result, error) {
+		calls.auto++
+		return writeSetupSkill(t, targetDir, name, "internet-auto"), nil
+	}
+	installFromGitHub = func(repo, skillPath, targetDir string) (*skills.Result, error) {
+		calls.github++
+		name := skillPath
+		if name == "" {
+			name = "repo"
+		}
+		return writeSetupSkill(t, targetDir, name, "github"), nil
+	}
+	searchSkillsSh = func(query string) ([]skills.SkillsShResult, error) {
+		calls.search++
+		return []skills.SkillsShResult{
+			{ID: "owner-b/repo-b/" + query, SkillID: query, Source: "owner-b/repo-b", Installs: 100},
+		}, nil
+	}
+	installFromSkillsSh = func(result skills.SkillsShResult, targetDir string) (*skills.Result, error) {
+		calls.skillsSh++
+		return writeSetupSkill(t, targetDir, result.SkillID, "skills.sh"), nil
+	}
+	return calls, func() {
+		installAutoSkill = origAuto
+		installFromGitHub = origGitHub
+		searchSkillsSh = origSearch
+		installFromSkillsSh = origSkillsSh
+	}
+}
+
+func writeSetupSkill(t *testing.T, targetDir, name, source string) *skills.Result {
+	t.Helper()
+	dir := filepath.Join(targetDir, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("# "+name+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return &skills.Result{
+		Source:       source,
+		Name:         name,
+		InstalledAt:  dir,
+		FilesWritten: 1,
+	}
 }
 
 func newSkillInstallAuthServer(t *testing.T, ctx context.Context) (*Server, store.Store, *users.Accounts) {

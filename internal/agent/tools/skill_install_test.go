@@ -11,6 +11,7 @@ import (
 )
 
 func TestInstallSkillDefaultsToUserScope(t *testing.T) {
+	t.Setenv("FASTCLAW_SKILL_REGISTRY", "skillhub")
 	restore := stubSkillInstaller(t)
 	defer restore()
 
@@ -45,6 +46,7 @@ func TestInstallSkillDefaultsToUserScope(t *testing.T) {
 }
 
 func TestInstallSkillAgentScopeRequiresAdmin(t *testing.T) {
+	t.Setenv("FASTCLAW_SKILL_REGISTRY", "skillhub")
 	restore := stubSkillInstaller(t)
 	defer restore()
 
@@ -66,6 +68,7 @@ func TestInstallSkillAgentScopeRequiresAdmin(t *testing.T) {
 }
 
 func TestInstallSkillAgentScopeInstallsForAdmin(t *testing.T) {
+	t.Setenv("FASTCLAW_SKILL_REGISTRY", "skillhub")
 	restore := stubSkillInstaller(t)
 	defer restore()
 
@@ -96,6 +99,7 @@ func TestInstallSkillAgentScopeInstallsForAdmin(t *testing.T) {
 }
 
 func TestPublishSkillPublishesConversationDraft(t *testing.T) {
+	t.Setenv("FASTCLAW_SKILL_REGISTRY", "skillhub")
 	root := t.TempDir()
 	userRoot := filepath.Join(root, "users", "u-1")
 	agentSkills := filepath.Join(root, "agent", "skills")
@@ -136,6 +140,73 @@ func TestPublishSkillPublishesConversationDraft(t *testing.T) {
 	assertSkillBundleObjects(t, ws, skills.UserSkillOwner("u-1"), "demo")
 }
 
+func TestInstallSkillInternetModeUsesPublicRegistryInstaller(t *testing.T) {
+	t.Setenv("FASTCLAW_SKILL_REGISTRY", "internet")
+	calls, restore := stubInternetSkillInstaller(t)
+	defer restore()
+
+	root := t.TempDir()
+	agentSkills := filepath.Join(root, "agent", "skills")
+	userRoot := filepath.Join(root, "users", "u-1")
+	ws := newMemoryWorkspaceStore()
+	r := NewRegistry(filepath.Join(root, "agent"), filepath.Join(root, "workspace"))
+	r.SetOwnerUserID("u-1")
+	r.SetUserSkillsRoot(userRoot)
+	r.SetWorkspaceStore(ws, "agent-1")
+	RegisterSkillInstall(r, agentSkills, nil)
+
+	ctx := WithTurnState(context.Background(), &TurnState{
+		ChatterUserID: "u-1",
+		failures:      &turnFailureState{},
+	})
+	out, err := callToolWithContext(t, r, ctx, "install_skill", `{"name":"demo"}`)
+	if err != nil {
+		t.Fatalf("install_skill internet: %v", err)
+	}
+	if !strings.Contains(out, "from internet-test") {
+		t.Fatalf("output missing internet source: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(userRoot, "skills", "demo", "SKILL.md")); err != nil {
+		t.Fatalf("internet user skill not installed: %v", err)
+	}
+	if calls.auto != 1 || calls.github != 0 || calls.skillsSh != 0 {
+		t.Fatalf("calls = auto:%d github:%d skillsSh:%d", calls.auto, calls.github, calls.skillsSh)
+	}
+	assertSkillBundleObjects(t, ws, skills.UserSkillOwner("u-1"), "demo")
+}
+
+func TestInstallSkillInternetModeUsesSelectedSkillsShResult(t *testing.T) {
+	t.Setenv("FASTCLAW_SKILL_REGISTRY", "internet")
+	calls, restore := stubInternetSkillInstaller(t)
+	defer restore()
+
+	root := t.TempDir()
+	agentSkills := filepath.Join(root, "agent", "skills")
+	userRoot := filepath.Join(root, "users", "u-1")
+	r := NewRegistry(filepath.Join(root, "agent"), filepath.Join(root, "workspace"))
+	r.SetOwnerUserID("u-1")
+	r.SetUserSkillsRoot(userRoot)
+	RegisterSkillInstall(r, agentSkills, nil)
+
+	ctx := WithTurnState(context.Background(), &TurnState{
+		ChatterUserID: "u-1",
+		failures:      &turnFailureState{},
+	})
+	out, err := callToolWithContext(t, r, ctx, "install_skill", `{"name":"weather","repo":"owner-a/repo-a"}`)
+	if err != nil {
+		t.Fatalf("install_skill selected skills.sh: %v", err)
+	}
+	if !strings.Contains(out, "from skills.sh-test") {
+		t.Fatalf("output missing skills.sh source: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(userRoot, "skills", "weather", "SKILL.md")); err != nil {
+		t.Fatalf("selected skills.sh skill not installed: %v", err)
+	}
+	if calls.auto != 0 || calls.github != 0 || calls.skillsSh != 1 {
+		t.Fatalf("calls = auto:%d github:%d skillsSh:%d", calls.auto, calls.github, calls.skillsSh)
+	}
+}
+
 func stubSkillInstaller(t *testing.T) func() {
 	t.Helper()
 	origSkillHub := installFromSkillHub
@@ -159,6 +230,56 @@ func stubSkillInstaller(t *testing.T) func() {
 	}
 	return func() {
 		installFromSkillHub = origSkillHub
+	}
+}
+
+type internetSkillInstallerCalls struct {
+	auto     int
+	github   int
+	skillsSh int
+}
+
+func stubInternetSkillInstaller(t *testing.T) (*internetSkillInstallerCalls, func()) {
+	t.Helper()
+	calls := &internetSkillInstallerCalls{}
+	origAuto := installSkillAuto
+	origGitHub := installFromGitHub
+	origSkillsSh := installFromSkillsSh
+	write := func(name, targetDir, source string) (*skills.Result, error) {
+		dir := filepath.Join(targetDir, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("# "+name+"\n"), 0o644); err != nil {
+			return nil, err
+		}
+		return &skills.Result{
+			Source:       source,
+			Name:         name,
+			InstalledAt:  dir,
+			FilesWritten: 1,
+		}, nil
+	}
+	installSkillAuto = func(name, targetDir string) (*skills.Result, error) {
+		calls.auto++
+		return write(name, targetDir, "internet-test")
+	}
+	installFromGitHub = func(repo, skillPath, targetDir string) (*skills.Result, error) {
+		calls.github++
+		name := skillPath
+		if name == "" {
+			name = "repo"
+		}
+		return write(name, targetDir, "github-test")
+	}
+	installFromSkillsSh = func(result skills.SkillsShResult, targetDir string) (*skills.Result, error) {
+		calls.skillsSh++
+		return write(result.SkillID, targetDir, "skills.sh-test")
+	}
+	return calls, func() {
+		installSkillAuto = origAuto
+		installFromGitHub = origGitHub
+		installFromSkillsSh = origSkillsSh
 	}
 }
 

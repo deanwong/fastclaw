@@ -42,6 +42,7 @@ import {
   searchSkills,
   getConfig,
   type SkillInfo,
+  type InstallSkillRequest,
   type SkillSearchResult,
 } from "@/lib/api";
 import { ConfigureSkillDialog, type SkillEntryView } from "@/components/configure-skill-dialog";
@@ -537,13 +538,7 @@ function InstallSkillDialog({
     setInstallError(null);
     setInstallingId(r.id);
     try {
-      // agent: agentId → backend installs into ~/.fastclaw/agents/<id>/skills
-      const resp = await installSkill({
-        source: "skillhub",
-        name: r.id,
-        version: r.version,
-        agent: agentId,
-      });
+      const resp = await installSkill(buildInstallRequest(r, agentId));
       if (!resp.ok) {
         setInstallError(resp.error || "install failed");
         return;
@@ -562,7 +557,7 @@ function InstallSkillDialog({
         <DialogHeader>
           <DialogTitle>Install Skill for {agentName}</DialogTitle>
           <DialogDescription>
-            Search SkillHub and install into{" "}
+            Search the configured skill registry and install into{" "}
             <code className="font-mono text-xs">
               ~/.fastclaw/agents/{agentId}/skills/
             </code>
@@ -586,7 +581,7 @@ function InstallSkillDialog({
             <div className="flex flex-col items-center justify-center py-12 text-center">
               <Sparkles className="h-8 w-8 text-muted-foreground/40 mb-3" />
               <p className="text-sm text-muted-foreground">
-                Start typing to search SkillHub
+                Start typing to search the skill registry
               </p>
             </div>
           ) : searching ? (
@@ -605,7 +600,7 @@ function InstallSkillDialog({
           ) : (
             <>
               <p className="text-[10px] uppercase tracking-wider text-muted-foreground/70 mb-1.5 px-1">
-                Results from SkillHub
+                Results from skill registry
               </p>
               <div className="space-y-1.5 py-1">
                 {visible.map((r) => {
@@ -664,4 +659,21 @@ function InstallSkillDialog({
       </DialogContent>
     </Dialog>
   );
+}
+
+function buildInstallRequest(r: SkillSearchResult, agentId: string): InstallSkillRequest {
+  if (r.source === "skillhub") {
+    return { source: "skillhub", name: r.id, version: r.version, agent: agentId };
+  }
+  if (r.source && r.skillId) {
+    return {
+      source: "skills.sh",
+      name: r.id || r.skillId,
+      skillId: r.skillId,
+      repo: r.source,
+      version: r.version,
+      agent: agentId,
+    };
+  }
+  return { source: "auto", name: r.skillId || r.id, version: r.version, agent: agentId };
 }
