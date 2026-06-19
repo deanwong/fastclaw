@@ -229,23 +229,25 @@ export const ChatMessageList = memo(function ChatMessageList({
             />
           ));
         return (
-          <div className="px-4 py-1">
-            {rounds.length === 1 ? (
-              <ToolCallGroup
-                msg={rounds[0]}
-                agentId={agentId}
-                sessionId={sessionId}
-                subagentProgress={subagentProgress}
-              />
-            ) : (
-              <ToolRoundsBundle
-                rounds={rounds}
-                agentId={agentId}
-                sessionId={sessionId}
-                subagentProgress={subagentProgress}
-              />
-            )}
-            {filePanels}
+          <div className="flex w-full justify-center px-4 py-1 min-w-0">
+            <div className="w-full max-w-3xl min-w-0">
+              {rounds.length === 1 ? (
+                <ToolCallGroup
+                  msg={rounds[0]}
+                  agentId={agentId}
+                  sessionId={sessionId}
+                  subagentProgress={subagentProgress}
+                />
+              ) : (
+                <ToolRoundsBundle
+                  rounds={rounds}
+                  agentId={agentId}
+                  sessionId={sessionId}
+                  subagentProgress={subagentProgress}
+                />
+              )}
+              {filePanels}
+            </div>
           </div>
         );
       }
@@ -365,25 +367,39 @@ export const ChatMessageList = memo(function ChatMessageList({
         stickToBottomRef.current = atBottom;
       }}
       /**
+       * Header: indicate the top of the conversation.
        * Footer: typing indicator shown while a turn is in-flight.
        */
       components={{
+        Header: () => (
+          <div className="flex w-full justify-center px-4 pt-10 pb-6 min-w-0">
+            <div className="w-full max-w-3xl min-w-0 text-center">
+              <span className="text-xs text-muted-foreground/60 bg-muted/30 px-3 py-1.5 rounded-full">
+                — Start of conversation —
+              </span>
+            </div>
+          </div>
+        ),
         Footer: sending
           ? () => (
-              <div className="flex justify-start px-4 pb-3 pt-1">
-                <div className="flex items-center gap-1">
-                  <span
-                    className="typing-dot inline-block h-1.5 w-1.5 rounded-full bg-foreground/30"
-                    style={{ animationDelay: "0ms" }}
-                  />
-                  <span
-                    className="typing-dot inline-block h-1.5 w-1.5 rounded-full bg-foreground/30"
-                    style={{ animationDelay: "200ms" }}
-                  />
-                  <span
-                    className="typing-dot inline-block h-1.5 w-1.5 rounded-full bg-foreground/30"
-                    style={{ animationDelay: "400ms" }}
-                  />
+              <div className="flex w-full justify-center px-4 pb-3 pt-1 min-w-0">
+                <div className="w-full max-w-3xl min-w-0">
+                  <div className="flex w-full justify-start">
+                    <div className="flex items-center gap-1">
+                      <span
+                        className="typing-dot inline-block h-1.5 w-1.5 rounded-full bg-foreground/30"
+                        style={{ animationDelay: "0ms" }}
+                      />
+                      <span
+                        className="typing-dot inline-block h-1.5 w-1.5 rounded-full bg-foreground/30"
+                        style={{ animationDelay: "200ms" }}
+                      />
+                      <span
+                        className="typing-dot inline-block h-1.5 w-1.5 rounded-full bg-foreground/30"
+                        style={{ animationDelay: "400ms" }}
+                      />
+                    </div>
+                  </div>
                 </div>
               </div>
             )

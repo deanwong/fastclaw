@@ -67,19 +67,18 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   onOpenFiles,
   onEditInput,
 }: ChatMessageBubbleProps) {
-  const isStreaming = msg.id === streamingMsgId;
   const isPlan = msg.id === pendingPlanId;
 
   return (
-    <div className="flex w-full justify-center px-4 py-1.5">
+    <div className="flex w-full justify-center px-4 py-1.5 min-w-0">
       {/* max-w-3xl centers content on wide screens */}
-      <div className="w-full max-w-3xl">
+      <div className="w-full max-w-3xl min-w-0">
         <div
-          className={`flex w-full ${msg.role === "user" ? "justify-end" : "justify-start"}`}
+          className={`flex w-full min-w-0 ${msg.role === "user" ? "justify-end" : "justify-start"}`}
         >
           {/* Outer: user → max-width pill, agent → full-width clean text */}
           <div
-            className={`group relative ${
+            className={`group relative min-w-0 ${
               msg.role === "user" ? "max-w-[72%]" : "w-full"
             }`}
           >
@@ -106,7 +105,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
 
         {/* Bubble body */}
         <div
-          className={`break-words ${
+          className={`break-words min-w-0 ${
             msg.role === "user"
               // User: compact rounded pill, neutral muted bg
               ? "rounded-2xl rounded-br-sm bg-muted px-3.5 py-2 text-sm text-foreground"
@@ -163,26 +162,20 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
               </div>
             )}
 
-          {/* Content: streaming = raw <pre>, settled = full ChatMarkdown */}
+          {/* Content: always use ChatMarkdown with image handling (Streamdown handles streaming seamlessly) */}
           {msg.content && (
-            isStreaming ? (
-              <pre className="whitespace-pre-wrap break-words text-sm leading-relaxed font-sans m-0">
-                {msg.content}
-              </pre>
-            ) : (
-              renderContentWithDataImages(
-                msg.content,
-                surfacedSrcs,
-                attachedImages.length > 0,
-                agentId,
-                sessionId,
-              ) ?? (
-                <ChatMarkdown
-                  text={msg.content}
-                  agentId={agentId}
-                  sessionId={sessionId}
-                />
-              )
+            renderContentWithDataImages(
+              msg.content,
+              surfacedSrcs,
+              attachedImages.length > 0,
+              agentId,
+              sessionId,
+            ) ?? (
+              <ChatMarkdown
+                text={msg.content}
+                agentId={agentId}
+                sessionId={sessionId}
+              />
             )
           )}
 
