@@ -287,15 +287,17 @@ let authToken = "";
 
 export function setAuthToken(token: string) {
   authToken = token;
-  if (token) {
-    localStorage.setItem("fastclaw_token", token);
-  } else {
-    localStorage.removeItem("fastclaw_token");
+  if (typeof window !== "undefined") {
+    if (token) {
+      localStorage.setItem("fastclaw_token", token);
+    } else {
+      localStorage.removeItem("fastclaw_token");
+    }
   }
 }
 
 export function getAuthToken(): string {
-  if (!authToken) {
+  if (!authToken && typeof window !== "undefined") {
     authToken = localStorage.getItem("fastclaw_token") || "";
   }
   return authToken;
@@ -325,7 +327,21 @@ export async function apiFetch(url: string, init?: RequestInit): Promise<Respons
       url += (url.includes("?") ? "&" : "?") + "actAs=" + encodeURIComponent(pageActAs);
     }
   }
-  return fetch(apiURL(url), { credentials: "same-origin", ...init, headers });
+  const res = await fetch(apiURL(url), { credentials: "same-origin", ...init, headers });
+  if (!res.ok) {
+    // Clone the response so callers that need the body can still read it.
+    // We attempt to parse a JSON error envelope; fall back to status text.
+    let errMsg = `API error ${res.status}: ${res.statusText}`;
+    try {
+      const cloned = res.clone();
+      const data = await cloned.json();
+      if (data?.error) errMsg = String(data.error);
+      else if (data?.message) errMsg = String(data.message);
+    } catch { /* non-JSON body — keep status fallback */ }
+    const err = Object.assign(new Error(errMsg), { status: res.status, response: res });
+    throw err;
+  }
+  return res;
 }
 
 // Login + logout + me
@@ -725,15 +741,17 @@ export async function revealAgentWorkspace(
   if (sessionId) params.set("sessionId", sessionId);
   if (projectId) params.set("projectId", projectId);
   const qs = params.toString();
-  const res = await apiFetch(
-    `/api/agents/${encodeURIComponent(agentId)}/workspace/reveal${qs ? "?" + qs : ""}`,
-    { method: "POST" },
-  );
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    return { ok: false, error: (data.error as string) || `HTTP ${res.status}` };
+  try {
+    const res = await apiFetch(
+      `/api/agents/${encodeURIComponent(agentId)}/workspace/reveal${qs ? "?" + qs : ""}`,
+      { method: "POST" },
+    );
+    const data = await res.json().catch(() => ({}));
+    return { ok: true, path: data.path as string };
+  } catch (e) {
+    const err = e as Error & { status?: number };
+    return { ok: false, error: err.message || `HTTP ${err.status ?? "?"}` };
   }
-  return { ok: true, path: data.path as string };
 }
 
 export async function listAgentFiles(
@@ -1044,124 +1062,11 @@ export interface ToolResultMetadata {
   planMode?: boolean;
 }
 
-export interface ChatStreamEvent {
-  type:
-    | "content"
-    | "content_delta"
-    | "tool_call"
-    | "tool_result"
-    | "turn_terminated"
-    | "steer"
-    | "error"
-    | "done"
-    | "subagent_progress";
-  // Per-session monotonic sequence assigned by chat_events. Lets the
-  // chat page dedupe events arriving on both the active POST stream
-  // and the parallel /api/chat/subscribe SSE connection. -1 means
-  // "not assigned" (legacy / pre-persist code path).
-  //
-  // content_delta is intentionally NOT persisted (would generate 100+
-  // rows per turn for no replay value — the trailing `content` event
-  // carries the full final text). So content_delta always arrives
-  // with seq=-1; the panel must accept it without dedup.
-  seq?: number;
-  data?: {
-    content?: string;
-    // delta is the incremental text appended to the in-flight
-    // assistant bubble for content_delta events.
-    delta?: string;
-    id?: string;
-    name?: string;
-    arguments?: string;
-    result?: string;
-    message?: string;
-    reason?: string;
-    maxIterations?: number;
-    metadata?: ToolResultMetadata;
-    // ephemeral: true when the content was emitted by a slash command and is
-    // NOT stored in session_messages. The subscribe handler uses this flag to
-    // skip the transientBubbleId path (which would otherwise trigger a history
-    // reload on `done` that erases the slash reply from the UI).
-    ephemeral?: boolean;
-    // subagent_progress payload — only populated when type === "subagent_progress".
-    iteration?: number;
-    max?: number;
-    phase?: "thinking" | "running" | "final-delivery" | "done";
-    tools?: string[];
-  };
-}
-
-export async function sendChatStream(
-  agentId: string,
-  sessionId: string,
-  message: string,
-  onEvent: (evt: ChatStreamEvent) => void,
-  signal?: AbortSignal,
-  imageUrls?: string[],
-  // projectId, when set, is the "this chat belongs to project X" hint
-  // the URL carries (`?project=<pid>`) before any session row exists.
-  // Server stamps it on the first SaveSession; subsequent turns ignore
-  // it (the row is authoritative).
-  projectId?: string,
-  // params is a free-form blob the backend forwards as
-  // bus.InboundMessage.Params. The agent loop reads recognized keys
-  // (planMode etc.) directly; unrecognized keys land in a "Client
-  // Parameters" system message via renderClientParams.
-  params?: Record<string, unknown>,
-): Promise<void> {
-  const res = await apiFetch("/api/chat/stream", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      agentId,
-      sessionId,
-      projectId: projectId || undefined,
-      message,
-      imageUrls: imageUrls ?? [],
-      params: params && Object.keys(params).length > 0 ? params : undefined,
-    }),
-    signal,
-  });
-  if (!res.ok) {
-    let msg = `stream failed: ${res.status}`;
-    try {
-      const data = await res.json();
-      if (data?.error) msg = String(data.error);
-    } catch { /* non-JSON body — keep status fallback */ }
-    throw new Error(msg);
-  }
-  if (!res.body) throw new Error("stream failed: no body");
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-
-  // Reader loop exits on either an explicit {type:"done"} event from the
-  // server or a clean stream end (done flag from getReader). We tear down
-  // early on "done" so any trailing bytes that may have been queued behind
-  // the final flush don't get re-parsed and surfaced as spurious errors.
-  let finished = false;
-  while (!finished) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-
-    const lines = buffer.split("\n");
-    buffer = lines.pop() || "";
-
-    for (const line of lines) {
-      if (!line.startsWith("data: ")) continue;
-      try {
-        const evt = JSON.parse(line.slice(6)) as ChatStreamEvent;
-        onEvent(evt);
-        if (evt.type === "done") {
-          finished = true;
-        }
-      } catch { /* skip malformed frames */ }
-    }
-  }
-  try { await reader.cancel(); } catch { /* ignore */ }
-}
+// ChatStreamEvent and sendChatStream have been extracted to chat-stream.ts.
+// Re-exported here for backward compatibility — prefer importing from
+// "@/lib/chat-stream" in new code.
+export type { ChatStreamEvent } from "./chat-stream";
+export { sendChatStream } from "./chat-stream";
 
 export interface UploadedFile {
   id: string;

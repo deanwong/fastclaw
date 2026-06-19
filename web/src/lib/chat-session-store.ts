@@ -36,6 +36,7 @@
  */
 
 import type { TodoItem } from "./api";
+import type { ChatMessage } from "@/types/chat";
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
@@ -48,8 +49,7 @@ export type SubagentProgressState = {
 
 /** The slice of per-session state that drives React rendering. */
 export interface SessionRenderState {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  messages: any[];
+  messages: ChatMessage[];
   /** True while sendChatStream is in flight for this session. */
   sending: boolean;
   /**

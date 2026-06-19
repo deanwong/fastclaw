@@ -13,15 +13,22 @@ import { Bot, ArrowUp, Copy, Check, Pencil, Wrench, ChevronDown, ChevronRight, D
 import Link from "next/link";
 import { ChatMarkdown } from "@/components/chat-markdown";
 import { copyText } from "@/lib/utils";
+import { useLocale } from "@/i18n";
+import type { ChatMessage, ProducedFile, FileScope, UserAttachment } from "@/types/chat";
 
-// Module-level cache: timestamps are immutable once a message is created,
-// so the formatted string never needs to be recomputed for the same value.
-// Using a module-level Map avoids allocation per render and per useMemo run.
+// Module-level cache for timestamp formatting. Bounded to prevent unbounded
+// growth across long-running sessions: once the map exceeds 2000 entries we
+// drop the oldest half to keep memory usage in check.
 const _timeCache = new Map<number, string>();
-function formatTime(ts: number): string {
+const _TIME_CACHE_MAX = 2000;
+function formatTimeCached(locale: string, ts: number): string {
   let s = _timeCache.get(ts);
   if (!s) {
-    s = new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    if (_timeCache.size >= _TIME_CACHE_MAX) {
+      const keys = Array.from(_timeCache.keys());
+      for (let i = 0; i < keys.length / 2; i++) _timeCache.delete(keys[i]);
+    }
+    s = new Date(ts).toLocaleTimeString(locale as Intl.LocalesArgument, { hour: "2-digit", minute: "2-digit" });
     _timeCache.set(ts, s);
   }
   return s;
@@ -109,25 +116,6 @@ function renderContentWithDataImages(
 import { usePageHeader } from "@/components/sidebar";
 import { channelLabel } from "@/components/channel-icon";
 
-interface ProducedFile {
-  id: string;
-  path: string; // path relative to workspace
-  size?: number;
-}
-
-interface FileScope {
-  sessionId?: string;
-  projectId?: string;
-}
-
-interface UserAttachment {
-  name: string;
-  isImage: boolean;
-  // Local blob URL for instant in-bubble preview without a server round-trip.
-  // Only set on the live-send turn; reloaded history won't carry it.
-  previewUrl?: string;
-}
-
 // Built-in slash commands surfaced in the composer's `/` menu alongside
 // skills. Mirror of the dispatch table in internal/agent/slash.go — keep
 // in sync when commands are added/removed/renamed there.
@@ -150,35 +138,6 @@ const BUILTIN_COMMANDS: SlashCommand[] = [
 type SlashItem =
   | ({ kind: "command" } & SlashCommand)
   | ({ kind: "skill" } & SkillInfo);
-
-interface ChatMessage {
-  id: string;
-  role: "user" | "agent" | "tool-group";
-  content: string;
-  timestamp: number;
-  toolCalls?: { id: string; name: string; arguments: string; result?: string; metadata?: ToolResultMetadata }[];
-  files?: ProducedFile[];
-  attachments?: UserAttachment[];
-  // Optimistically-rendered steer bubble awaiting the server's persisted
-  // "steer" echo. Used only to dedup against that echo (cleared on
-  // match) — not rendered differently.
-  pendingSteer?: boolean;
-  // Assistant-side metadata (e.g. iteration-cap badge). Stamped from
-  // either the live content event's `metadata` payload or the
-  // ChatHistoryMessage.metadata on a refresh.
-  metadata?: ToolResultMetadata;
-  // IM-bridge sender identity, surfaced from session_messages metadata
-  // (set by the agent loop for Discord/Telegram/... routed turns).
-  // Present means: render an avatar + nickname header instead of an
-  // anonymous "you" bubble — the message came from a third party
-  // talking to the bot, not from the agent owner themselves.
-  sender?: {
-    name: string;
-    avatarUrl?: string;
-    id?: string;
-    channel?: string;
-  };
-}
 
 function applyTerminationMetadataToMessages(prev: ChatMessage[], meta: ToolResultMetadata, fallbackContent?: string): ChatMessage[] {
   const last = prev[prev.length - 1];
@@ -624,6 +583,7 @@ export function ChatScreen() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const { locale } = useLocale();
   // When `?actAs=<uid>` is in the URL, this chat is being opened by a
   // super_admin viewing another user's session (read-only by middleware).
   // Forces the composer into a disabled state and surfaces a banner so
@@ -2099,7 +2059,7 @@ export function ChatScreen() {
     window.history.replaceState(null, "", appPath(`/agents/${selectedAgent}/chat/${sid}/`));
   };
 
-  const formatTimeFormatted = formatTime; // module-level cached version
+  const formatTimeFormatted = (ts: number) => formatTimeCached(locale, ts);
 
   // Stable file scope object for FilesPanel — avoids a new object reference
   // on every messageElements useMemo run, allowing FilesPanel (memo-wrapped)
