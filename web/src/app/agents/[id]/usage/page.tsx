@@ -108,7 +108,7 @@ export default function AgentUsagePage() {
   const rows = data?.sessions ?? [];
 
   return (
-    <div className="p-6 space-y-6 max-w-3xl">
+    <div className="p-6 space-y-6 max-w-4xl">
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-xl font-semibold tracking-tight">{t("agent.usage.title")}</h2>

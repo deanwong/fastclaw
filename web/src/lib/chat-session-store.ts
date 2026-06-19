@@ -36,6 +36,7 @@
  */
 
 import type { TodoItem } from "./api";
+import type { ChatMessage } from "@/types/chat";
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
@@ -48,8 +49,7 @@ export type SubagentProgressState = {
 
 /** The slice of per-session state that drives React rendering. */
 export interface SessionRenderState {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  messages: any[];
+  messages: ChatMessage[];
   /** True while sendChatStream is in flight for this session. */
   sending: boolean;
   /**
@@ -342,3 +342,16 @@ class ChatSessionStoreClass {
  * without needing a component reference.
  */
 export const chatSessionStore = new ChatSessionStoreClass();
+
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", (e) => {
+    const statuses = chatSessionStore.getStatusSnapshot();
+    for (const isSending of statuses.values()) {
+      if (isSending) {
+        e.preventDefault();
+        e.returnValue = "You have active tasks running. Are you sure you want to leave?";
+        return e.returnValue;
+      }
+    }
+  });
+}

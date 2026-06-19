@@ -240,7 +240,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
     refetch();
     const onChange = (e: Event) => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const detail = (e as CustomEvent<{ agentId?: string; sessions?: any[] }>).detail;
+      const detail = (e as CustomEvent<{ agentId?: string; sessions?: any[]; appendSession?: any }>).detail;
       if (!detail || !detail.agentId || detail.agentId === activeAgentId) {
         if (detail?.sessions) {
           // chat-screen already fetched sessions and bundled the data in the
@@ -254,6 +254,20 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
               projectId: s.projectId,
             })),
           );
+        } else if (detail?.appendSession) {
+          setSessions((prev) => {
+            if (prev.some((s) => s.id === detail.appendSession.id)) return prev;
+            return [
+              {
+                id: detail.appendSession.id,
+                title: detail.appendSession.title || detail.appendSession.id,
+                thumbnailUrl: detail.appendSession.thumbnailUrl,
+                channel: detail.appendSession.channel,
+                projectId: detail.appendSession.projectId,
+              },
+              ...prev,
+            ];
+          });
         } else {
           refetch();
         }

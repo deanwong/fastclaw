@@ -135,7 +135,7 @@ export default function AgentProfilePanel() {
 
   if (loading) {
     return (
-      <div className="p-6 max-w-3xl space-y-4">
+      <div className="p-6 max-w-4xl space-y-4">
         <Skeleton className="h-8 w-32" />
         <Skeleton className="h-20 w-full" />
         <Skeleton className="h-12 w-full" />
@@ -146,7 +146,7 @@ export default function AgentProfilePanel() {
 
   if (!agent) {
     return (
-      <div className="p-6 max-w-3xl">
+      <div className="p-6 max-w-4xl">
     <p className="text-sm text-muted-foreground">{t("agent.profile.notFound")}</p>
       </div>
     );
@@ -160,7 +160,7 @@ export default function AgentProfilePanel() {
     apiURL(`/api/agents/${agent.id}/files/avatar.png${avatarBust ? `?v=${avatarBust}` : ""}`);
 
   return (
-    <div className="p-6 max-w-3xl space-y-6">
+    <div className="p-6 max-w-4xl space-y-6">
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-2xl font-semibold tracking-tight">{t("agent.profile.title")}</h2>

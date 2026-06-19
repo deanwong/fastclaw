@@ -133,10 +133,20 @@ function ProjectSessionList({
             >
               <div className="flex-1 truncate leading-tight py-0.5">{s.title || s.id}</div>
               {isSending && (
-                <span
-                  aria-label="Running"
-                  className="shrink-0 h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse mr-1"
-                />
+                <div className="flex shrink-0 items-center justify-center gap-[3px] ml-1.5 mr-1" aria-label="Running">
+                  <span
+                    className="typing-dot h-[5px] w-[5px] rounded-full bg-emerald-500/80"
+                    style={{ animationDelay: "0ms" }}
+                  />
+                  <span
+                    className="typing-dot h-[5px] w-[5px] rounded-full bg-emerald-500/80"
+                    style={{ animationDelay: "200ms" }}
+                  />
+                  <span
+                    className="typing-dot h-[5px] w-[5px] rounded-full bg-emerald-500/80"
+                    style={{ animationDelay: "400ms" }}
+                  />
+                </div>
               )}
             </SidebarMenuSubButton>
             <ChatRowActions

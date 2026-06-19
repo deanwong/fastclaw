@@ -240,15 +240,23 @@ function SessionRow({
           <ChannelIcon channel={session.channel} />
         )}
         <div className="flex-1 truncate leading-tight py-0.5">{session.title || session.id}</div>
-        {/* Streaming status dot — visible when this session has an
-            in-flight sendChatStream, even if the user has switched to
-            a different session. A subtle pulse animation so it reads
-            as "live" without being distracting. */}
+        {/* Streaming status dot — replaced single dot with three "thinking" dots
+            so it reads more clearly as live generation rather than a warning badge. */}
         {isSending && (
-          <span
-            aria-label="Running"
-            className="shrink-0 h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse mr-1"
-          />
+          <div className="flex shrink-0 items-center justify-center gap-[3px] ml-1.5 mr-1" aria-label="Running">
+            <span
+              className="typing-dot h-[5px] w-[5px] rounded-full bg-emerald-500/80"
+              style={{ animationDelay: "0ms" }}
+            />
+            <span
+              className="typing-dot h-[5px] w-[5px] rounded-full bg-emerald-500/80"
+              style={{ animationDelay: "200ms" }}
+            />
+            <span
+              className="typing-dot h-[5px] w-[5px] rounded-full bg-emerald-500/80"
+              style={{ animationDelay: "400ms" }}
+            />
+          </div>
         )}
       </SidebarMenuButton>
       <ChatRowActions

@@ -9,6 +9,7 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from "@/components/ui/sidebar";
+import { Skeleton } from "@/components/ui/skeleton";
 import { appPath, routePath } from "@/lib/base-path";
 
 // ─── Platform keep-alive routing ──────────────────────────────────────────────
@@ -24,16 +25,30 @@ import { appPath, routePath } from "@/lib/base-path";
 // only pulled in when a user actually visits that section, keeping the initial
 // bundle lean.
 
-const OverviewPage      = dynamic(() => import("@/app/overview/page"),     { ssr: false });
-const AgentsListPage    = dynamic(() => import("@/app/agents/page"),       { ssr: false });
-const ModelsPage        = dynamic(() => import("@/app/models/page"),       { ssr: false });
-const GroupsPage        = dynamic(() => import("@/app/groups/page"),       { ssr: false });
-const SkillsPage        = dynamic(() => import("@/app/skills/page"),       { ssr: false });
-const ToolsPage         = dynamic(() => import("@/app/tools/page"),        { ssr: false });
-const AdminUsersPage    = dynamic(() => import("@/app/admin/users/page"),  { ssr: false });
-const AdminChatsPage    = dynamic(() => import("@/app/admin/chats/page"),  { ssr: false });
-const AdminUsagePage    = dynamic(() => import("@/app/admin/usage/page"),  { ssr: false });
-const ApiKeysPage       = dynamic(() => import("@/app/apikeys/page"),      { ssr: false });
+function PageSkeleton() {
+  return (
+    <div className="p-6 space-y-6 max-w-5xl mx-auto">
+      <div>
+        <Skeleton className="h-8 w-48" />
+        <Skeleton className="h-4 w-64 mt-2" />
+      </div>
+      <div className="mt-6 flex flex-col gap-4">
+        <Skeleton className="h-[250px] w-full" />
+      </div>
+    </div>
+  );
+}
+
+const OverviewPage      = dynamic(() => import("@/app/overview/page"),     { ssr: false, loading: () => <PageSkeleton /> });
+const AgentsListPage    = dynamic(() => import("@/app/agents/page"),       { ssr: false, loading: () => <PageSkeleton /> });
+const ModelsPage        = dynamic(() => import("@/app/models/page"),       { ssr: false, loading: () => <PageSkeleton /> });
+const GroupsPage        = dynamic(() => import("@/app/groups/page"),       { ssr: false, loading: () => <PageSkeleton /> });
+const SkillsPage        = dynamic(() => import("@/app/skills/page"),       { ssr: false, loading: () => <PageSkeleton /> });
+const ToolsPage         = dynamic(() => import("@/app/tools/page"),        { ssr: false, loading: () => <PageSkeleton /> });
+const AdminUsersPage    = dynamic(() => import("@/app/admin/users/page"),  { ssr: false, loading: () => <PageSkeleton /> });
+const AdminChatsPage    = dynamic(() => import("@/app/admin/chats/page"),  { ssr: false, loading: () => <PageSkeleton /> });
+const AdminUsagePage    = dynamic(() => import("@/app/admin/usage/page"),  { ssr: false, loading: () => <PageSkeleton /> });
+const ApiKeysPage       = dynamic(() => import("@/app/apikeys/page"),      { ssr: false, loading: () => <PageSkeleton /> });
 
 /** Maps canonical (trailing-slash) path → React component. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

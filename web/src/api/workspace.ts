@@ -1,0 +1,83 @@
+/**
+ * api/workspace.ts — Agent workspace file listing, reveal, and URL builder.
+ */
+import { apiURL } from "@/lib/base-path";
+import { apiFetch } from "./core";
+
+export interface WorkspaceFile {
+  id: string;
+  path: string;
+  logicalPath?: string;
+  displayName?: string;
+  scopeKind?: string;
+  contentType?: string;
+  size: number;
+  modTime: number;
+}
+
+/**
+ * revealAgentWorkspace opens the workspace folder in the operator's
+ * native file browser (Finder/Explorer/xdg-open).
+ * Self-hosted only — hosted deployments return 403.
+ */
+export async function revealAgentWorkspace(
+  agentId: string,
+  sessionId?: string,
+  projectId?: string,
+): Promise<{ ok: boolean; path?: string; error?: string }> {
+  const params = new URLSearchParams();
+  if (sessionId) params.set("sessionId", sessionId);
+  if (projectId) params.set("projectId", projectId);
+  const qs = params.toString();
+  try {
+    const res = await apiFetch(
+      `/api/agents/${encodeURIComponent(agentId)}/workspace/reveal${qs ? "?" + qs : ""}`,
+      { method: "POST" },
+    );
+    const data = await res.json().catch(() => ({}));
+    return { ok: true, path: data.path as string };
+  } catch (e) {
+    const err = e as Error & { status?: number };
+    return { ok: false, error: err.message || `HTTP ${err.status ?? "?"}` };
+  }
+}
+
+export async function listAgentFiles(
+  agentId: string,
+  sessionId?: string,
+  projectId?: string,
+): Promise<WorkspaceFile[]> {
+  const params = new URLSearchParams();
+  if (sessionId) params.set("sessionId", sessionId);
+  if (projectId) params.set("projectId", projectId);
+  const qs = params.toString();
+  const res = await apiFetch(
+    `/api/agents/${encodeURIComponent(agentId)}/files${qs ? "?" + qs : ""}`,
+  );
+  if (!res.ok) return [];
+  const data = await res.json();
+  return (data.files || []) as WorkspaceFile[];
+}
+
+/**
+ * fileUrl builds a same-origin URL to a workspace file.
+ * Deliberately carries NO bearer token — the web UI is same-origin and
+ * authenticates via session cookie, so embedding a token in the URL
+ * would leak it via Referer and browser history.
+ */
+export function fileUrl(
+  agentId: string,
+  fileIdOrPath: string,
+  download = false,
+  opts?: { sessionId?: string; projectId?: string },
+): string {
+  const encoded = encodeURIComponent(fileIdOrPath);
+  const params = new URLSearchParams();
+  if (download) params.set("download", "1");
+  if (opts?.sessionId) params.set("sessionId", opts.sessionId);
+  if (opts?.projectId) params.set("projectId", opts.projectId);
+  const qs = params.toString();
+  return apiURL(
+    `/api/agents/${agentId}/files/${encoded}${qs ? "?" + qs : ""}`,
+  );
+}
