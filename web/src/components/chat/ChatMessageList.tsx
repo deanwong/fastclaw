@@ -143,7 +143,6 @@ export interface ChatMessageListProps {
   agentId: string;
   sessionId: string;
   projectId?: string;
-  streamingMsgId: string | null;
   pendingPlanId: string | null;
   copiedId: string | null;
   sending: boolean;
@@ -170,7 +169,6 @@ export const ChatMessageList = memo(function ChatMessageList({
   agentId,
   sessionId,
   projectId,
-  streamingMsgId,
   pendingPlanId,
   copiedId,
   sending,
@@ -267,7 +265,6 @@ export const ChatMessageList = memo(function ChatMessageList({
               msg={syntheticMsg}
               agentId={agentId}
               sessionId={sessionId}
-              streamingMsgId={streamingMsgId}
               pendingPlanId={pendingPlanId}
               copiedId={copiedId}
               sending={sending}
@@ -293,7 +290,6 @@ export const ChatMessageList = memo(function ChatMessageList({
             msg={item.msg}
             agentId={agentId}
             sessionId={sessionId}
-            streamingMsgId={streamingMsgId}
             pendingPlanId={pendingPlanId}
             copiedId={copiedId}
             sending={sending}
@@ -316,7 +312,6 @@ export const ChatMessageList = memo(function ChatMessageList({
       agentId,
       sessionId,
       subagentProgress,
-      streamingMsgId,
       pendingPlanId,
       copiedId,
       sending,

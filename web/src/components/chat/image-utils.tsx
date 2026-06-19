@@ -1,13 +1,21 @@
 "use client";
 
-import React from "react";
-
 /**
- * chat/image-utils.tsx — Data-URL inline image utilities.
- * Extracted from chat-screen.tsx.
+ * chat/image-utils.tsx — Data-URL image extraction utilities.
+ *
+ * `splitDataImages` is used in ChatMessageList.computeRenderItems to scan
+ * tool-call result strings and "float up" any base64 images into the
+ * `attachedImages` header of the next agent bubble.  This is a pre-processing
+ * step that runs on raw text before it reaches a parser, intentionally kept
+ * separate from the rendering layer.
+ *
+ * The old `renderContentWithDataImages` function (which used splitDataImages
+ * to split content and render multiple <ChatMarkdown> instances) has been
+ * removed in Phase 4.  Inline data-URL images inside agent message content
+ * are now handled entirely within ChatMarkdown via the remarkDataImage AST
+ * plugin and the custom `img` component renderer — no string pre-processing
+ * required on the render path.
  */
-
-import { ChatMarkdown } from "@/components/chat-markdown";
 
 export function splitDataImages(s: string): Array<{ type: "text"; text: string } | { type: "image"; alt: string; src: string }> {
   // Fast path: avoid regex setup when there are no inline data images.
@@ -38,45 +46,5 @@ export function splitDataImages(s: string): Array<{ type: "text"; text: string }
   }
   if (lastIdx < s.length) out.push({ type: "text", text: s.slice(lastIdx) });
   return out;
-}
-
-// Models sometimes emit markdown images with a line break between `]` and
-// `(`, or with very long base64 destinations that some commonmark parsers
-// give up on. Rather than fight the markdown parser, extract
-// `![alt](data:image/...)` (tolerating whitespace/newlines between `]`
-// and `(`) and render those as native <img>, letting ChatMarkdown
-// handle everything else. Returns null if no data-URL images are present
-// so the caller can fall through to a plain ChatMarkdown render.
-// When `suppressAllInlineImages` is true, every data-URL image inside
-// the content is dropped (used when the bubble has tool-output images
-// already attached at the top — the model often re-embeds an image in
-// its reply, and because LLMs can't reproduce base64 verbatim the
-// re-embedded bytes are either a duplicate we already showed or a
-// hallucination that renders as a different picture). `surfacedSrcs`
-// provides a narrower exact-src match for cases where nothing is
-// attached to this bubble but a prior bubble showed the same bytes.
-export function renderContentWithDataImages(
-  content: string,
-  surfacedSrcs?: ReadonlySet<string>,
-  suppressAllInlineImages?: boolean,
-  agentId?: string,
-  sessionId?: string,
-): React.ReactNode | null {
-  const parts = splitDataImages(content);
-  if (!parts.some((p) => p.type === "image")) return null;
-  return (
-    <>
-      {parts.map((p, i) => {
-        if (p.type === "image") {
-          if (suppressAllInlineImages || surfacedSrcs?.has(p.src)) return null;
-          return (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img key={i} src={p.src} alt={p.alt} className="rounded-lg max-w-full h-auto my-2" />
-          );
-        }
-        return <ChatMarkdown key={i} text={p.text} agentId={agentId} sessionId={sessionId} />;
-      })}
-    </>
-  );
 }
 

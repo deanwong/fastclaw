@@ -13,7 +13,6 @@ import {
   X,
 } from "lucide-react";
 import { ChatMarkdown } from "@/components/chat-markdown";
-import { renderContentWithDataImages } from "@/components/chat/image-utils";
 import { FilesPanel } from "@/components/chat/FilesPanel";
 import type { ChatMessage, FileScope } from "@/types/chat";
 
@@ -26,7 +25,6 @@ export interface ChatMessageBubbleProps {
   msg: ChatMessage;
   agentId: string;
   sessionId: string;
-  streamingMsgId: string | null;
   pendingPlanId: string | null;
   copiedId: string | null;
   sending: boolean;
@@ -52,7 +50,6 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   msg,
   agentId,
   sessionId,
-  streamingMsgId,
   pendingPlanId,
   copiedId,
   sending,
@@ -162,21 +159,18 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
               </div>
             )}
 
-          {/* Content: always use ChatMarkdown with image handling (Streamdown handles streaming seamlessly) */}
+          {/* Content: ChatMarkdown handles data-URL images inline via the
+              remarkDataImage AST plugin + custom img component.  The
+              surfacedSrcs / suppressAllInlineImages props drive suppression
+              of images already shown as attachedImages at the bubble top. */}
           {msg.content && (
-            renderContentWithDataImages(
-              msg.content,
-              surfacedSrcs,
-              attachedImages.length > 0,
-              agentId,
-              sessionId,
-            ) ?? (
-              <ChatMarkdown
-                text={msg.content}
-                agentId={agentId}
-                sessionId={sessionId}
-              />
-            )
+            <ChatMarkdown
+              text={msg.content}
+              agentId={agentId}
+              sessionId={sessionId}
+              surfacedSrcs={surfacedSrcs}
+              suppressAllInlineImages={attachedImages.length > 0}
+            />
           )}
 
           {/* Iteration cap badge */}

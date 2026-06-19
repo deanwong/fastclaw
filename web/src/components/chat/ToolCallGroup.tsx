@@ -3,7 +3,6 @@
 import { memo, useState } from "react";
 import { Wrench, Check, ChevronDown, ChevronRight, ShieldCheck } from "lucide-react";
 import { ChatMarkdown } from "@/components/chat-markdown";
-import { renderContentWithDataImages } from "./image-utils";
 import type { ChatMessage } from "@/types/chat";
 
 export const ToolCallGroup = memo(function ToolCallGroup({ msg, agentId, sessionId, nested = false, roundIndex, subagentProgress }: { msg: ChatMessage; agentId: string; sessionId: string; nested?: boolean; roundIndex?: number; subagentProgress?: { iteration?: number; max?: number; phase?: "thinking" | "running" | "final-delivery" | "done"; tools?: string[] } | null }) {
@@ -35,9 +34,7 @@ export const ToolCallGroup = memo(function ToolCallGroup({ msg, agentId, session
       {/* Content before tools */}
       {msg.content && (
         <div className="w-full rounded-[22px] rounded-bl-md bg-[#f1f3f4] px-4 py-3 ring-1 ring-border/50 dark:bg-muted">
-          {renderContentWithDataImages(msg.content, undefined, false, agentId, sessionId) ?? (
-            <ChatMarkdown text={msg.content} agentId={agentId} sessionId={sessionId} />
-          )}
+          <ChatMarkdown text={msg.content} agentId={agentId} sessionId={sessionId} />
         </div>
       )}
       {/* Collapsed tool group summary */}

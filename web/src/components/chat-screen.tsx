@@ -1029,7 +1029,6 @@ export function ChatScreen() {
             agentId={selectedAgent}
             sessionId={sessionId}
             projectId={urlProjectId}
-            streamingMsgId={streamingMsgId}
             pendingPlanId={pendingPlanId}
             copiedId={copiedId}
             sending={sending}

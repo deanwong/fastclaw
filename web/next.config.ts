@@ -1,4 +1,14 @@
 import type { NextConfig } from "next";
+import bundleAnalyzer from "@next/bundle-analyzer";
+
+// Bundle analyzer: run with `pnpm build:analyze` to generate
+// .next/analyze/client.html and .next/analyze/nodejs.html
+const withBundleAnalyzer = bundleAnalyzer({
+  enabled: process.env.ANALYZE === "true",
+  // Do not auto-open browser — analysis is typically run in CI or redirected
+  // to a file; opening a browser tab in those contexts is unhelpful.
+  openAnalyzer: false,
+});
 
 function normalizeBasePath(raw?: string): string {
   const trimmed = (raw || "").trim();
@@ -20,4 +30,4 @@ const nextConfig: NextConfig = {
   },
 };
 
-export default nextConfig;
+export default withBundleAnalyzer(nextConfig);

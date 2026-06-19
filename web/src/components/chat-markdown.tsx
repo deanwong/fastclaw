@@ -1,49 +1,124 @@
 "use client";
 
+/**
+ * chat-markdown.tsx
+ *
+ * The single Markdown rendering primitive for all chat bubbles and file
+ * previews. It wraps Streamdown (a streaming-aware superset of react-markdown)
+ * and adds:
+ *
+ *  • Shiki syntax highlighting  (@streamdown/code)
+ *  • Mermaid diagrams           (@streamdown/mermaid)
+ *  • KaTeX math                 (@streamdown/math)
+ *  • CJK line-breaking + IM newlines  (@streamdown/cjk + remark-breaks)
+ *  • Inline data-URL image handling   (remarkDataImage AST plugin)
+ *
+ * LAZY-LOADING STRATEGY (Phase 4 bundle optimisation)
+ * ────────────────────────────────────────────────────
+ * Shiki (~900 KB unpacked), Mermaid (~1.2 MB), and KaTeX (~650 KB) are heavy
+ * and not needed on the initial page load — they only matter after the user
+ * opens a chat and the agent has produced a response.  We therefore split them
+ * into a separate async chunk:
+ *
+ *   • cjk + remark-breaks + remarkDataImage  →  always sync (lightweight)
+ *   • code + mermaid + math                  →  loaded once, asynchronously,
+ *                                               via a module-level singleton
+ *
+ * The singleton (`_heavyPlugins`) means the dynamic import fires exactly once
+ * per browser session and the result is shared across every ChatMarkdown
+ * instance.  Loading begins eagerly via `requestIdleCallback` / `setTimeout`
+ * at module evaluation time, so the chunk is typically cached before the first
+ * agent response arrives.
+ *
+ * Visual behaviour: initial render uses basic typography (CJK-aware, correct
+ * line breaks).  Within ~100 ms the heavy chunk arrives and Streamdown upgrades
+ * to full syntax-highlighted code, rendered mermaid, and typeset math — a
+ * transition invisible in practice because API latency dwarfs chunk load time.
+ */
+
 import {
+  useCallback,
+  useEffect,
   useMemo,
+  useRef,
+  useState,
   type ComponentProps,
   type MouseEvent as ReactMouseEvent,
   type WheelEvent as ReactWheelEvent,
 } from "react";
 import { Streamdown, defaultUrlTransform, type Components, type UrlTransform } from "streamdown";
-import { createCodePlugin } from "@streamdown/code";
-import { mermaid } from "@streamdown/mermaid";
-import { math } from "@streamdown/math";
 import { cjk } from "@streamdown/cjk";
 import remarkBreaks from "remark-breaks";
+import { remarkDataImage, DATA_IMAGE_ATTR, DATA_IMAGE_VALUE } from "@/components/chat/remark-data-image";
 import { fileUrl } from "@/lib/api";
 import { ExternalAnchor } from "@/components/markdown-link";
 
-// Streamdown 2.x splits rendering features into opt-in plugins. Without these,
-// fenced code lands as an unstyled <pre> (no highlight), ```mermaid stays as
-// text, $math$ doesn't resolve, and long CJK runs break awkwardly. Shiki theme
-// stays on github-light / github-dark; the surrounding `dark:` context picks
-// the side. Ported from fleet's MarkdownText.
-const code = createCodePlugin({ themes: ["github-light", "github-dark"] });
-
-// remark-breaks turns a single newline into <br>, which chat messages rely on
-// (IM-style line breaks). It MUST run AFTER remarkGfm: run it before and it
-// rewrites the newlines between table rows into <br>, so remarkGfm never sees a
-// table and every table silently degrades to plain text. Streamdown runs the
-// top-level `remarkPlugins` prop BEFORE gfm, so we inject it into the cjk
-// plugin's `remarkPluginsAfter` slot, which runs post-gfm. (Verified end-to-end:
-// via the prop → no <table>; via remarkPluginsAfter → <table> + <br> both render.)
-const cjkWithBreaks = { ...cjk, remarkPluginsAfter: [...cjk.remarkPluginsAfter, remarkBreaks] };
-const streamdownPlugins = { code, mermaid, math, cjk: cjkWithBreaks };
-
-// Strip the `node` prop Streamdown injects into custom components before it
-// reaches the DOM <a> (React warns on the unknown attribute), then defer to
-// ExternalAnchor for the cross-origin target="_blank" behavior.
-const components: Components = {
-  a: ({ node, ...props }: ComponentProps<"a"> & { node?: unknown }) => {
-    void node;
-    return <ExternalAnchor {...props} />;
-  },
+// ── Lightweight plugins (always sync) ────────────────────────────────────────
+//
+// remark-breaks MUST run AFTER remark-gfm (to avoid mangling table rows into
+// <br>); remarkDataImage goes in the same post-gfm slot so it sees the fully-
+// parsed AST.  Streamdown evaluates `remarkPluginsAfter` post-gfm exactly for
+// this purpose.
+const cjkWithExtras = {
+  ...cjk,
+  remarkPluginsAfter: [
+    ...cjk.remarkPluginsAfter,
+    remarkBreaks,
+    remarkDataImage,
+  ],
 };
 
-// Prose typography tuned for chat density (heading sizes, tight spacing),
-// mirroring the former CHAT_PROSE_CLASS. The bulky overrides that flatten
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const BASE_PLUGINS: Record<string, any> = { cjk: cjkWithExtras };
+
+// ── Heavy plugins (async, module-level singleton) ─────────────────────────────
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type HeavyPluginSet = Record<string, any>;
+let _heavyPlugins: HeavyPluginSet | null = null;
+let _heavyLoading = false;
+const _heavyListeners: Set<() => void> = new Set();
+
+function _notifyHeavyReady() {
+  for (const cb of _heavyListeners) cb();
+  _heavyListeners.clear();
+}
+
+function _startHeavyLoad() {
+  if (_heavyLoading || _heavyPlugins) return;
+  _heavyLoading = true;
+  // Dynamic imports — each becomes its own webpack split chunk so the browser
+  // downloads them in parallel and they are absent from the initial JS bundle.
+  Promise.all([
+    import("@streamdown/code"),
+    import("@streamdown/mermaid"),
+    import("@streamdown/math"),
+  ])
+    .then(([codeModule, mermaidModule, mathModule]) => {
+      _heavyPlugins = {
+        code: codeModule.createCodePlugin({ themes: ["github-light", "github-dark"] }),
+        mermaid: mermaidModule.mermaid,
+        math: mathModule.math,
+      };
+      _notifyHeavyReady();
+    })
+    .catch(() => {
+      _heavyLoading = false; // Allow retry on next mount
+    });
+}
+
+// Begin loading eagerly — deferred to after first paint.
+if (typeof window !== "undefined") {
+  if (typeof requestIdleCallback !== "undefined") {
+    requestIdleCallback(_startHeavyLoad);
+  } else {
+    setTimeout(_startHeavyLoad, 0);
+  }
+}
+
+// ── Prose class ───────────────────────────────────────────────────────────────
+
+// Typography tuned for chat density. The bulky overrides that flatten
 // Streamdown's card chrome live in globals.css under the `.chat-md` class.
 const PROSE_CLASS =
   "chat-md text-sm leading-relaxed prose prose-sm max-w-none dark:prose-invert min-w-0 break-words " +
@@ -56,36 +131,56 @@ const PROSE_CLASS =
   "prose-th:py-1 prose-th:px-2 prose-td:py-1 prose-td:px-2 prose-td:leading-snug " +
   "prose-hr:my-3";
 
+// ── Component ─────────────────────────────────────────────────────────────────
+
 /**
- * ChatMarkdown is the single markdown rendering primitive for chat bubbles and
- * file previews. It wraps Streamdown (a streaming-aware superset of
- * react-markdown) so chat content gains Shiki code highlighting, KaTeX math,
- * Mermaid diagrams, and CJK-aware line breaking.
+ * ChatMarkdown renders Markdown with full plugin support.
  *
- * Pass `agentId` (+ `sessionId`) for agent chat bubbles so the sandbox
- * `/workspace/<name>` paths the model emits resolve to the authenticated file
- * API; omit them for file previews / the standalone chat page where there's no
- * workspace to map.
+ * Optional data-image suppression props:
+ *  - `suppressAllInlineImages = true`  drop every inline data-URL image
+ *    (used when the bubble already shows it as an `attachedImage` header).
+ *  - `surfacedSrcs`  drop only the exact src strings already shown elsewhere.
  */
 export function ChatMarkdown({
   text,
   agentId,
   sessionId,
+  surfacedSrcs,
+  suppressAllInlineImages,
 }: {
   text: string;
   agentId?: string;
   sessionId?: string;
+  surfacedSrcs?: ReadonlySet<string>;
+  suppressAllInlineImages?: boolean;
 }) {
-  // Build the URL transform once per agent/session. A stable identity keeps
-  // Streamdown (a memo component) from re-rendering on every streamed keystroke,
-  // which a fresh inline function each render would defeat.
+  // ── Heavy plugin loading ───────────────────────────────────────────────────
+  const [heavyReady, setHeavyReady] = useState(() => _heavyPlugins !== null);
+
+  useEffect(() => {
+    if (_heavyPlugins) {
+      if (!heavyReady) setHeavyReady(true);
+      return;
+    }
+    const notify = () => setHeavyReady(true);
+    _heavyListeners.add(notify);
+    _startHeavyLoad(); // Ensure loading (may already be in-flight).
+    return () => { _heavyListeners.delete(notify); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const activePlugins = useMemo<Record<string, any>>(() => {
+    if (!heavyReady || !_heavyPlugins) return BASE_PLUGINS;
+    return { ...BASE_PLUGINS, ..._heavyPlugins };
+  }, [heavyReady]);
+
+  // ── URL transform ──────────────────────────────────────────────────────────
   const urlTransform = useMemo<UrlTransform>(() => {
     return (url, key, node) => {
-      // Inline base64 images pass through (the default transform strips data:).
+      // Data-URL images pass through — default transform strips `data:`.
       if (key === "src" && url.startsWith("data:image/")) return url;
-      // Remap sandbox workspace refs for both markdown images and links.
-      // Some model output (or markdown normalization) drops the leading slash
-      // and emits `workspace/foo.zip`, so accept both forms.
+      // Remap sandbox `/workspace/<name>` paths to the authenticated file API.
       if (agentId && (key === "src" || key === "href")) {
         let rel: string | null = null;
         if (url.startsWith("/workspace/")) rel = url.slice("/workspace/".length);
@@ -98,39 +193,94 @@ export function ChatMarkdown({
     };
   }, [agentId, sessionId]);
 
-  // Click anywhere on a mermaid diagram → fullscreen. Streamdown renders a
-  // hidden fullscreen toggle inside the block; we delegate the click to it.
-  function onMermaidClick(e: ReactMouseEvent<HTMLDivElement>) {
+  // ── Data-image suppression (via ref for stable closure) ───────────────────
+  const dataImageOptsRef = useRef({ surfacedSrcs, suppressAllInlineImages });
+  dataImageOptsRef.current = { surfacedSrcs, suppressAllInlineImages };
+
+  // ── Components ─────────────────────────────────────────────────────────────
+  const components = useMemo<Components>(
+    () => ({
+      // Strip the `node` prop before it reaches the DOM.
+      a: ({ node, ...props }: ComponentProps<"a"> & { node?: unknown }) => {
+        void node;
+        return <ExternalAnchor {...props} />;
+      },
+
+      /**
+       * Custom <img> renderer.
+       *
+       * Data-URL images (flagged by remarkDataImage via DATA_IMAGE_ATTR, or
+       * detected by inspecting `src` as a belt-and-suspenders fallback) are
+       * routed through the suppression logic before rendering.
+       *
+       * Regular file-based images render normally with prose styles.
+       */
+      img: ({
+        node,
+        src,
+        alt,
+        ...props
+      }: ComponentProps<"img"> & { node?: unknown }) => {
+        void node;
+
+        const isDataUrl =
+          (props as Record<string, unknown>)[DATA_IMAGE_ATTR] === DATA_IMAGE_VALUE ||
+          (typeof src === "string" && src.startsWith("data:image/"));
+
+        if (isDataUrl) {
+          const { surfacedSrcs: srcs, suppressAllInlineImages: suppressAll } =
+            dataImageOptsRef.current;
+          if (suppressAll || (typeof src === "string" && srcs?.has(src))) {
+            // Suppress: already shown as attachedImage or in a prior bubble.
+            return null;
+          }
+          // eslint-disable-next-line @next/next/no-img-element
+          return (
+            <img
+              src={src}
+              alt={alt ?? ""}
+              className="rounded-lg max-w-full h-auto my-2"
+            />
+          );
+        }
+
+        // eslint-disable-next-line @next/next/no-img-element
+        return <img src={src} alt={alt ?? ""} {...props} />;
+      },
+    }),
+    // Empty deps: opts are accessed via ref; components object stays stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  // ── Mermaid helpers ────────────────────────────────────────────────────────
+  const onMermaidClick = useCallback((e: ReactMouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
     if (target.closest("button, a")) return;
     target
       .closest<HTMLElement>("[data-streamdown=mermaid-block]")
       ?.querySelector<HTMLButtonElement>('button[title*="ull" i], button[aria-label*="ull" i]')
       ?.click();
-  }
+  }, []);
 
-  // mermaid.js attaches a {passive:false} wheel listener that preventDefaults
-  // and would swallow chat scrolling. Catch the wheel in CAPTURE phase and
-  // stopPropagation so mermaid's handler never sees it.
-  function onWheelCapture(e: ReactWheelEvent<HTMLDivElement>) {
+  const onWheelCapture = useCallback((e: ReactWheelEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest("[data-streamdown=mermaid-block]")) {
       e.stopPropagation();
     }
-  }
+  }, []);
 
   return (
     <div className={PROSE_CLASS} onClick={onMermaidClick} onWheelCapture={onWheelCapture}>
       <Streamdown
         parseIncompleteMarkdown
-        plugins={streamdownPlugins}
+        plugins={activePlugins}
         urlTransform={urlTransform}
         components={components}
         controls={{
           table: true,
           code: true,
           // Minimal inline mermaid: no pan/zoom (intercepts wheel, blocks chat
-          // scroll), no copy/download clutter. Keep fullscreen — clicking the
-          // block triggers it (onMermaidClick); the modal re-enables pan/zoom.
+          // scroll), no copy/download clutter. Keep fullscreen.
           mermaid: { panZoom: false, copy: false, download: false, fullscreen: true },
         }}
       >
