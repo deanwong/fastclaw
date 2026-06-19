@@ -55,7 +55,10 @@ export default function AdminUsagePage() {
     let aborted = false;
     (async () => {
       try {
-        const [u, a] = await Promise.all([adminListUsers(), adminListAgents()]);
+        const [u, a] = await Promise.all([
+          adminListUsers({ limit: 200 }),
+          adminListAgents(),
+        ]);
         if (aborted) return;
         const um: Record<string, string> = {};
         for (const row of u.users ?? []) {

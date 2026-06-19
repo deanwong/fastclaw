@@ -1648,6 +1648,50 @@ func (d *DBStore) ph(n int) string {
 	return "?"
 }
 
+func normalizePaging(opts PagingOptions, defaultLimit int) PagingOptions {
+	if defaultLimit <= 0 {
+		defaultLimit = 50
+	}
+	if opts.Limit <= 0 {
+		opts.Limit = defaultLimit
+	}
+	if opts.Offset < 0 {
+		opts.Offset = 0
+	}
+	return opts
+}
+
+func queryPage[T any](ctx context.Context, db *sql.DB, ph func(int) string, baseSQL, orderSQL string, args []any, opts PagingOptions, scan func(*sql.Rows) (T, error)) ([]T, int, error) {
+	var total int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM ("+baseSQL+") AS page_count", args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	limitParam := len(args) + 1
+	offsetParam := len(args) + 2
+	queryArgs := append(append([]any{}, args...), opts.Limit, opts.Offset)
+	rows, err := db.QueryContext(ctx,
+		fmt.Sprintf("%s %s LIMIT %s OFFSET %s", baseSQL, orderSQL, ph(limitParam), ph(offsetParam)),
+		queryArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	out := make([]T, 0, opts.Limit)
+	for rows.Next() {
+		rec, err := scan(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
+}
+
 func normalizeAgentRecord(ag *AgentRecord) {
 	if ag == nil {
 		return
@@ -1844,6 +1888,28 @@ func (d *DBStore) ListUsers(ctx context.Context) ([]UserRecord, error) {
 		out = append(out, *u)
 	}
 	return out, rows.Err()
+}
+
+func (d *DBStore) ListUsersPage(ctx context.Context, opts ListUsersOptions) ([]UserRecord, int, error) {
+	paging := normalizePaging(PagingOptions{Limit: opts.Limit, Offset: opts.Offset}, 50)
+
+	where := ""
+	args := []any{}
+	if !opts.IncludeAppUsers {
+		where = fmt.Sprintf(" WHERE role <> %s", d.ph(1))
+		args = append(args, "app_user")
+	}
+
+	return queryPage(ctx, d.db, d.ph,
+		`SELECT `+userColumns+` FROM users`+where,
+		`ORDER BY created_at DESC, id DESC`,
+		args, paging, func(rows *sql.Rows) (UserRecord, error) {
+			u, err := scanUser(rows)
+			if err != nil {
+				return UserRecord{}, err
+			}
+			return *u, nil
+		})
 }
 
 func (d *DBStore) UpdateUser(ctx context.Context, u *UserRecord) error {
@@ -2585,6 +2651,30 @@ func (d *DBStore) ListSessionOwnerPairs(ctx context.Context) ([]SessionOwnerPair
 		pairs = append(pairs, p)
 	}
 	return pairs, rows.Err()
+}
+
+func (d *DBStore) ListAdminChatSessionsPage(ctx context.Context, opts PagingOptions) ([]AdminChatSessionRecord, int, error) {
+	paging := normalizePaging(opts, 50)
+	baseSQL := `SELECT
+		s.session_key, s.channel, s.account_id, s.chat_id, s.project_id, s.title, s.message_count, s.updated_at,
+		s.user_id, s.agent_id, a.name, COALESCE(u.username, ''), COALESCE(u.display_name, ''), COALESCE(u.email, '')
+		FROM sessions s
+		JOIN agents a ON a.id = s.agent_id
+		LEFT JOIN users u ON u.id = s.user_id
+		WHERE s.user_id <> '' AND s.agent_id <> ''`
+
+	return queryPage(ctx, d.db, d.ph, baseSQL,
+		`ORDER BY s.updated_at DESC, s.session_key DESC`,
+		nil, paging, func(rows *sql.Rows) (AdminChatSessionRecord, error) {
+			var rec AdminChatSessionRecord
+			if err := rows.Scan(
+				&rec.Key, &rec.Channel, &rec.AccountID, &rec.ChatID, &rec.ProjectID, &rec.Title, &rec.MessageCount, &rec.UpdatedAt,
+				&rec.UserID, &rec.AgentID, &rec.AgentName, &rec.OwnerUsername, &rec.OwnerDisplayName, &rec.OwnerEmail,
+			); err != nil {
+				return AdminChatSessionRecord{}, err
+			}
+			return rec, nil
+		})
 }
 
 // LookupSessionTriple is ResolveActiveSessionKey's inverse: given a

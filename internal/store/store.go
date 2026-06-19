@@ -33,6 +33,7 @@ type Store interface {
 	GetExternalIdentityByUser(ctx context.Context, provider, userID string) (*ExternalIdentityRecord, error)
 	UpsertExternalIdentity(ctx context.Context, rec *ExternalIdentityRecord) error
 	ListUsers(ctx context.Context) ([]UserRecord, error)
+	ListUsersPage(ctx context.Context, opts ListUsersOptions) ([]UserRecord, int, error)
 	UpdateUser(ctx context.Context, u *UserRecord) error
 	DeleteUser(ctx context.Context, id string) error
 	CountUsers(ctx context.Context) (int, error)
@@ -81,6 +82,7 @@ type Store interface {
 	GetSession(ctx context.Context, userID, agentID, sessionKey string) (*SessionRecord, error)
 	SaveSession(ctx context.Context, userID, agentID, sessionKey string, session *SessionRecord) error
 	ListSessions(ctx context.Context, userID, agentID string) ([]SessionMeta, error)
+	ListAdminChatSessionsPage(ctx context.Context, opts PagingOptions) ([]AdminChatSessionRecord, int, error)
 	// ListSessionOwnerPairs returns every distinct (user_id, agent_id)
 	// pair present in the sessions table. Used by the admin Chats page
 	// to discover non-owner sessions: when a chatter binds their own bot
@@ -309,6 +311,22 @@ type UserRecord struct {
 	UpdatedAt  time.Time `json:"updatedAt"`
 }
 
+// ListUsersOptions bounds admin user listings so high-cardinality app_user
+// rows do not require a full table read.
+type ListUsersOptions struct {
+	Limit           int
+	Offset          int
+	IncludeAppUsers bool
+}
+
+// PagingOptions is the common limit/offset contract for bounded store list
+// queries. HTTP handlers decide user-facing defaults and maximums; the store
+// normalizes only invalid values so direct callers still get bounded reads.
+type PagingOptions struct {
+	Limit  int
+	Offset int
+}
+
 // ExternalIdentityRecord maps an upstream identity onto one local user.
 //
 // provider + external_id is the stable lookup key used by auth. For the
@@ -480,6 +498,18 @@ type SessionMeta struct {
 	Title        string    `json:"title,omitempty"`
 	MessageCount int       `json:"messageCount"`
 	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+// AdminChatSessionRecord is a cross-tenant session listing row joined with
+// user and agent display metadata for the platform admin Chats page.
+type AdminChatSessionRecord struct {
+	SessionMeta
+	UserID           string `json:"userId"`
+	AgentID          string `json:"agentId"`
+	AgentName        string `json:"agentName,omitempty"`
+	OwnerUsername    string `json:"ownerUsername,omitempty"`
+	OwnerDisplayName string `json:"ownerDisplayName,omitempty"`
+	OwnerEmail       string `json:"ownerEmail,omitempty"`
 }
 
 // ProjectRecord is a per-(user, agent) named workspace group. Sessions

@@ -277,6 +277,20 @@ func (a *Accounts) List(ctx context.Context) ([]*Account, error) {
 	return out, nil
 }
 
+// ListPage returns one bounded account page plus the total rows matching the
+// same filter. Admin list endpoints should prefer this over List.
+func (a *Accounts) ListPage(ctx context.Context, opts store.ListUsersOptions) ([]*Account, int, error) {
+	recs, total, err := a.store.ListUsersPage(ctx, opts)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := make([]*Account, 0, len(recs))
+	for i := range recs {
+		out = append(out, toAccount(&recs[i]))
+	}
+	return out, total, nil
+}
+
 // Update applies non-credential changes (display name, role, status). Use
 // SetPassword for password rotation.
 func (a *Accounts) Update(ctx context.Context, id, displayName, role, status string, agentQuota *int64) (*Account, error) {

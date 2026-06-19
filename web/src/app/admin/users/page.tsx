@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   adminListUsers,
   adminCreateUser,
@@ -48,8 +48,10 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Users, KeyRound, Trash2, Plus } from "lucide-react";
+import { ChevronLeft, ChevronRight, Users, KeyRound, Trash2, Plus } from "lucide-react";
 import { useLocale } from "@/i18n";
+
+const PAGE_SIZE = 50;
 
 interface UserRow {
   id: string;
@@ -63,6 +65,9 @@ interface UserRow {
 export default function AdminUsersPage() {
   const { t } = useLocale();
   const [users, setUsers] = useState<UserRow[]>([]);
+  const [totalUsers, setTotalUsers] = useState(0);
+  const [page, setPage] = useState(0);
+  const [loadingUsers, setLoadingUsers] = useState(false);
   const [error, setError] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const [form, setForm] = useState({
@@ -78,18 +83,30 @@ export default function AdminUsersPage() {
   const [resetPwd, setResetPwd] = useState("");
   const [regOpen, setRegOpen] = useState<boolean | null>(null);
 
-  async function refresh() {
+  const refresh = useCallback(async (nextPage: number) => {
+    setLoadingUsers(true);
     setError("");
-    const res = await adminListUsers();
-    if (res.users) setUsers(res.users);
-    if (res.error) setError(res.error);
-  }
+    try {
+      const res = await adminListUsers({ limit: PAGE_SIZE, offset: nextPage * PAGE_SIZE });
+      if (res.users) setUsers(res.users);
+      if (typeof res.total === "number") setTotalUsers(res.total);
+      if (res.error) setError(res.error);
+      setPage(nextPage);
+    } finally {
+      setLoadingUsers(false);
+    }
+  }, []);
+
   useEffect(() => {
-    refresh();
+    refresh(0);
     getRegistration()
       .then((r) => setRegOpen(!!r.open))
       .catch(() => setRegOpen(false));
-  }, []);
+  }, [refresh]);
+
+  const totalPages = Math.max(1, Math.ceil(totalUsers / PAGE_SIZE));
+  const canPrev = page > 0 && !loadingUsers;
+  const canNext = page + 1 < totalPages && !loadingUsers;
 
   async function toggleRegistration(next: boolean) {
     // Optimistic flip; revert on error so the UI never lies about the
@@ -114,21 +131,21 @@ export default function AdminUsersPage() {
     }
     setCreateOpen(false);
     setForm({ username: "", email: "", password: "", displayName: "", role: "user" });
-    refresh();
+    refresh(0);
   }
 
   async function setRole(u: UserRow, role: string) {
     setError("");
     const res = await adminUpdateUser(u.id, { role });
     if (res.error) setError(res.error);
-    refresh();
+    refresh(page);
   }
 
   async function setStatus(u: UserRow, status: string) {
     setError("");
     const res = await adminUpdateUser(u.id, { status });
     if (res.error) setError(res.error);
-    refresh();
+    refresh(page);
   }
 
   async function handleResetPassword() {
@@ -146,7 +163,8 @@ export default function AdminUsersPage() {
     const res = await adminDeleteUser(u.id);
     if (res.error) setError(res.error);
     setDeleteTarget(null);
-    refresh();
+    const nextPage = users.length === 1 && page > 0 ? page - 1 : page;
+    refresh(nextPage);
   }
 
   function openCreateDialog() {
@@ -197,7 +215,7 @@ export default function AdminUsersPage() {
         </Card>
       )}
 
-      {users.length === 0 ? (
+      {users.length === 0 && !loadingUsers ? (
         <div className="rounded-lg border border-border bg-card">
           <div className="flex flex-col items-center justify-center py-16">
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 mb-4">
@@ -215,6 +233,33 @@ export default function AdminUsersPage() {
         </div>
       ) : (
         <div className="rounded-lg border border-border bg-card overflow-hidden">
+          <div className="flex items-center justify-between border-b px-4 py-3 text-sm">
+            <span className="text-muted-foreground">
+              {loadingUsers
+                ? "Loading users..."
+                : `${totalUsers} users · page ${page + 1} of ${totalPages}`}
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => refresh(page - 1)}
+                disabled={!canPrev}
+              >
+                <ChevronLeft className="mr-1 size-4" />
+                Prev
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => refresh(page + 1)}
+                disabled={!canNext}
+              >
+                Next
+                <ChevronRight className="ml-1 size-4" />
+              </Button>
+            </div>
+          </div>
           <Table>
             <TableHeader>
               <TableRow>

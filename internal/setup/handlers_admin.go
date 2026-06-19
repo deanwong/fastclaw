@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
@@ -348,8 +349,51 @@ func (s *Server) handleOnboard(w http.ResponseWriter, r *http.Request) {
 
 // --- Admin: user management ---
 
+const (
+	defaultAdminUsersLimit = 50
+	maxAdminUsersLimit     = 200
+	defaultAdminChatsLimit = 30
+	maxAdminChatsLimit     = 100
+)
+
+func parsePagingQuery(w http.ResponseWriter, r *http.Request, defaultLimit, maxLimit int) (int, int, bool) {
+	limit := defaultLimit
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid limit"})
+			return 0, 0, false
+		}
+		limit = n
+	}
+	if limit > maxLimit {
+		limit = maxLimit
+	}
+
+	offset := 0
+	if raw := strings.TrimSpace(r.URL.Query().Get("offset")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid offset"})
+			return 0, 0, false
+		}
+		offset = n
+	}
+	return limit, offset, true
+}
+
 func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
-	list, err := s.accounts.List(r.Context())
+	limit, offset, ok := parsePagingQuery(w, r, defaultAdminUsersLimit, maxAdminUsersLimit)
+	if !ok {
+		return
+	}
+
+	includeAppUsers := r.URL.Query().Get("includeAppUsers") == "1"
+	list, total, err := s.accounts.ListPage(r.Context(), store.ListUsersOptions{
+		Limit:           limit,
+		Offset:          offset,
+		IncludeAppUsers: includeAppUsers,
+	})
 	if err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -358,17 +402,12 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	// behalf of downstream end-users — they're not humans the admin
 	// manages, and their volume can be very large. Hide them by default;
 	// admins that need to audit them can pass ?includeAppUsers=1.
-	if r.URL.Query().Get("includeAppUsers") != "1" {
-		filtered := make([]*users.Account, 0, len(list))
-		for _, u := range list {
-			if u.Role == users.RoleAppUser {
-				continue
-			}
-			filtered = append(filtered, u)
-		}
-		list = filtered
-	}
-	jsonResponse(w, http.StatusOK, map[string]any{"users": list})
+	jsonResponse(w, http.StatusOK, map[string]any{
+		"users":  list,
+		"total":  total,
+		"limit":  limit,
+		"offset": offset,
+	})
 }
 
 func (s *Server) handleSearchUsers(w http.ResponseWriter, r *http.Request) {
@@ -601,76 +640,67 @@ func (s *Server) handleAdminChats(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusServiceUnavailable, map[string]any{"error": "no data store"})
 		return
 	}
-	pairs, err := s.dataStore.ListSessionOwnerPairs(r.Context())
+	limit, offset, ok := parsePagingQuery(w, r, defaultAdminChatsLimit, maxAdminChatsLimit)
+	if !ok {
+		return
+	}
+
+	rows, total, err := s.dataStore.ListAdminChatSessionsPage(r.Context(), store.PagingOptions{Limit: limit, Offset: offset})
 	if err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	ownerCache := map[string]*users.Account{}
-	resolveOwner := func(uid string) *users.Account {
-		if uid == "" {
-			return nil
-		}
-		if a, ok := ownerCache[uid]; ok {
-			return a
-		}
-		a, _ := s.accounts.Get(r.Context(), uid)
-		ownerCache[uid] = a
-		return a
-	}
-	agentCache := map[string]*store.AgentRecord{}
-	resolveAgent := func(agentID string) *store.AgentRecord {
-		if agentID == "" {
-			return nil
-		}
-		if a, ok := agentCache[agentID]; ok {
-			return a
-		}
-		a, _ := s.dataStore.GetAgent(r.Context(), agentID)
-		agentCache[agentID] = a
-		return a
-	}
-	out := make([]map[string]any, 0)
-	for _, p := range pairs {
-		ag := resolveAgent(p.AgentID)
-		if ag == nil {
-			// Orphan session row whose agent has been deleted — skip
-			// rather than surfacing a row with a blank Agent column.
-			continue
-		}
-		adapter := session.NewStoreAdapter(s.dataStore, p.UserID)
-		sessions, err := adapter.ListWebSessions(r.Context(), p.AgentID)
-		if err != nil {
-			continue
-		}
-		owner := resolveOwner(p.UserID)
-		for _, ws := range sessions {
-			entry := map[string]any{
-				"id":           ws.ID,
-				"agentId":      p.AgentID,
-				"agentName":    ag.Name,
-				"userId":       p.UserID,
-				"channel":      ws.Channel,
-				"accountId":    ws.AccountID,
-				"chatId":       ws.ChatID,
-				"projectId":    ws.ProjectID,
-				"title":        ws.Title,
-				"preview":      ws.Preview,
-				"thumbnailUrl": ws.ThumbnailURL,
-				"createdAt":    ws.CreatedAt,
-				"updatedAt":    ws.UpdatedAt,
-			}
-			if owner != nil {
-				entry["ownerUsername"] = owner.Username
-				entry["ownerEmail"] = owner.Email
-				if owner.DisplayName != "" {
-					entry["ownerDisplayName"] = owner.DisplayName
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		preview := row.Title
+		thumbnailURL := ""
+		if adapterRows, err := session.NewStoreAdapter(s.dataStore, row.UserID).ListWebSessions(r.Context(), row.AgentID); err == nil {
+			for _, ws := range adapterRows {
+				if ws.ID != row.Key {
+					continue
 				}
+				if ws.Preview != "" {
+					preview = ws.Preview
+				}
+				if ws.Title != "" {
+					row.Title = ws.Title
+				}
+				thumbnailURL = ws.ThumbnailURL
+				break
 			}
-			out = append(out, entry)
 		}
+		entry := map[string]any{
+			"id":           row.Key,
+			"agentId":      row.AgentID,
+			"agentName":    row.AgentName,
+			"userId":       row.UserID,
+			"channel":      row.Channel,
+			"accountId":    row.AccountID,
+			"chatId":       row.ChatID,
+			"projectId":    row.ProjectID,
+			"title":        row.Title,
+			"preview":      preview,
+			"thumbnailUrl": thumbnailURL,
+			"createdAt":    row.UpdatedAt.UnixMilli(),
+			"updatedAt":    row.UpdatedAt.UnixMilli(),
+		}
+		if row.OwnerUsername != "" {
+			entry["ownerUsername"] = row.OwnerUsername
+		}
+		if row.OwnerEmail != "" {
+			entry["ownerEmail"] = row.OwnerEmail
+		}
+		if row.OwnerDisplayName != "" {
+			entry["ownerDisplayName"] = row.OwnerDisplayName
+		}
+		out = append(out, entry)
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{"sessions": out})
+	jsonResponse(w, http.StatusOK, map[string]any{
+		"sessions": out,
+		"total":    total,
+		"limit":    limit,
+		"offset":   offset,
+	})
 }
 
 // --- Admin provisioning (per-user) ---

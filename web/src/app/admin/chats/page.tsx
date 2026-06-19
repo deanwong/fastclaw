@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   MessagesSquare,
   ChevronLeft,
@@ -30,6 +30,7 @@ const PAGE_SIZE = 30;
 export default function AdminChatsPage() {
   const { t } = useLocale();
   const [sessions, setSessions] = useState<AdminChatSessionEntry[]>([]);
+  const [totalSessions, setTotalSessions] = useState(0);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -40,12 +41,15 @@ export default function AdminChatsPage() {
   // (sessions still empty); manual refreshes use the smaller in-button
   // spinner instead so the existing rows stay visible while the fetch
   // is in flight.
-  const load = useCallback(async (initial: boolean) => {
+  const load = useCallback(async (nextPage: number, initial: boolean) => {
     if (initial) setLoading(true);
     else setRefreshing(true);
     try {
-      const list = await adminListChats();
-      setSessions(list);
+      const offset = (nextPage - 1) * PAGE_SIZE;
+      const res = await adminListChats({ limit: PAGE_SIZE, offset });
+      setSessions(res.sessions);
+      setTotalSessions(res.total);
+      setPage(nextPage);
       setError("");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load chats");
@@ -56,21 +60,13 @@ export default function AdminChatsPage() {
   }, []);
 
   useEffect(() => {
-    void load(true);
+    void load(1, true);
   }, [load]);
 
-  // Newest first — backend doesn't guarantee order across (user, agent)
-  // pairs because it concatenates per-agent lists.
-  const sorted = useMemo(
-    () =>
-      [...sessions].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)),
-    [sessions],
-  );
-
-  const totalPages = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(totalSessions / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
   const pageStart = (safePage - 1) * PAGE_SIZE;
-  const pageRows = sorted.slice(pageStart, pageStart + PAGE_SIZE);
+  const pageRows = sessions;
 
   return (
     <div className="p-6 space-y-6 max-w-5xl mx-auto">
@@ -84,7 +80,7 @@ export default function AdminChatsPage() {
         <Button
           variant="outline"
           size="sm"
-          onClick={() => void load(false)}
+          onClick={() => void load(safePage, false)}
           disabled={loading || refreshing}
           title={t("admin.chats.refreshTitle")}
         >
@@ -108,7 +104,7 @@ export default function AdminChatsPage() {
             <p className="mt-3 text-xs text-muted-foreground/60">{t("admin.chats.loadingChats")}</p>
           </div>
         </div>
-      ) : sorted.length === 0 ? (
+      ) : totalSessions === 0 ? (
         <div className="rounded-lg border border-border bg-card">
           <div className="flex flex-col items-center justify-center py-16">
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 mb-4">
@@ -217,15 +213,15 @@ export default function AdminChatsPage() {
             <div className="flex items-center justify-between text-sm">
               <span className="text-muted-foreground">
                 {pageStart + 1}–
-                {Math.min(pageStart + PAGE_SIZE, sorted.length)} of{" "}
-                {sorted.length}
+                {Math.min(pageStart + pageRows.length, totalSessions)} of{" "}
+                {totalSessions}
               </span>
               <div className="flex items-center gap-1">
                 <Button
                   variant="outline"
                   size="icon"
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  disabled={safePage <= 1}
+                  onClick={() => void load(Math.max(1, safePage - 1), false)}
+                  disabled={safePage <= 1 || refreshing}
                 >
                   <ChevronLeft className="size-4" />
                 </Button>
@@ -235,8 +231,8 @@ export default function AdminChatsPage() {
                 <Button
                   variant="outline"
                   size="icon"
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  disabled={safePage >= totalPages}
+                  onClick={() => void load(Math.min(totalPages, safePage + 1), false)}
+                  disabled={safePage >= totalPages || refreshing}
                 >
                   <ChevronRight className="size-4" />
                 </Button>
