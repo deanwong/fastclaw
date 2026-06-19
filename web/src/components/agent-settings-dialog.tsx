@@ -32,7 +32,6 @@ import AgentUsagePage from "@/app/agents/[id]/usage/page";
 import AccountSettingsPage from "@/app/settings/account/page";
 import GeneralSettingsPage from "@/app/settings/general/page";
 import UserModelsPage from "@/app/models/page";
-import AboutSettingsPage from "@/app/settings/about/page";
 import { useSettingsAccess } from "@/components/settings-access";
 
 export type AgentSettingsTab =
@@ -46,8 +45,7 @@ export type AgentSettingsTab =
   | "scheduler"
   | "usage"
   | "account"
-  | "general"
-  | "about";
+  | "general";
 
 type TabIcon = React.ComponentType<{ className?: string }>;
 
@@ -69,9 +67,6 @@ const AGENT_TABS: Array<{ id: AgentSettingsTab; label: string; icon: TabIcon }> 
 const USER_TABS: Array<{ id: AgentSettingsTab; label: string; icon: TabIcon }> = [
   { id: "account", label: "agentSettings.account", icon: UserCog },
   { id: "general", label: "agentSettings.general", icon: Palette },
-  // About surfaces the gateway version + upgrade hint — only useful
-  // to operators (super_admin), filtered out below for regular users.
-  { id: "about", label: "agentSettings.about", icon: InfoIcon },
 ];
 
 // Tabbed configuration panel. Hosts both the per-agent pages
@@ -116,12 +111,11 @@ export function AgentSettingsDialog({
       : AGENT_TABS;
   const { showAccountSettings } = useSettingsAccess();
   const userTabs = React.useMemo(() => {
-    const base = isAdmin ? USER_TABS : USER_TABS.filter((t) => t.id !== "about");
     if (!showAccountSettings) {
-      return base.filter((t) => t.id !== "account");
+      return USER_TABS.filter((t) => t.id !== "account");
     }
-    return base;
-  }, [isAdmin, showAccountSettings]);
+    return USER_TABS;
+  }, [showAccountSettings]);
   // Pick the landing tab: userOnly opens on General (User section);
   // viewers land on Models (the first Agent tab they have); owners on
   // Profile.
@@ -233,9 +227,8 @@ export function AgentSettingsDialog({
           {renderTab("channels", <AgentChannelsPage />)}
           {renderTab("scheduler", <AgentSchedulerPage />)}
           {renderTab("usage", <AgentUsagePage />)}
-          {renderTab("account", <AccountSettingsPage />, "p-6 max-w-3xl")}
-          {renderTab("general", <GeneralSettingsPage />, "p-6 max-w-3xl")}
-          {renderTab("about", <AboutSettingsPage />, "p-6 max-w-3xl")}
+          {renderTab("account", <AccountSettingsPage />, "p-6 max-w-4xl")}
+          {renderTab("general", <GeneralSettingsPage />, "p-6 max-w-4xl")}
         </div>
       </DialogContent>
     </Dialog>
