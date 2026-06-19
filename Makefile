@@ -1,4 +1,4 @@
-.PHONY: build build-web bundle-skills clean release-local install test dev
+.PHONY: build build-web bundle-skills clean release-local install test dev buildAndRun
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
@@ -39,6 +39,11 @@ bundle-skills:
 
 build: build-web bundle-skills
 	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o bin/fastclaw ./cmd/fastclaw
+
+# 构建并立即运行，方便本地调试。
+# 用法: make buildAndRun BASE_PATH=/gru
+buildAndRun: build
+	./bin/fastclaw
 
 install: build
 	install -d $(PREFIX)/bin
