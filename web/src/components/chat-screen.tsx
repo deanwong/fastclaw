@@ -1,41 +1,42 @@
 "use client";
 
-import { useEffect, useState, useRef, useCallback, useMemo, memo } from "react";
+import { useEffect, useState, useRef, useCallback, useMemo } from "react";
 import { chatSessionStore } from "@/lib/chat-session-store";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { useAgentIdFromURL } from "@/hooks/use-agent-id";
 import { Button } from "@/components/ui/button";
 import {
-  fileUrl, getAgent, getChatTodo, listAgentFiles, listProjects,
-  sendChatStream, steerChat, uploadAgentFiles, getSkills,
+  fileUrl, getChatTodo, listAgentFiles, listProjects,
+  sendChatStream, steerChat, uploadAgentFiles,
   type ChatStreamEvent, type SkillInfo, type ToolResultMetadata,
 } from "@/lib/api";
 import { apiURL, appPath, routePath } from "@/lib/base-path";
 import { terminationMetadataFromEventData } from "@/lib/turn-termination";
 import {
   Bot, ArrowUp, Copy, Check, X, Paperclip, Plus, Square, FolderOpen,
-  RotateCcw, ListChecks,
+  RotateCcw,
 } from "lucide-react";
 import Link from "next/link";
-import { ChatMarkdown } from "@/components/chat-markdown";
 import { copyText } from "@/lib/utils";
 import { useLocale } from "@/i18n";
 import type { ChatMessage, ProducedFile, FileScope, UserAttachment } from "@/types/chat";
 
 import {
   parseAgentRoute, generateSessionId, isPendingPlanContent,
-  applyTerminationMetadataToMessages, splitOnMarker, SPLIT_MARKER,
+  applyTerminationMetadataToMessages, SPLIT_MARKER,
   shouldSurfaceWorkspaceFile, dedupeProducedFiles, hydrateProducedFileIDs,
   parseWrittenSize,
 } from "@/components/chat/utils";
-import { splitDataImages, renderContentWithDataImages } from "@/components/chat/image-utils";
-import { ToolCallGroup, ToolRoundsBundle } from "@/components/chat/ToolCallGroup";
-import { FilesPanel } from "@/components/chat/FilesPanel";
 import { WorkspacePanel } from "@/components/chat/WorkspacePanel";
 import { SlashMenu, BUILTIN_COMMANDS, type SlashItem } from "@/components/chat/SlashMenu";
 import { TodoPanel } from "@/components/chat/TodoPanel";
 import { ChatHeaderTitle } from "@/components/chat/ChatHeaderTitle";
+import { ChatMessageList } from "@/components/chat/ChatMessageList";
+import type { VirtuosoHandle } from "react-virtuoso";
 import { useChatStream } from "@/hooks/useChatStream";
+import { useChatSessions, invalidateChatSessions } from "@/hooks/useChatSessions";
+import { useAgent } from "@/hooks/useAgent";
+import { useGlobalSkills } from "@/hooks/useSkills";
 import { usePageHeader } from "@/components/sidebar";
 import { channelLabel } from "@/components/channel-icon";
 
@@ -75,7 +76,16 @@ export function ChatScreen() {
   // mount, so background loads kept hitting the old agent and the
   // panel showed stale history under the new URL.
   const selectedAgent = useAgentIdFromURL();
-  const [agentName, setAgentName] = useState<string>("");
+
+  // ── SWR-backed data (cached, auto-revalidated) ────────────────────────
+  // agent name — replace manual useEffect + getAgent
+  const { data: agentData } = useAgent(selectedAgent || null);
+  const agentName = agentData?.name || agentData?.id || selectedAgent || "";
+  // skills for slash menu — shared cache, no redundant fetches
+  const { data: skills = [] } = useGlobalSkills();
+  // session list for sidebar + title + channel derivation
+  const { data: sessions = [] } = useChatSessions(selectedAgent || null);
+  // ─────────────────────────────────────────────────────────────────────
   // Resolved metadata for `urlProjectId`, surfaced as the
   // empty-state info card on /agents/<aid>/project/<pid>. Null until
   // the fetch lands; the card hides while loading rather than
@@ -93,11 +103,14 @@ export function ChatScreen() {
   const [input, setInput] = useState("");
 
   // Refs declared before useChatStream since they're passed as arguments.
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-  const messagesScrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
+  const virtuosoHandleRef = useRef<VirtuosoHandle | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const scrollToBottom = useCallback(
+    () => virtuosoHandleRef.current?.scrollToIndex({ index: "LAST", align: "end", behavior: "auto" }),
+    [],
+  );
 
   const {
     messages,
@@ -107,17 +120,11 @@ export function ChatScreen() {
     todoVisible,
     subagentProgress,
     streamingMsgId,
-    sessions,
-    loadSessions,
-    sessionTitle,
-    currentChannel,
-    isReadOnlyChannel,
     handleRenameTitle,
     applySteerEvent,
     handleNewChat,
     handleSelectSession,
   } = useChatStream({
-    // isReadOnlyView is derived below after the hook
     selectedAgent,
     sessionId,
     setSessionId,
@@ -125,8 +132,19 @@ export function ChatScreen() {
     urlProjectId,
     router,
     stickToBottomRef,
-    messagesEndRef,
+    scrollToBottom,
   });
+
+  // Derive session-level data from the SWR sessions list.
+  const sessionTitle = useMemo(() => {
+    const s = sessions.find((x) => x.id === sessionId);
+    return s?.title || s?.preview || "";
+  }, [sessions, sessionId]);
+  const currentChannel = useMemo(() => {
+    const s = sessions.find((x) => x.id === sessionId);
+    return s?.channel || "web";
+  }, [sessions, sessionId]);
+  const isReadOnlyChannel = currentChannel !== "web";
   const isReadOnlyView = isReadOnlyChannel || isActAsView;
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -150,22 +168,15 @@ export function ChatScreen() {
     };
   }, [attachmentPreviews]);
 
-  const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [slashOpen, setSlashOpen] = useState(false);
   const [slashQuery, setSlashQuery] = useState("");
   const [slashIndex, setSlashIndex] = useState(0);
-
-  useEffect(() => {
-    getSkills().then(setSkills).catch(() => setSkills([]));
-  }, []);
 
   const lastAgentRef = useRef(selectedAgent);
   useEffect(() => {
     if (lastAgentRef.current === selectedAgent) return;
     lastAgentRef.current = selectedAgent;
     chatSessionStore.resetSession(sessionId);
-    // sessions + sessionTitle are managed by useChatStream (internal state)
-    setAgentName("");
     setAttachments([]);
   }, [selectedAgent, sessionId]);
 
@@ -274,27 +285,7 @@ export function ChatScreen() {
   );
   usePageHeader(headerSlot, [headerSlot]);
 
-
-  useEffect(() => {
-    if (!stickToBottomRef.current) return;
-    messagesEndRef.current?.scrollIntoView({ behavior: "auto" });
-  }, [messages]);
-
-  // Watch the scroll container so we know whether to keep auto-scrolling
-  // as new content arrives. 64px slack absorbs streaming jitter — without
-  // it, a single token append can push the bottom past the viewport and
-  // flip us off "sticky" for one tick before the next auto-scroll fires.
-  useEffect(() => {
-    const el = messagesScrollRef.current;
-    if (!el) return;
-    const onScroll = () => {
-      const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-      stickToBottomRef.current = distance <= 64;
-    };
-    el.addEventListener("scroll", onScroll, { passive: true });
-    return () => el.removeEventListener("scroll", onScroll);
-  }, []);
-
+  // Textarea auto-resize: grow with content up to maxHeight.
   useEffect(() => {
     const el = textareaRef.current;
     if (el) {
@@ -302,6 +293,10 @@ export function ChatScreen() {
       el.style.height = Math.min(el.scrollHeight, 200) + "px";
     }
   }, [input]);
+
+  // Scroll effects (messagesEndRef + stickToBottomRef scroll listener)
+  // have been removed — react-virtuoso handles both via its
+  // followOutput prop and atBottomStateChange callback.
 
   // applySteerEvent renders a server "steer" echo as a user bubble,
   // reconciling against the optimistic pendingSteer bubble (if any) so
@@ -474,7 +469,7 @@ export function ChatScreen() {
         // this event and leave handleNewChat() never called.
         if (evt.type === "content" && evt.data?.content === "__NEW_SESSION__") {
           handleNewChat();
-          loadSessions(selectedAgent);
+          invalidateChatSessions(selectedAgent);
           return;
         }
         // Dedup against /api/chat/subscribe SSE, which subscribes to
@@ -759,9 +754,16 @@ export function ChatScreen() {
           return updated;
         });
       }
-      loadSessions(selectedAgent);
-      // loadSessions already dispatches fastclaw:sessions-changed with the
-      // fresh sessions list — sidebar will pick it up without a duplicate fetch.
+      invalidateChatSessions(selectedAgent);
+      // invalidateChatSessions already fires an SWR revalidation —
+      // also dispatch the legacy event so the sidebar can update.
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("fastclaw:sessions-changed", {
+            detail: { agentId: selectedAgent },
+          }),
+        );
+      }
     } catch (err) {
       // AbortError from the user clicking Stop is expected — surface a
       // brief "Stopped" line so they see the cancellation took effect,
@@ -838,7 +840,7 @@ export function ChatScreen() {
         textareaRef.current?.focus();
       }
     }
-  }, [input, attachments, selectedAgent, sessionId, sending, loadSessions, pathname, urlProjectId, applySteerEvent]);
+  }, [input, attachments, selectedAgent, sessionId, sending, pathname, urlProjectId, applySteerEvent]);
 
   const handleStop = useCallback(() => {
     chatSessionStore.getInternal(sessionId).abort?.abort();
@@ -997,345 +999,19 @@ export function ChatScreen() {
   // user message has followed it. This is the single bubble that gets
   // the inline approve/cancel buttons; older plans further up the
   // history never get buttons re-rendered on them.
+
+  // Hero title — same on the bare agent home and a project landing page.
+  const heroTitle = "What can I do for you?";
+  // pendingPlanId is computed inside ChatMessageList/computeRenderItems.
   const pendingPlanId: string | null = useMemo(() => {
     if (sending) return null;
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
-      if (m.role === "user") return null; // user already replied → plan is no longer pending
+      if (m.role === "user") return null;
       if (m.role === "agent" && isPendingPlanContent(m.content)) return m.id;
     }
     return null;
   }, [messages, sending]);
-
-  // Pre-compute the attachedImages map and the final rendered elements
-  // array. Using useMemo means this O(n·content) pass only re-runs when
-  // the messages array reference changes (i.e. after a store write), NOT
-  // on every React render triggered by unrelated state (copiedId, input,
-  // etc.). During token streaming the only dependency that changes is
-  // `messages` itself (one new element or one updated element per delta),
-  // so this is equivalent to a pure per-message-update recalc.
-  const messageElements = useMemo(() => {
-    // Tool-group artefacts (e.g. an image rendered to base64 by a Python
-    // script inside the sandbox) are attached to the *next* agent reply
-    // bubble. `surfacedSrcs` tracks every image src we've surfaced so
-    // bubbles can suppress duplicate inline copies.
-    const attachedImages = new Map<string, Array<{ alt: string; src: string }>>();
-    const surfacedSrcs = new Set<string>();
-    let pending: Array<{ alt: string; src: string }> = [];
-    for (const m of messages) {
-      if (m.role === "tool-group" && m.toolCalls) {
-        for (const tc of m.toolCalls) {
-          if (!tc.result) continue;
-          for (const p of splitDataImages(tc.result)) {
-            if (p.type === "image") {
-              pending.push({ alt: p.alt, src: p.src });
-            }
-          }
-        }
-        continue;
-      }
-      if (m.role === "agent" && pending.length > 0) {
-        attachedImages.set(m.id, pending);
-        for (const img of pending) surfacedSrcs.add(img.src);
-        pending = [];
-      }
-    }
-    // Walk messages once to bundle consecutive tool-group rounds.
-    const elements: React.ReactNode[] = [];
-    for (let i = 0; i < messages.length; i++) {
-      const msg = messages[i];
-      if (msg.role === "tool-group") {
-        const start = i;
-        while (
-          i + 1 < messages.length &&
-          messages[i + 1].role === "tool-group"
-        ) {
-          i++;
-        }
-        const rounds = messages.slice(start, i + 1);
-        const filePanels = rounds
-          .filter((r: ChatMessage) => r.files && r.files.length > 0)
-          .map((r: ChatMessage) => (
-            <FilesPanel
-              key={`files-${r.id}`}
-              agentId={selectedAgent}
-              files={r.files!}
-              scope={{ sessionId, projectId: urlProjectId }}
-            />
-          ));
-        if (rounds.length === 1) {
-          elements.push(
-            <div key={rounds[0].id}>
-              <ToolCallGroup
-                msg={rounds[0]}
-                agentId={selectedAgent}
-                sessionId={sessionId}
-                subagentProgress={subagentProgress}
-              />
-              {filePanels}
-            </div>,
-          );
-        } else {
-          elements.push(
-            <div key={`bundle-${rounds[0].id}`}>
-              <ToolRoundsBundle
-                rounds={rounds}
-                agentId={selectedAgent}
-                sessionId={sessionId}
-                subagentProgress={subagentProgress}
-              />
-              {filePanels}
-            </div>,
-          );
-        }
-        continue;
-      }
-      if (msg.role === "agent" && msg.content.includes(SPLIT_MARKER)) {
-        const parts = splitOnMarker(msg.content);
-        parts.forEach((part: string, idx: number) => {
-          const isLast = idx === parts.length - 1;
-          elements.push(
-            renderRegularBubble({
-              ...msg,
-              id: `${msg.id}-s${idx}`,
-              content: part,
-              files: isLast ? msg.files : undefined,
-              metadata: isLast ? msg.metadata : undefined,
-            }),
-          );
-        });
-        continue;
-      }
-      elements.push(renderRegularBubble(msg));
-    }
-    return elements;
-
-    function renderRegularBubble(msg: ChatMessage) {
-      // During token streaming, the actively-receiving bubble skips the
-      // full Streamdown/Shiki/KaTeX pipeline (which would reparse the
-      // whole incomplete markdown on every token) and uses a lightweight
-      // <pre> instead. Once `done` clears streamingMsgId the bubble
-      // re-renders via the normal ChatMarkdown path.
-      const isStreaming = msg.id === streamingMsgId;
-      return (
-      <div
-        key={msg.id}
-        className={`flex w-full ${msg.role === "user" ? "justify-end" : "justify-start"}`}
-      >
-        <div
-          className={`group relative ${
-            msg.role === "user" ? "order-1 max-w-[78%]" : "w-full max-w-none"
-          }`}
-        >
-          {msg.role === "user" && msg.sender && (
-            <div className="mb-1 flex items-center justify-end gap-2 text-xs text-muted-foreground">
-              <span className="font-medium text-foreground/80">{msg.sender.name}</span>
-              {msg.sender.avatarUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={msg.sender.avatarUrl}
-                  alt={msg.sender.name}
-                  className="h-5 w-5 rounded-full object-cover ring-1 ring-border"
-                />
-              ) : (
-                <span className="flex h-5 w-5 items-center justify-center rounded-full bg-primary/20 text-[10px] font-semibold uppercase text-foreground">
-                  {msg.sender.name.slice(0, 1)}
-                </span>
-              )}
-            </div>
-          )}
-          <div
-            className={`break-words ${
-              msg.role === "user"
-                ? "rounded-[22px] rounded-br-md bg-[#e3f2fd] px-4 py-2.5 text-[#041e49] dark:bg-blue-900 dark:text-blue-100"
-                : "w-full rounded-[22px] rounded-bl-md bg-[#f1f3f4] px-4 py-3 text-foreground ring-1 ring-border/50 dark:bg-muted"
-            }`}
-          >
-            {(() => {
-              const attached = attachedImages.get(msg.id);
-              return attached && attached.length > 0 ? (
-                <div className="space-y-2 mb-2">
-                  {attached.map((img, i) => (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      key={i}
-                      src={img.src}
-                      alt={img.alt}
-                      className="rounded-lg max-w-full h-auto"
-                    />
-                  ))}
-                </div>
-              ) : null;
-            })()}
-            {msg.role === "user" && msg.attachments && msg.attachments.length > 0 && (
-              <div className="flex flex-wrap gap-2 mb-2 justify-end">
-                {msg.attachments.map((att, i) =>
-                  att.isImage && att.previewUrl ? (
-                    <button
-                      key={i}
-                      type="button"
-                      onClick={() => setLightboxSrc(att.previewUrl!)}
-                      className="block cursor-zoom-in"
-                      aria-label={`Preview ${att.name}`}
-                    >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={att.previewUrl}
-                        alt={att.name}
-                        className="rounded-lg max-h-48 max-w-[12rem] w-auto h-auto object-cover"
-                      />
-                    </button>
-                  ) : (
-                    <div
-                      key={i}
-                      className="flex items-center gap-2 rounded-md bg-sidebar-foreground/10 px-2 py-1.5 text-xs"
-                    >
-                      <Paperclip className="h-3 w-3 opacity-70" />
-                      <span className="truncate">{att.name}</span>
-                    </div>
-                  ),
-                )}
-              </div>
-            )}
-            {msg.content && (
-              isStreaming ? (
-                // Lightweight rendering during streaming: skip the
-                // Streamdown remark/rehype/Shiki pipeline which would
-                // reparse the entire (incomplete) markdown on every
-                // incoming token. Switch to ChatMarkdown once the turn
-                // ends and streamingMsgId is cleared.
-                <pre className="whitespace-pre-wrap break-words text-[15px] leading-relaxed font-sans m-0">{msg.content}</pre>
-              ) : (
-                renderContentWithDataImages(
-                  msg.content,
-                  surfacedSrcs,
-                  (attachedImages.get(msg.id)?.length ?? 0) > 0,
-                  selectedAgent,
-                  sessionId,
-                ) ?? (
-                  <ChatMarkdown text={msg.content} agentId={selectedAgent} sessionId={sessionId} />
-                )
-              )
-            )}
-            {msg.role === "agent" && msg.metadata?.iterationCapReached && (
-              <div className="mt-2 flex items-start gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-900 dark:text-amber-200">
-                <span className="font-medium">Iteration limit reached</span>
-                <span className="opacity-80">
-                  Agent hit the {msg.metadata.iterationCapValue ?? ""} tool-call budget before finishing. The answer above was synthesized from partial results — fields may be marked unknown / partial. Continue the conversation to push further.
-                </span>
-              </div>
-            )}
-            {msg.role === "agent" && msg.metadata?.planMode && (
-              <div className="mt-2 flex items-start gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-900 dark:text-amber-200">
-                <ListChecks className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span className="font-medium">Plan only — review before executing.</span>
-                <span className="opacity-80">
-                  Tools were disabled for this turn. Reply with &quot;go&quot; (or edits) to run it.
-                </span>
-              </div>
-            )}
-            {msg.role === "agent" && msg.id === pendingPlanId && (
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <Button
-                  size="sm"
-                  onClick={() => handleSend("go")}
-                  disabled={sending}
-                  className="h-8 gap-1.5"
-                >
-                  <Check className="h-3.5 w-3.5" />
-                  Run plan
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    setInput("");
-                    textareaRef.current?.focus();
-                  }}
-                  disabled={sending}
-                  className="h-8 gap-1.5"
-                >
-                  <X className="h-3.5 w-3.5" />
-                  Edit
-                </Button>
-                <span className="text-xs text-muted-foreground">
-                  Run plan to authorize the agent end-to-end, or Edit to revise below.
-                </span>
-              </div>
-            )}
-          </div>
-          {msg.files && msg.files.length > 0 && (
-            <FilesPanel agentId={selectedAgent} files={msg.files} scope={fileScope} />
-          )}
-          <div
-            className={`flex items-center gap-1.5 mt-1 ${
-              msg.role === "user" ? "justify-end" : "justify-start"
-            }`}
-          >
-            {msg.role === "user" ? (
-              <>
-                {msg.timestamp > 0 && (
-                  <span className="opacity-0 group-hover:opacity-100 text-[10px] text-muted-foreground/60 transition-[opacity]">
-                    {formatTimeFormatted(msg.timestamp)}
-                  </span>
-                )}
-                <button
-                  onClick={() => handleCopy(msg)}
-                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-muted text-muted-foreground/60 hover:text-muted-foreground transition-[opacity,background-color,color]"
-                  title="Copy"
-                >
-                  {copiedId === msg.id ? (
-                    <Check className="h-3 w-3 text-emerald-500" />
-                  ) : (
-                    <Copy className="h-3 w-3" />
-                  )}
-                </button>
-                <button
-                  onClick={() => handleRetry(msg)}
-                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-muted text-muted-foreground/60 hover:text-muted-foreground transition-[opacity,background-color,color]"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                </button>
-              </>
-            ) : (
-              <>
-                {msg.timestamp > 0 && (
-                  <span className="text-[10px] text-muted-foreground/60">
-                    {formatTimeFormatted(msg.timestamp)}
-                  </span>
-                )}
-                <button
-                  onClick={() => handleCopy(msg)}
-                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-muted text-muted-foreground/60 hover:text-muted-foreground transition-[opacity,background-color,color]"
-                  title="Copy"
-                >
-                  {copiedId === msg.id ? (
-                    <Check className="h-3 w-3 text-emerald-500" />
-                  ) : (
-                    <Copy className="h-3 w-3" />
-                  )}
-                </button>
-                <button
-                  onClick={() => setFilesSheetOpen(true)}
-                  className="opacity-0 group-hover:opacity-100 inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-muted text-[10px] text-muted-foreground/60 hover:text-muted-foreground transition-[opacity,background-color,color]"
-                  title="View task files"
-                >
-                  <FolderOpen className="h-3 w-3" />
-                  <span>Files</span>
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-      </div>
-      );
-    }
-  }, [messages, subagentProgress, selectedAgent, sessionId, urlProjectId,
-      pendingPlanId, copiedId, sending, streamingMsgId, fileScope,
-      handleCopy, handleRetry, handleSend, setLightboxSrc, setFilesSheetOpen, setInput]);
-
-  // Hero title — same on the bare agent home and a project landing page.
-  const heroTitle = "What can I do for you?";
 
   return (
     <div className="flex h-[calc(100vh-3rem)] flex-row">
@@ -1345,37 +1021,31 @@ export function ChatScreen() {
           (isEmpty ? " justify-center pb-12" : "")
         }
       >
-      {/* Messages */}
-        <div
-          ref={messagesScrollRef}
-          className={
-            "min-h-0 px-4 " +
-            (isEmpty ? "shrink-0" : "flex-1 overflow-y-auto py-4")
-          }
-        >
-          <div className="mx-auto max-w-4xl space-y-5">
-            {isEmpty && (
-              <div className="py-8 text-center">
-                <h1 className="text-3xl md:text-4xl font-semibold tracking-tight">
-                  {heroTitle}
-                </h1>
-              </div>
-            )}
-
-            {messageElements}
-
-            {sending && (
-              <div className="flex justify-start px-2 py-4">
-                <div className="flex items-center gap-1.5">
-                  <span className="typing-dot inline-block h-2 w-2 rounded-full bg-foreground/30 dark:bg-foreground/50" style={{ animationDelay: "0ms" }} />
-                  <span className="typing-dot inline-block h-2 w-2 rounded-full bg-foreground/30 dark:bg-foreground/50" style={{ animationDelay: "200ms" }} />
-                  <span className="typing-dot inline-block h-2 w-2 rounded-full bg-foreground/30 dark:bg-foreground/50" style={{ animationDelay: "400ms" }} />
-                </div>
-              </div>
-            )}
-
-            <div ref={messagesEndRef} />
-          </div>
+        {/* Messages — react-virtuoso virtual list */}
+        <div className={"min-h-0 overflow-hidden " + (isEmpty ? "shrink-0" : "flex-1")}>
+          <ChatMessageList
+            messages={messages}
+            subagentProgress={subagentProgress ?? {}}
+            agentId={selectedAgent}
+            sessionId={sessionId}
+            projectId={urlProjectId}
+            streamingMsgId={streamingMsgId}
+            pendingPlanId={pendingPlanId}
+            copiedId={copiedId}
+            sending={sending}
+            fileScope={fileScope}
+            formatTime={formatTimeFormatted}
+            heroTitle={heroTitle}
+            isEmpty={isEmpty}
+            stickToBottomRef={stickToBottomRef}
+            onCopy={handleCopy}
+            onRetry={handleRetry}
+            onSend={handleSend}
+            onLightbox={setLightboxSrc}
+            onOpenFiles={() => setFilesSheetOpen(true)}
+            onEditInput={() => { setInput(""); textareaRef.current?.focus(); }}
+            onScrollRef={(h) => { virtuosoHandleRef.current = h; }}
+          />
         </div>
 
         {/* Live progress panel: agent maintains a per-session `todo.md`

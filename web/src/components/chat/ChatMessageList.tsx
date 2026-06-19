@@ -1,0 +1,399 @@
+"use client";
+
+import { memo, useMemo, useCallback, useRef, type RefObject } from "react";
+import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
+import { splitDataImages } from "@/components/chat/image-utils";
+import { splitOnMarker, SPLIT_MARKER } from "@/components/chat/utils";
+import { ToolCallGroup, ToolRoundsBundle } from "@/components/chat/ToolCallGroup";
+import { FilesPanel } from "@/components/chat/FilesPanel";
+import {
+  ChatMessageBubble,
+  type AttachedImage,
+} from "@/components/chat/ChatMessageBubble";
+import type { ChatMessage, FileScope } from "@/types/chat";
+
+// ── Render-item types ─────────────────────────────────────────────────────
+
+type BubbleItem = {
+  kind: "bubble";
+  key: string;
+  msg: ChatMessage;
+  attachedImages: AttachedImage[];
+};
+
+type ToolBundleItem = {
+  kind: "tool-bundle";
+  key: string;
+  rounds: ChatMessage[];
+};
+
+type SplitBubbleItem = {
+  kind: "split-bubble";
+  key: string;
+  /** Original message with content replaced by this part */
+  msg: ChatMessage;
+  content: string;
+  isLast: boolean;
+};
+
+type RenderItem = BubbleItem | ToolBundleItem | SplitBubbleItem;
+
+// ── Preprocessing ─────────────────────────────────────────────────────────
+
+/**
+ * computeRenderItems converts the flat messages array into a list of
+ * virtual-scroll items. It:
+ *  1. Bundles consecutive tool-group rounds into one ToolBundleItem.
+ *  2. Splits agent messages containing SPLIT_MARKER into separate bubbles.
+ *  3. Collects base64 images from tool-group results and associates them
+ *     with the next agent bubble (attachedImages).
+ *
+ * Returns:
+ *  - `items` — array ready for Virtuoso
+ *  - `surfacedSrcs` — global Set of image srcs already shown via
+ *    attachedImages; used by renderContentWithDataImages to suppress
+ *    duplicate inline copies.
+ *  - `attachedImagesMap` — per-message-id array of images floated up.
+ */
+function computeRenderItems(messages: ChatMessage[]): {
+  items: RenderItem[];
+  surfacedSrcs: Set<string>;
+  attachedImagesMap: Map<string, AttachedImage[]>;
+} {
+  // Pass 1: build attachedImages + surfacedSrcs
+  const attachedImagesMap = new Map<string, AttachedImage[]>();
+  const surfacedSrcs = new Set<string>();
+  let pendingImages: AttachedImage[] = [];
+
+  for (const m of messages) {
+    if (m.role === "tool-group" && m.toolCalls) {
+      for (const tc of m.toolCalls) {
+        if (!tc.result) continue;
+        for (const p of splitDataImages(tc.result)) {
+          if (p.type === "image") {
+            pendingImages.push({ alt: p.alt, src: p.src });
+          }
+        }
+      }
+      continue;
+    }
+    if (m.role === "agent" && pendingImages.length > 0) {
+      attachedImagesMap.set(m.id, pendingImages);
+      for (const img of pendingImages) surfacedSrcs.add(img.src);
+      pendingImages = [];
+    }
+  }
+
+  // Pass 2: build render items
+  const items: RenderItem[] = [];
+  let i = 0;
+  while (i < messages.length) {
+    const msg = messages[i];
+
+    // Bundle consecutive tool-group rounds
+    if (msg.role === "tool-group") {
+      const start = i;
+      while (
+        i + 1 < messages.length &&
+        messages[i + 1].role === "tool-group"
+      ) {
+        i++;
+      }
+      const rounds = messages.slice(start, i + 1);
+      items.push({ kind: "tool-bundle", key: `bundle-${rounds[0].id}`, rounds });
+      i++;
+      continue;
+    }
+
+    // Split agent messages containing SPLIT_MARKER
+    if (msg.role === "agent" && msg.content.includes(SPLIT_MARKER)) {
+      const parts = splitOnMarker(msg.content);
+      parts.forEach((part: string, idx: number) => {
+        const isLast = idx === parts.length - 1;
+        items.push({
+          kind: "split-bubble",
+          key: `${msg.id}-s${idx}`,
+          msg,
+          content: part,
+          isLast,
+        });
+      });
+      i++;
+      continue;
+    }
+
+    // Regular bubble
+    items.push({
+      kind: "bubble",
+      key: msg.id,
+      msg,
+      attachedImages: attachedImagesMap.get(msg.id) ?? [],
+    });
+    i++;
+  }
+
+  return { items, surfacedSrcs, attachedImagesMap };
+}
+
+// ── Props ─────────────────────────────────────────────────────────────────
+
+export interface ChatMessageListProps {
+  messages: ChatMessage[];
+  subagentProgress: Record<string, unknown>;
+  agentId: string;
+  sessionId: string;
+  projectId?: string;
+  streamingMsgId: string | null;
+  pendingPlanId: string | null;
+  copiedId: string | null;
+  sending: boolean;
+  fileScope: FileScope;
+  formatTime: (ts: number) => string;
+  heroTitle: string;
+  /** Whether to show the empty-state hero (no messages yet) */
+  isEmpty: boolean;
+  stickToBottomRef: RefObject<boolean>;
+  onCopy: (msg: ChatMessage) => void;
+  onRetry: (msg: ChatMessage) => void;
+  onSend: (text: string) => void;
+  onLightbox: (src: string) => void;
+  onOpenFiles: () => void;
+  onEditInput: () => void;
+  onScrollRef?: (handle: VirtuosoHandle | null) => void;
+}
+
+// ── Component ─────────────────────────────────────────────────────────────
+
+export const ChatMessageList = memo(function ChatMessageList({
+  messages,
+  subagentProgress,
+  agentId,
+  sessionId,
+  projectId,
+  streamingMsgId,
+  pendingPlanId,
+  copiedId,
+  sending,
+  fileScope,
+  formatTime,
+  heroTitle,
+  isEmpty,
+  stickToBottomRef,
+  onCopy,
+  onRetry,
+  onSend,
+  onLightbox,
+  onOpenFiles,
+  onEditInput,
+  onScrollRef,
+}: ChatMessageListProps) {
+  const virtuosoRef = useRef<VirtuosoHandle>(null);
+
+  // Expose the Virtuoso handle to the parent so it can scroll-to-bottom
+  // imperatively (e.g. on new-chat, keyboard shortcut).
+  const handleRef = useCallback(
+    (handle: VirtuosoHandle | null) => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (virtuosoRef as any).current = handle;
+      onScrollRef?.(handle);
+    },
+    [onScrollRef],
+  );
+
+  // Preprocess messages into virtual-list render items. Only re-runs when
+  // the messages reference changes (i.e. after a store write), not on
+  // unrelated state changes like copiedId / input.
+  const { items, surfacedSrcs } = useMemo(
+    () => computeRenderItems(messages),
+    [messages],
+  );
+
+  // Sending indicator appended after the last real item
+  const allItems = useMemo<RenderItem[]>(() => items, [items]);
+
+  const itemContent = useCallback(
+    (index: number) => {
+      const item = allItems[index];
+      if (!item) return null;
+
+      if (item.kind === "tool-bundle") {
+        const { rounds } = item;
+        const filePanels = rounds
+          .filter((r) => r.files && r.files.length > 0)
+          .map((r) => (
+            <FilesPanel
+              key={`files-${r.id}`}
+              agentId={agentId}
+              files={r.files!}
+              scope={{ sessionId, projectId }}
+            />
+          ));
+        return (
+          <div className="px-4 py-1">
+            {rounds.length === 1 ? (
+              <ToolCallGroup
+                msg={rounds[0]}
+                agentId={agentId}
+                sessionId={sessionId}
+                subagentProgress={subagentProgress}
+              />
+            ) : (
+              <ToolRoundsBundle
+                rounds={rounds}
+                agentId={agentId}
+                sessionId={sessionId}
+                subagentProgress={subagentProgress}
+              />
+            )}
+            {filePanels}
+          </div>
+        );
+      }
+
+      if (item.kind === "split-bubble") {
+        const { msg, content, isLast } = item;
+        const syntheticMsg: ChatMessage = {
+          ...msg,
+          id: item.key,
+          content,
+          files: isLast ? msg.files : undefined,
+          metadata: isLast ? msg.metadata : undefined,
+        };
+        return (
+          <div className="py-1.5">
+            <ChatMessageBubble
+              msg={syntheticMsg}
+              agentId={agentId}
+              sessionId={sessionId}
+              streamingMsgId={streamingMsgId}
+              pendingPlanId={pendingPlanId}
+              copiedId={copiedId}
+              sending={sending}
+              attachedImages={[]}
+              surfacedSrcs={surfacedSrcs}
+              fileScope={fileScope}
+              formatTime={formatTime}
+              onCopy={onCopy}
+              onRetry={onRetry}
+              onSend={onSend}
+              onLightbox={onLightbox}
+              onOpenFiles={onOpenFiles}
+              onEditInput={onEditInput}
+            />
+          </div>
+        );
+      }
+
+      // Regular bubble
+      return (
+        <div className="py-0">
+          <ChatMessageBubble
+            msg={item.msg}
+            agentId={agentId}
+            sessionId={sessionId}
+            streamingMsgId={streamingMsgId}
+            pendingPlanId={pendingPlanId}
+            copiedId={copiedId}
+            sending={sending}
+            attachedImages={item.attachedImages}
+            surfacedSrcs={surfacedSrcs}
+            fileScope={fileScope}
+            formatTime={formatTime}
+            onCopy={onCopy}
+            onRetry={onRetry}
+            onSend={onSend}
+            onLightbox={onLightbox}
+            onOpenFiles={onOpenFiles}
+            onEditInput={onEditInput}
+          />
+        </div>
+      );
+    },
+    [
+      allItems,
+      agentId,
+      sessionId,
+      subagentProgress,
+      streamingMsgId,
+      pendingPlanId,
+      copiedId,
+      sending,
+      surfacedSrcs,
+      fileScope,
+      formatTime,
+      onCopy,
+      onRetry,
+      onSend,
+      onLightbox,
+      onOpenFiles,
+      onEditInput,
+      projectId,
+    ],
+  );
+
+  if (isEmpty) {
+    // Empty state: show centered hero title, no list.
+    return (
+      <div className="flex items-center justify-center py-16">
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground/70">
+          {heroTitle}
+        </h1>
+      </div>
+    );
+  }
+
+  return (
+    <Virtuoso
+      ref={handleRef}
+      data={allItems}
+      itemContent={itemContent}
+      /**
+       * followOutput: keep the list pinned to the bottom while new items
+       * stream in, but only when the user is already at the bottom.
+       * "smooth" for casual new messages; "auto" (instant) for the initial
+       * load so history doesn't animate-scroll past the viewport.
+       */
+      followOutput={(isAtBottom) => {
+        stickToBottomRef.current = isAtBottom;
+        // Use "auto" (instant) instead of "smooth" — smooth causes a
+        // visible animated crawl from top-to-bottom when session history
+        // loads. "auto" still keeps us pinned during streaming but without
+        // the distracting scroll animation.
+        return isAtBottom ? "auto" : false;
+      }}
+      atBottomStateChange={(atBottom) => {
+        stickToBottomRef.current = atBottom;
+      }}
+      /**
+       * Footer: typing indicator shown while a turn is in-flight.
+       */
+      components={{
+        Footer: sending
+          ? () => (
+              <div className="flex justify-start px-4 pb-3 pt-1">
+                <div className="flex items-center gap-1">
+                  <span
+                    className="typing-dot inline-block h-1.5 w-1.5 rounded-full bg-foreground/30"
+                    style={{ animationDelay: "0ms" }}
+                  />
+                  <span
+                    className="typing-dot inline-block h-1.5 w-1.5 rounded-full bg-foreground/30"
+                    style={{ animationDelay: "200ms" }}
+                  />
+                  <span
+                    className="typing-dot inline-block h-1.5 w-1.5 rounded-full bg-foreground/30"
+                    style={{ animationDelay: "400ms" }}
+                  />
+                </div>
+              </div>
+            )
+          : undefined,
+      }}
+      style={{ height: "100%" }}
+      // Padding is handled inside each bubble (px-4).
+      increaseViewportBy={{ top: 600, bottom: 600 }}
+      // Start at bottom on initial mount (history already loaded).
+      initialTopMostItemIndex={{ index: "LAST" }}
+    />
+  );
+});

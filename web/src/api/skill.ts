@@ -1,0 +1,152 @@
+/**
+ * api/skill.ts — Skills: global listing, per-agent listing, install,
+ * upload, search, env-entry updates.
+ */
+import { apiFetch } from "./core";
+
+export interface SkillEnvSpec {
+  name: string;
+  description?: string;
+  required?: boolean;
+  secret?: boolean;
+}
+
+export interface SkillInfo {
+  name: string;
+  description: string;
+  location: string;
+  type: string;
+  envSpec?: SkillEnvSpec[];
+  /**
+   * scope is set on the per-agent listing endpoint
+   * (/api/agents/<id>/skills) to indicate which loader layer this skill
+   * came from:
+   *   - "agent":  agent-private (Layer 1), deletable from this dialog
+   *   - "user":   per-user (Layer 1.3), shared across the caller's agents
+   *   - "global": global (Layer 2/3), shared across all agents
+   * The global /api/skills endpoint leaves it undefined.
+   */
+  scope?: "agent" | "user" | "global";
+}
+
+export interface SkillEntryCfg {
+  enabled?: boolean;
+  apiKey?: string;
+  env?: Record<string, string>;
+}
+
+export interface SkillSearchResult {
+  id: string;
+  skillId: string;
+  name: string;
+  source: string;
+  installs: number;
+  version?: string;
+  description?: string;
+}
+
+export interface InstallSkillRequest {
+  name: string;
+  source?: "skillhub" | "auto";
+  version?: string;
+  agent?: string; // omit for global install (admin only)
+}
+
+export interface InstallSkillResponse {
+  ok: boolean;
+  source?: string;
+  name?: string;
+  version?: string;
+  installedAt?: string;
+  files?: number;
+  error?: string;
+}
+
+/**
+ * updateSkillEntries persists skill env / apiKey patches. When agentId
+ * is set the patch lands in cfg.Skills.AgentEntries[agentId] (per-agent
+ * override), otherwise in cfg.Skills.Entries (global default).
+ */
+export async function updateSkillEntries(
+  entries: Record<string, SkillEntryCfg>,
+  agentId?: string,
+) {
+  const body = agentId
+    ? { skills: { agentEntries: { [agentId]: entries } } }
+    : { skills: { entries } };
+  const res = await apiFetch("/api/config", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return res.json();
+}
+
+export async function getSkills(): Promise<SkillInfo[]> {
+  const res = await apiFetch("/api/skills");
+  return res.json();
+}
+
+export async function deleteSkill(name: string) {
+  const res = await apiFetch(`/api/skills/${name}`, { method: "DELETE" });
+  return res.json();
+}
+
+export async function getAgentSkills(agentId: string): Promise<SkillInfo[]> {
+  const res = await apiFetch(
+    `/api/agents/${encodeURIComponent(agentId)}/skills`,
+  );
+  return res.json();
+}
+
+export async function deleteAgentSkill(agentId: string, name: string) {
+  const res = await apiFetch(
+    `/api/agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(name)}`,
+    { method: "DELETE" },
+  );
+  return res.json();
+}
+
+export async function searchSkills(
+  query: string,
+): Promise<SkillSearchResult[]> {
+  if (!query.trim()) return [];
+  const res = await apiFetch(
+    `/api/skills/search?source=skillhub&q=${encodeURIComponent(query)}`,
+  );
+  if (!res.ok) return [];
+  const data = await res.json();
+  return (data.results || []) as SkillSearchResult[];
+}
+
+export async function installSkill(
+  req: InstallSkillRequest,
+): Promise<InstallSkillResponse> {
+  const res = await apiFetch("/api/skills/install", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  return res.json();
+}
+
+/**
+ * uploadSkill installs a skill from a user-supplied .zip file.
+ * `name` overrides the inferred folder name; leave undefined to let
+ * the server pick from the zip's top-level dir name.
+ */
+export async function uploadSkill(
+  file: File,
+  agentId?: string,
+  name?: string,
+): Promise<InstallSkillResponse> {
+  const fd = new FormData();
+  fd.append("file", file, file.name);
+  if (name) fd.append("name", name);
+  const qs = agentId ? `?agent=${encodeURIComponent(agentId)}` : "";
+  const res = await apiFetch(`/api/skills/upload${qs}`, {
+    method: "POST",
+    body: fd,
+  });
+  return res.json();
+}

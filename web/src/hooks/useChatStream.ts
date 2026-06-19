@@ -5,20 +5,20 @@
  * Extracted from chat-screen.tsx.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import type { RefObject } from "react";
 import type { AppRouterInstance } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { chatSessionStore } from "@/lib/chat-session-store";
 import {
-  getChatSessions, getChatHistoryWithCursor, getChatTodo,
+  getChatHistoryWithCursor, getChatTodo,
   renameChatSession,
   type ToolResultMetadata,
 } from "@/lib/api";
+import { invalidateChatSessions } from "@/hooks/useChatSessions";
 import { apiURL, appPath } from "@/lib/base-path";
 import { terminationMetadataFromEventData } from "@/lib/turn-termination";
 import {
   buildChatMessages, generateSessionId, applyTerminationMetadataToMessages,
-  type ChatSession,
 } from "@/components/chat/utils";
 
 export interface UseChatStreamOptions {
@@ -29,7 +29,10 @@ export interface UseChatStreamOptions {
   urlProjectId: string;
   router: AppRouterInstance;
   stickToBottomRef: RefObject<boolean>;
-  messagesEndRef: RefObject<HTMLDivElement | null>;
+  /** Called after history loads so the virtual list can jump to the bottom instantly. */
+  scrollToBottom: () => void;
+  /** @deprecated kept for backward compat, not used */
+  messagesEndRef?: RefObject<HTMLDivElement | null>;
 }
 
 export function useChatStream({
@@ -40,7 +43,7 @@ export function useChatStream({
   urlProjectId,
   router,
   stickToBottomRef,
-  messagesEndRef,
+  scrollToBottom,
 }: UseChatStreamOptions) {
   const subscribeActiveSession = useCallback(
     (notify: () => void) => chatSessionStore.subscribeSession(sessionId, notify),
@@ -60,33 +63,9 @@ export function useChatStream({
     streamingMsgId,
   } = useSyncExternalStore(subscribeActiveSession, getActiveSnapshot);
 
-  const [sessions, setSessions] = useState<ChatSession[]>([]);
-  const [sessionTitle, setSessionTitle] = useState<string>("");
-
-  const loadSessions = useCallback((agentId: string) => {
-    getChatSessions(agentId)
-      .then((list) => {
-        const safeList = list || [];
-        setSessions(safeList);
-        // Piggyback fresh data on the sessions-changed event so AppSidebar
-        // can update its list without issuing a duplicate API request.
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(
-            new CustomEvent("fastclaw:sessions-changed", {
-              // eslint-disable-next-line @typescript-eslint/no-explicit-any
-              detail: { agentId, sessions: safeList as any[] },
-            }),
-          );
-        }
-      })
-      .catch(() => setSessions([]));
-  }, []);
-
-
-  useEffect(() => {
-    if (!selectedAgent) return;
-    loadSessions(selectedAgent);
-  }, [selectedAgent, loadSessions]);
+  // sessions, sessionTitle, currentChannel are now managed via
+  // useChatSessions SWR hook in the consuming component (ChatScreen).
+  // This hook only fires invalidation signals after mutations.
 
   // Live + replay subscription. Two jobs:
 
@@ -208,9 +187,7 @@ export function useChatStream({
           loadedSessionId: sid,
         });
         stickToBottomRef.current = true;
-        setTimeout(() => {
-          messagesEndRef.current?.scrollIntoView({ behavior: "auto" });
-        }, 0);
+        setTimeout(() => scrollToBottom(), 0);
       })
       .catch(() => {
         if (chatSessionStore.getInternal(sid).historyGen !== gen) return;
@@ -435,8 +412,8 @@ export function useChatStream({
                 })
                 .catch(() => {});
             }
-            // Tell the sidebar to refresh — the new turn may have
-            // produced an updated session title.
+            // Refresh the session list (new title after the turn).
+            invalidateChatSessions(selectedAgent);
             if (typeof window !== "undefined") {
               window.dispatchEvent(
                 new CustomEvent("fastclaw:sessions-changed", {
@@ -507,39 +484,28 @@ export function useChatStream({
     }
   }, [urlSessionId, sessionId]);
 
-  // Keep the local sessionTitle in sync with the session list. Unknown
-  // sessions (brand-new, not saved yet) fall back to empty so the header
-
-  useEffect(() => {
-    const s = sessions.find((x) => x.id === sessionId);
-    setSessionTitle(s?.title || s?.preview || "");
-  }, [sessionId, sessions]);
-
-  // Channel of the currently-open session, derived from the sessions
-  // list. Brand-new web chats don't have a row yet — the fallback to
-  // "web" keeps composing enabled for them. IM sessions get a banner +
-  // disabled input because composing here would write to the agent's
-
-  const currentChannel = useMemo<string>(() => {
-    const s = sessions.find((x) => x.id === sessionId);
-    return s?.channel || "web";
-  }, [sessions, sessionId]);
-  const isReadOnlyChannel = currentChannel !== "web";
+  // currentChannel and isReadOnlyChannel are derived in ChatScreen from
+  // the useChatSessions SWR data. Removed from this hook.
 
   const handleRenameTitle = useCallback(
     async (next: string) => {
       const trimmed = next.trim();
-      if (!trimmed || !selectedAgent || trimmed === sessionTitle) return;
-      setSessionTitle(trimmed);
+      if (!trimmed || !selectedAgent) return;
       try {
         await renameChatSession(selectedAgent, sessionId, trimmed);
       } finally {
-        loadSessions(selectedAgent);
-        // loadSessions already dispatches fastclaw:sessions-changed with
-        // the fresh data — no separate dispatch needed here.
+        // Invalidate SWR cache so all subscribers see the new title.
+        invalidateChatSessions(selectedAgent);
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("fastclaw:sessions-changed", {
+              detail: { agentId: selectedAgent },
+            }),
+          );
+        }
       }
     },
-    [selectedAgent, sessionId, sessionTitle, loadSessions],
+    [selectedAgent, sessionId],
   );
 
   // Render the editable title + the workspace-panel toggle into the
@@ -563,11 +529,6 @@ export function useChatStream({
     todoVisible,
     subagentProgress,
     streamingMsgId,
-    sessions,
-    loadSessions,
-    sessionTitle,
-    currentChannel,
-    isReadOnlyChannel,
     handleRenameTitle,
     applySteerEvent,
     handleNewChat,

@@ -121,15 +121,15 @@
 
 ---
 
-### Phase 3：虚拟列表与 API 拆分（Week 3）
+### Phase 3：虚拟列表与 API 拆分（Week 3）✅ 已完成
 
 **目标**：解决长会话性能瓶颈，拆分 `api.ts` 单体。
 
-1. **虚拟列表**：在 Phase 2 拆出的 `ChatMessageList` 中引入 `react-virtuoso`，只渲染视口内消息，彻底解决长会话 DOM 膨胀问题。
+1. ✅ **虚拟列表**：新增 `ChatMessageList.tsx`，引入 `react-virtuoso` 4.18.7，只渲染视口内消息，彻底解决长会话 DOM 膨胀问题。新增 `ChatMessageBubble.tsx` 拆出单条消息渲染。`chat-screen.tsx` 从 3824 行压缩至 ~1340 行。
 
-2. **API 拆分**：将 `lib/api.ts` 按资源域拆解为 `src/api/agent.ts`、`src/api/chat.ts`、`src/api/user.ts`、`src/api/config.ts` 等，保留统一的 `apiFetch` 底层。
+2. ✅ **API 拆分**：将 `lib/api.ts` 拆为 `src/api/` 下 11 个模块（`core.ts`, `auth.ts`, `user.ts`, `agent.ts`, `chat.ts`, `config.ts`, `skill.ts`, `plugin.ts`, `channel.ts`, `workspace.ts`, `usage.ts`）。`lib/api.ts` 改为 barrel re-exporter，零改动兼容现有导入。TypeScript 验证 0 错误。
 
-3. **普通请求接入 `swr`**：对 `getAgent`、`getSkills`、`getChatSessions` 等幂等 GET 请求引入 `swr` 管理缓存与重新验证。**SSE 流式通道保持现有 `chatSessionStore` 设计，不使用 swr/react-query 替代**（react-query 不原生支持 SSE 流的增量追加语义）。
+3. ✅ **普通请求接入 `swr`**：新增 `useAgent.ts`、`useAgents.ts`、`useSkills.ts`、`useChatSessions.ts` SWR hooks；`useChatStream` 移除 `loadSessions`/`sessions` 返回，改用 `invalidateChatSessions` 实现缓存失效。**SSE 流式通道保持现有 `chatSessionStore` 设计，不使用 swr/react-query 替代**（react-query 不原生支持 SSE 流的增量追加语义）。
 
 ---
 
