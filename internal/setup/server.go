@@ -46,8 +46,8 @@ type AgentHandle interface {
 	// WriteSessionAttachments materializes user-uploaded bytes (data
 	// URLs / HTTPS URLs) into the agent's session workspace so skills can
 	// read them via /workspace/<filename>. Returns the relative filenames
-	// in input order; per-item errors are skipped.
-	WriteSessionAttachments(ctx context.Context, sessionID, projectID string, atts []agent.Attachment) []string
+	// in input order; catalog/blob persistence failures are returned.
+	WriteSessionAttachments(ctx context.Context, sessionID, projectID string, atts []agent.Attachment) ([]string, error)
 	// RegisteredTools returns the live tool registry projection — what
 	// this agent currently has loaded (built-ins + MCP + plugin tools).
 	// Used by the Tools tab to render the allowlist checkbox picker.

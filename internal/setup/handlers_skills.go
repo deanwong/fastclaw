@@ -50,19 +50,22 @@ func (s *Server) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	// Remove from the workspace store first so a failed remote delete cannot
+	// rehydrate the skill after this pod drops its local cache.
+	if s.workspaceStore != nil {
+		if derr := skills.DeleteSkill(r.Context(), s.workspaceStore, skills.GlobalSkillOwner, name); derr != nil {
+			jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": derr.Error()})
+			return
+		}
+	}
 	skillPath := filepath.Join(homeDir, "skills", name)
 	if err := os.RemoveAll(skillPath); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	// Also remove from the workspace store so other pods drop it on their
-	// next hydrate. Failure here shouldn't fail the delete — the local
-	// copy is gone already and a stale remote copy will just re-appear
-	// next reload (annoying but not dangerous).
-	if s.workspaceStore != nil {
-		if derr := skills.DeleteSkillUp(r.Context(), s.workspaceStore, skills.GlobalSkillOwner, name); derr != nil {
-			slog.Warn("failed to remove global skill from workspace store", "skill", name, "error", derr)
-		}
+	if err := os.RemoveAll(filepath.Join(homeDir, ".skill-drafts", name)); err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -162,6 +165,9 @@ func scanSkillsDir(dir string) []map[string]any {
 			continue
 		}
 		name := entry.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
 		skillPath := filepath.Join(dir, name, "SKILL.md")
 		desc := ""
 		var envSpec []agent.SkillEnvSpec
@@ -222,17 +228,22 @@ func (s *Server) handleDeleteAgentSkill(w http.ResponseWriter, r *http.Request) 
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	// Delete from the workspace store first so other pods cannot rehydrate a
+	// skill this pod already removed locally.
+	if s.workspaceStore != nil {
+		if derr := skills.DeleteSkill(r.Context(), s.workspaceStore, id, name); derr != nil {
+			jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": derr.Error()})
+			return
+		}
+	}
 	skillPath := filepath.Join(homePath, "skills", name)
 	if err := os.RemoveAll(skillPath); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	// Delete from the workspace store so other pods drop it on their next hydrate.
-	if s.workspaceStore != nil {
-		if derr := skills.DeleteSkillUp(r.Context(), s.workspaceStore, id, name); derr != nil {
-			slog.Warn("failed to remove agent skill from workspace store",
-				"agent", id, "skill", name, "error", derr)
-		}
+	if err := os.RemoveAll(filepath.Join(homePath, ".skill-drafts", name)); err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
 	}
 	// Hot-reload the agent so the removed skill drops out of its context.
 	if ag := s.resolveAgent(r, id); ag != nil {

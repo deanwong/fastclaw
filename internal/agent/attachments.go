@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"fmt"
@@ -54,9 +55,9 @@ type Attachment struct {
 //   - data URL:  "data:image/png;base64,iVBORw..."
 //   - HTTPS URL: "https://example.com/report.pdf"
 //
-// Per-item errors are logged and skipped — a single bad URL must not
-// sink the whole turn. Returns the relative filenames in input order,
-// omitting any that failed.
+// Decode errors are logged and skipped. Durable workspace-store write errors
+// fail the call: callers must not inject a /workspace breadcrumb unless the
+// authoritative catalog/blob layer has the bytes.
 //
 // Why three writes:
 //
@@ -72,11 +73,16 @@ type Attachment struct {
 // Docker doesn't need the third write (bind mount makes local materialized
 // writes show up instantly), but calling it is harmless. The local write is
 // also harmless for E2B (gateway-local cache bytes nobody reads directly).
-func (a *Agent) WriteSessionAttachments(ctx context.Context, sessionID, projectID string, atts []Attachment) []string {
+func (a *Agent) WriteSessionAttachments(ctx context.Context, sessionID, projectID string, atts []Attachment) ([]string, error) {
 	if len(atts) == 0 {
-		return nil
+		return nil, nil
 	}
-	var paths []string
+	type materializedAttachment struct {
+		name string
+		data []byte
+	}
+	items := make([]materializedAttachment, 0, len(atts))
+	paths := make([]string, 0, len(atts))
 	// Short, base36-ish token derived from the millisecond timestamp.
 	// Long enough to avoid collision in any realistic chat cadence (a
 	// human would have to upload twice within the same millisecond);
@@ -103,20 +109,28 @@ func (a *Agent) WriteSessionAttachments(ctx context.Context, sessionID, projectI
 		name := buildAttachmentName(att.Name, token, i, ext, used)
 		used[name] = struct{}{}
 
-		// 1. Local materialized dir (covers no-sandbox + docker via bind mount)
-		if dir := a.scopeWorkingDir(ctx, projectID, sessionID); dir != "" {
-			full := filepath.Join(dir, name)
-			if mkErr := os.MkdirAll(dir, 0o755); mkErr == nil {
-				if wErr := os.WriteFile(full, data, 0o644); wErr != nil {
-					slog.Warn("attachment host write failed", "agent", a.name, "session", sessionID, "path", full, "error", wErr)
-				}
+		// Durable store (covers E2B / multi-pod via hydrate-on-create).
+		// This is the authoritative write; cache/sandbox copies happen only
+		// after every attachment in this batch has reached catalog/blob.
+		if a.workspaceStore != nil {
+			if pErr := a.workspaceStore.Put(ctx, a.agentID, projectID, sessionID, name, bytes.NewReader(data), int64(len(data)), contentTypeFromExt(ext)); pErr != nil {
+				slog.Warn("attachment store put failed", "agent", a.name, "session", sessionID, "path", name, "error", pErr)
+				a.rollbackStoredAttachments(ctx, projectID, sessionID, paths)
+				return nil, fmt.Errorf("materialize attachment %s: %w", name, pErr)
 			}
 		}
+		items = append(items, materializedAttachment{name: name, data: data})
+		paths = append(paths, name)
+	}
 
-		// 2. Durable store (covers E2B / multi-pod via hydrate-on-create)
-		if a.workspaceStore != nil {
-			if pErr := a.workspaceStore.Put(ctx, a.agentID, projectID, sessionID, name, strings.NewReader(string(data)), int64(len(data)), contentTypeFromExt(ext)); pErr != nil {
-				slog.Warn("attachment store put failed", "agent", a.name, "session", sessionID, "path", name, "error", pErr)
+	for _, item := range items {
+		// 2. Local materialized dir (covers no-sandbox + docker via bind mount)
+		if dir := a.scopeWorkingDir(ctx, projectID, sessionID); dir != "" {
+			full := filepath.Join(dir, item.name)
+			if mkErr := os.MkdirAll(dir, 0o755); mkErr == nil {
+				if wErr := os.WriteFile(full, item.data, 0o644); wErr != nil {
+					slog.Warn("attachment host write failed", "agent", a.name, "session", sessionID, "path", full, "error", wErr)
+				}
 			}
 		}
 
@@ -125,15 +139,24 @@ func (a *Agent) WriteSessionAttachments(ctx context.Context, sessionID, projectI
 		// store via hydrate-on-create.
 		if a.sandboxPool != nil {
 			if ex, gErr := a.sandboxPool.Get(ctx, a.name, projectID, sessionID); gErr == nil && ex != nil {
-				if _, wErr := ex.WriteFile(ctx, "/workspace/"+name, string(data)); wErr != nil {
-					slog.Warn("attachment sandbox write failed", "agent", a.name, "session", sessionID, "path", name, "error", wErr)
+				if _, wErr := ex.WriteFile(ctx, "/workspace/"+item.name, string(item.data)); wErr != nil {
+					slog.Warn("attachment sandbox write failed", "agent", a.name, "session", sessionID, "path", item.name, "error", wErr)
 				}
 			}
 		}
-
-		paths = append(paths, name)
 	}
-	return paths
+	return paths, nil
+}
+
+func (a *Agent) rollbackStoredAttachments(ctx context.Context, projectID, sessionID string, paths []string) {
+	if a.workspaceStore == nil {
+		return
+	}
+	for _, p := range paths {
+		if err := a.workspaceStore.Delete(ctx, a.agentID, projectID, sessionID, p); err != nil {
+			slog.Warn("attachment store rollback failed", "agent", a.name, "session", sessionID, "path", p, "error", err)
+		}
+	}
 }
 
 // decodeAttachment turns a data URL or HTTPS URL into raw bytes plus a

@@ -178,6 +178,95 @@ func TestSkillHubWorkcodeForUserErrorsWhenMappingMissing(t *testing.T) {
 	}
 }
 
+func TestCommitStagedSkillOnlyPublishesAfterExplicitCommit(t *testing.T) {
+	targetDir := t.TempDir()
+	stageDir, cleanup, err := createSkillStageDir(targetDir)
+	if err != nil {
+		t.Fatalf("createSkillStageDir: %v", err)
+	}
+	defer cleanup()
+	if err := os.MkdirAll(filepath.Join(stageDir, "demo"), 0o755); err != nil {
+		t.Fatalf("mkdir staged skill: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, "demo", "SKILL.md"), []byte("# demo\n"), 0o644); err != nil {
+		t.Fatalf("write staged skill: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(targetDir, "demo")); !os.IsNotExist(err) {
+		t.Fatalf("final skill exists before commit: %v", err)
+	}
+
+	commit, err := commitStagedSkill(targetDir, "demo", stageDir)
+	if err != nil {
+		t.Fatalf("commitStagedSkill: %v", err)
+	}
+	if commit.FinalDir != filepath.Join(targetDir, "demo") {
+		t.Fatalf("finalDir = %q, want %q", commit.FinalDir, filepath.Join(targetDir, "demo"))
+	}
+	if _, err := os.Stat(filepath.Join(commit.FinalDir, "SKILL.md")); err != nil {
+		t.Fatalf("final SKILL.md missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stageDir, "demo")); !os.IsNotExist(err) {
+		t.Fatalf("staged skill still exists after commit: %v", err)
+	}
+}
+
+func TestCommitStagedSkillCanRollbackToPreviousSkill(t *testing.T) {
+	targetDir := t.TempDir()
+	oldDir := filepath.Join(targetDir, "demo")
+	if err := os.MkdirAll(oldDir, 0o755); err != nil {
+		t.Fatalf("mkdir old skill: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "SKILL.md"), []byte("# old\n"), 0o644); err != nil {
+		t.Fatalf("write old skill: %v", err)
+	}
+	stageDir, cleanup, err := createSkillStageDir(targetDir)
+	if err != nil {
+		t.Fatalf("createSkillStageDir: %v", err)
+	}
+	defer cleanup()
+	if err := os.MkdirAll(filepath.Join(stageDir, "demo"), 0o755); err != nil {
+		t.Fatalf("mkdir staged skill: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, "demo", "SKILL.md"), []byte("# new\n"), 0o644); err != nil {
+		t.Fatalf("write staged skill: %v", err)
+	}
+
+	commit, err := commitStagedSkill(targetDir, "demo", stageDir)
+	if err != nil {
+		t.Fatalf("commitStagedSkill: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(targetDir, "demo", "SKILL.md"))
+	if err != nil {
+		t.Fatalf("read committed skill: %v", err)
+	}
+	if string(data) != "# new\n" {
+		t.Fatalf("committed content = %q, want new", data)
+	}
+	if err := commit.Rollback(); err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	data, err = os.ReadFile(filepath.Join(targetDir, "demo", "SKILL.md"))
+	if err != nil {
+		t.Fatalf("read rolled back skill: %v", err)
+	}
+	if string(data) != "# old\n" {
+		t.Fatalf("rolled back content = %q, want old", data)
+	}
+}
+
+func TestCreateSkillStageDirUsesSiblingHiddenRoot(t *testing.T) {
+	targetDir := filepath.Join(t.TempDir(), "skills")
+	stageDir, cleanup, err := createSkillStageDir(targetDir)
+	if err != nil {
+		t.Fatalf("createSkillStageDir: %v", err)
+	}
+	defer cleanup()
+	wantParent := filepath.Join(filepath.Dir(targetDir), ".skill-stage")
+	if filepath.Dir(stageDir) != wantParent {
+		t.Fatalf("stage parent = %q, want %q", filepath.Dir(stageDir), wantParent)
+	}
+}
+
 func TestRunInstallSkillHubModeRejectsLegacySources(t *testing.T) {
 	t.Setenv("FASTCLAW_SKILL_REGISTRY", "skillhub")
 	if _, err := runInstall(context.Background(), "skillssh", "demo", "", "", "W123", t.TempDir()); err == nil {

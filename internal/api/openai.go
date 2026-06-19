@@ -273,7 +273,13 @@ func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	// scope. When/if we expose project addressing here, look up the
 	// session row and pass its project_id instead of "".
 	atts := req.allAttachments()
-	attachmentPaths := ag.WriteSessionAttachments(r.Context(), sessionKey, "", atts)
+	attachmentPaths, err := ag.WriteSessionAttachments(r.Context(), sessionKey, "", atts)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"error": map[string]string{"message": err.Error(), "type": "server_error"},
+		})
+		return
+	}
 	if len(attachmentPaths) > 0 {
 		var b strings.Builder
 		for _, p := range attachmentPaths {

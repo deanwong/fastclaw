@@ -72,6 +72,12 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	stageDir, cleanup, err := createSkillStageDir(targetDir)
+	if err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	defer cleanup()
 
 	var workcode string
 	if skills.UseSkillHubRegistry() {
@@ -87,20 +93,33 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Mirror the installed skill bundle to the shared workspace store so
-	// other pods can hydrate it on their next reload. Without this step
-	// the skill only exists on this pod's emptyDir, and a chat request
-	// balanced to another pod wouldn't see it.
+	committed, err := commitStagedSkill(targetDir, result.Name, stageDir)
+	if err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+
+	// Mirror the installed skill bundle to the shared workspace store only
+	// after the local swap succeeds. If publish fails, restore the old local
+	// tree before returning so the agent does not observe a half-upgrade.
 	if s.workspaceStore != nil && result != nil && result.Name != "" {
 		owner := req.Agent
 		if owner == "" {
 			owner = skills.GlobalSkillOwner
 		}
 		if _, uerr := skills.PublishSkillBundle(r.Context(), s.workspaceStore, owner, result.Name, targetDir, skills.BundleSource{Type: result.Source, Version: result.Version}); uerr != nil {
-			slog.Warn("failed to publish skill bundle to workspace store",
-				"owner", owner, "skill", result.Name, "error", uerr)
+			errMsg := "publish skill bundle: " + uerr.Error()
+			if rerr := committed.Rollback(); rerr != nil {
+				errMsg += "; local rollback failed: " + rerr.Error()
+			}
+			jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": errMsg})
+			return
 		}
 	}
+	if err := committed.Finalize(); err != nil {
+		slog.Warn("remove previous skill backup failed", "skill", result.Name, "path", committed.backupDir, "error", err)
+	}
+	result.InstalledAt = committed.FinalDir
 
 	if req.Agent != "" {
 		if ag := s.resolveAgent(r, req.Agent); ag != nil {
@@ -308,6 +327,12 @@ func (s *Server) handleUploadSkill(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	stageDir, cleanup, err := createSkillStageDir(targetDir)
+	if err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	defer cleanup()
 
 	data, err := io.ReadAll(io.LimitReader(file, maxUploadSize+1))
 	if err != nil {
@@ -379,7 +404,7 @@ func (s *Server) handleUploadSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	skillDir := filepath.Join(targetDir, skillName)
+	skillDir := filepath.Join(stageDir, skillName)
 	if err := os.MkdirAll(skillDir, 0o755); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -458,15 +483,28 @@ func (s *Server) handleUploadSkill(w http.ResponseWriter, r *http.Request) {
 		files = append(files, clean)
 	}
 
+	committed, err := commitStagedSkill(targetDir, skillName, stageDir)
+	if err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+
 	if s.workspaceStore != nil {
 		owner := agentID
 		if owner == "" {
 			owner = skills.GlobalSkillOwner
 		}
 		if _, uerr := skills.PublishSkillBundle(r.Context(), s.workspaceStore, owner, skillName, targetDir, skills.BundleSource{Type: "upload"}); uerr != nil {
-			slog.Warn("failed to publish uploaded skill bundle to workspace store",
-				"owner", owner, "skill", skillName, "error", uerr)
+			errMsg := "publish skill bundle: " + uerr.Error()
+			if rerr := committed.Rollback(); rerr != nil {
+				errMsg += "; local rollback failed: " + rerr.Error()
+			}
+			jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": errMsg})
+			return
 		}
+	}
+	if err := committed.Finalize(); err != nil {
+		slog.Warn("remove previous skill backup failed", "skill", skillName, "path", committed.backupDir, "error", err)
 	}
 	if agentID != "" {
 		if ag := s.resolveAgent(r, agentID); ag != nil {
@@ -475,14 +513,113 @@ func (s *Server) handleUploadSkill(w http.ResponseWriter, r *http.Request) {
 	}
 
 	slog.Info("skill uploaded",
-		"name", skillName, "agent", agentID, "files", len(files), "path", skillDir)
+		"name", skillName, "agent", agentID, "files", len(files), "path", committed.FinalDir)
 	jsonResponse(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"source":      "upload",
 		"name":        skillName,
-		"installedAt": skillDir,
+		"installedAt": committed.FinalDir,
 		"files":       files,
 	})
+}
+
+func createSkillStageDir(targetDir string) (string, func(), error) {
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		return "", nil, err
+	}
+	stageRoot := filepath.Join(filepath.Dir(targetDir), ".skill-stage")
+	if err := os.MkdirAll(stageRoot, 0o755); err != nil {
+		return "", nil, err
+	}
+	stage, err := os.MkdirTemp(stageRoot, "fastclaw-skill-stage-*")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() {
+		_ = os.RemoveAll(stage)
+	}
+	return stage, cleanup, nil
+}
+
+type stagedSkillCommit struct {
+	FinalDir  string
+	backupDir string
+}
+
+func commitStagedSkill(targetDir, skillName, stageDir string) (*stagedSkillCommit, error) {
+	if skillName == "" {
+		return nil, fmt.Errorf("skill name required")
+	}
+	src := filepath.Join(stageDir, skillName)
+	if _, err := os.Stat(filepath.Join(src, "SKILL.md")); err != nil {
+		return nil, fmt.Errorf("staged skill %s missing SKILL.md: %w", skillName, err)
+	}
+	dst := filepath.Join(targetDir, skillName)
+	backupDir := ""
+	if _, err := os.Stat(dst); err == nil {
+		var berr error
+		backupDir, berr = reserveSkillBackupDir(targetDir)
+		if berr != nil {
+			return nil, berr
+		}
+		if err := os.Rename(dst, backupDir); err != nil {
+			return nil, fmt.Errorf("backup existing skill %s: %w", skillName, err)
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("stat existing skill %s: %w", skillName, err)
+	}
+	if err := os.Rename(src, dst); err != nil {
+		if backupDir != "" {
+			if rerr := os.Rename(backupDir, dst); rerr != nil {
+				return nil, fmt.Errorf("commit staged skill %s: %w; restore previous skill failed: %v", skillName, err, rerr)
+			}
+		}
+		return nil, fmt.Errorf("commit staged skill %s: %w", skillName, err)
+	}
+	return &stagedSkillCommit{FinalDir: dst, backupDir: backupDir}, nil
+}
+
+func reserveSkillBackupDir(targetDir string) (string, error) {
+	stageRoot := filepath.Join(filepath.Dir(targetDir), ".skill-stage")
+	if err := os.MkdirAll(stageRoot, 0o755); err != nil {
+		return "", err
+	}
+	backupDir, err := os.MkdirTemp(stageRoot, "fastclaw-skill-backup-*")
+	if err != nil {
+		return "", err
+	}
+	if err := os.Remove(backupDir); err != nil {
+		return "", err
+	}
+	return backupDir, nil
+}
+
+func (c *stagedSkillCommit) Rollback() error {
+	if c == nil || c.FinalDir == "" {
+		return nil
+	}
+	if err := os.RemoveAll(c.FinalDir); err != nil {
+		return err
+	}
+	if c.backupDir == "" {
+		return nil
+	}
+	if err := os.Rename(c.backupDir, c.FinalDir); err != nil {
+		return err
+	}
+	c.backupDir = ""
+	return nil
+}
+
+func (c *stagedSkillCommit) Finalize() error {
+	if c == nil || c.backupDir == "" {
+		return nil
+	}
+	err := os.RemoveAll(c.backupDir)
+	if err == nil {
+		c.backupDir = ""
+	}
+	return err
 }
 
 // detectCommonTopDir returns the shared first-path-segment across every

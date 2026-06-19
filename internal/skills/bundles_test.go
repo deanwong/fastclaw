@@ -65,6 +65,39 @@ func TestPublishSkillBundleCleansArchiveWhenManifestPutFails(t *testing.T) {
 		t.Fatal("bundle archive should be cleaned when manifest put fails")
 	}
 }
+
+func TestDeleteSkillRemovesBundleAndDraftObjects(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	ws := newSkillMemoryStore()
+	if _, err := WriteSkillDraftFile(ctx, ws, "owner-1", "demo", root, "SKILL.md", []byte("# demo\n")); err != nil {
+		t.Fatalf("WriteSkillDraftFile: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "demo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "demo", "SKILL.md"), []byte("# demo\npublished"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PublishSkillBundle(ctx, ws, "owner-1", "demo", root, BundleSource{Type: "test"}); err != nil {
+		t.Fatalf("PublishSkillBundle: %v", err)
+	}
+
+	if err := DeleteSkill(ctx, ws, "owner-1", "demo"); err != nil {
+		t.Fatalf("DeleteSkill: %v", err)
+	}
+	for _, path := range []string{
+		"skill-bundles/demo/bundle.tar.gz",
+		"skill-bundles/demo/manifest.json",
+		"skill-drafts/demo/draft.json",
+		"skill-drafts/demo/files/SKILL.md",
+	} {
+		if _, ok := ws.objects[ws.key("owner-1", "", "", path)]; ok {
+			t.Fatalf("%s still exists after DeleteSkill", path)
+		}
+	}
+}
+
 func TestHydrateSkillBundlesRestoresTree(t *testing.T) {
 	ctx := context.Background()
 	srcRoot := t.TempDir()

@@ -972,7 +972,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		// failure → empty pid → loose-chat scope (the historical
 		// behavior).
 		projectID := s.resolveSessionProject(r.Context(), r, ag.Name(), req.SessionID)
-		paths := ag.WriteSessionAttachments(r.Context(), req.SessionID, projectID, atts)
+		paths, err := ag.WriteSessionAttachments(r.Context(), req.SessionID, projectID, atts)
+		if err != nil {
+			jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
 		msgText = annotateMessageWithAttachments(req.Message, paths)
 	}
 	reply := ag.HandleWebChat(r.Context(), req.SessionID, req.ProjectID, s.effectiveUserID(r), msgText, req.inlineImageURLs(), req.Params)
@@ -1056,7 +1060,13 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	msgText := req.Message
 	if !req.preMaterialized() {
 		projectID := s.resolveSessionProject(r.Context(), r, ag.Name(), req.SessionID)
-		paths := ag.WriteSessionAttachments(r.Context(), req.SessionID, projectID, atts)
+		paths, err := ag.WriteSessionAttachments(r.Context(), req.SessionID, projectID, atts)
+		if err != nil {
+			payload, _ := json.Marshal(map[string]any{"error": err.Error()})
+			fmt.Fprintf(w, "event: error\ndata: %s\n\n", payload)
+			flusher.Flush()
+			return
+		}
 		msgText = annotateMessageWithAttachments(req.Message, paths)
 	}
 

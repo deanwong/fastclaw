@@ -1,11 +1,18 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
+	"io"
+	"os"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
+
+	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
 func TestSanitizeAttachmentName(t *testing.T) {
@@ -122,16 +129,16 @@ func TestBuildAttachmentNameSecondaryCollision(t *testing.T) {
 
 func TestExtFromMIMECoversCommonDocs(t *testing.T) {
 	cases := map[string]string{
-		"application/pdf":             ".pdf",
-		"application/pdf; charset=x":  ".pdf",
-		"text/plain":                  ".txt",
-		"text/markdown":               ".md",
-		"text/csv":                    ".csv",
-		"application/json":            ".json",
-		"application/zip":             ".zip",
-		"image/png":                   ".png",
-		"image/jpg":                   ".jpg",
-		"application/x-unknown-type":  "",
+		"application/pdf":            ".pdf",
+		"application/pdf; charset=x": ".pdf",
+		"text/plain":                 ".txt",
+		"text/markdown":              ".md",
+		"text/csv":                   ".csv",
+		"application/json":           ".json",
+		"application/zip":            ".zip",
+		"image/png":                  ".png",
+		"image/jpg":                  ".jpg",
+		"application/x-unknown-type": "",
 	}
 	for ct, want := range cases {
 		if got := extFromMIME(ct); got != want {
@@ -162,6 +169,127 @@ func TestDecodeDataURLPDF(t *testing.T) {
 	if ext != ".pdf" {
 		t.Errorf("ext = %q, want .pdf", ext)
 	}
+}
+
+func TestWriteSessionAttachmentsFailsBeforeCacheWhenStorePutFails(t *testing.T) {
+	errPut := errors.New("put failed")
+	store := &attachmentFailingStore{err: errPut}
+	agent := &Agent{
+		name:           "agent-1",
+		agentID:        "agent-1",
+		workspaceStore: store,
+		workspacePath:  t.TempDir(),
+	}
+	payload := []byte("hello")
+	dataURL := "data:text/plain;base64," + base64.StdEncoding.EncodeToString(payload)
+
+	paths, err := agent.WriteSessionAttachments(context.Background(), "session-1", "", []Attachment{{URL: dataURL, Name: "note.txt"}})
+	if err == nil {
+		t.Fatal("WriteSessionAttachments succeeded with failing workspace store")
+	}
+	if len(paths) != 0 {
+		t.Fatalf("paths = %v, want none", paths)
+	}
+	if entries, readErr := os.ReadDir(agent.workspacePath); readErr != nil {
+		t.Fatalf("ReadDir cache: %v", readErr)
+	} else if len(entries) != 0 {
+		t.Fatalf("cache entries = %d, want none", len(entries))
+	}
+	if store.puts != 1 {
+		t.Fatalf("store puts = %d, want 1", store.puts)
+	}
+}
+
+func TestWriteSessionAttachmentsRollsBackPreviousStoreWrites(t *testing.T) {
+	store := &attachmentFailingStore{
+		err:         errors.New("second put failed"),
+		failPutPath: "second.txt",
+		objects:     map[string][]byte{},
+	}
+	agent := &Agent{
+		name:           "agent-1",
+		agentID:        "agent-1",
+		workspaceStore: store,
+		workspacePath:  t.TempDir(),
+	}
+	payload := "data:text/plain;base64," + base64.StdEncoding.EncodeToString([]byte("hello"))
+
+	paths, err := agent.WriteSessionAttachments(context.Background(), "session-1", "", []Attachment{
+		{URL: payload, Name: "first.txt"},
+		{URL: payload, Name: "second.txt"},
+	})
+	if err == nil {
+		t.Fatal("WriteSessionAttachments succeeded with failing second put")
+	}
+	if len(paths) != 0 {
+		t.Fatalf("paths = %v, want none", paths)
+	}
+	if len(store.objects) != 0 {
+		t.Fatalf("objects = %#v, want rollback to remove all", store.objects)
+	}
+	if entries, readErr := os.ReadDir(agent.workspacePath); readErr != nil {
+		t.Fatalf("ReadDir cache: %v", readErr)
+	} else if len(entries) != 0 {
+		t.Fatalf("cache entries = %d, want none", len(entries))
+	}
+	if store.deletes != 1 {
+		t.Fatalf("store deletes = %d, want 1", store.deletes)
+	}
+}
+
+type attachmentFailingStore struct {
+	err         error
+	failPutPath string
+	objects     map[string][]byte
+	puts        int
+	deletes     int
+}
+
+func (s *attachmentFailingStore) Put(ctx context.Context, agentID, projectID, sessionID, path string, r io.Reader, size int64, contentType string) error {
+	s.puts++
+	if s.failPutPath == "" || path == s.failPutPath {
+		return s.err
+	}
+	if s.objects != nil {
+		data, err := io.ReadAll(r)
+		if err != nil {
+			return err
+		}
+		s.objects[path] = data
+	}
+	return nil
+}
+
+func (s *attachmentFailingStore) Get(ctx context.Context, agentID, projectID, sessionID, path string) (io.ReadCloser, error) {
+	if data, ok := s.objects[path]; ok {
+		return io.NopCloser(bytes.NewReader(data)), nil
+	}
+	return nil, workspace.ErrNotFound
+}
+
+func (s *attachmentFailingStore) Stat(ctx context.Context, agentID, projectID, sessionID, path string) (*workspace.ObjectInfo, error) {
+	if data, ok := s.objects[path]; ok {
+		return &workspace.ObjectInfo{Path: path, Size: int64(len(data))}, nil
+	}
+	return nil, workspace.ErrNotFound
+}
+
+func (s *attachmentFailingStore) List(ctx context.Context, agentID, projectID, sessionID string) ([]workspace.ObjectInfo, error) {
+	return nil, nil
+}
+
+func (s *attachmentFailingStore) Delete(ctx context.Context, agentID, projectID, sessionID, path string) error {
+	s.deletes++
+	delete(s.objects, path)
+	return nil
+}
+
+func (s *attachmentFailingStore) Move(ctx context.Context, agentID, fromProjectID, fromSessionID, toProjectID, toSessionID string) error {
+	return nil
+}
+
+func (s *attachmentFailingStore) SignedURL(ctx context.Context, agentID, projectID, sessionID, path string, ttl time.Duration) (string, error) {
+	return "", workspace.ErrSignedURLUnsupported
 }
 
 // Compile-time sanity: decodeAttachment honors data URLs without a ctx.

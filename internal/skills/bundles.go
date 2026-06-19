@@ -599,6 +599,35 @@ func DeleteSkillBundle(ctx context.Context, ws workspace.Store, owner, skillName
 	return nil
 }
 
+// DeleteSkill removes all remote state for a runtime skill, including the
+// published bundle and any active draft files.
+func DeleteSkill(ctx context.Context, ws workspace.Store, owner, skillName string) error {
+	if ws == nil {
+		return nil
+	}
+	// workspace.Store currently exposes only full-scope List. If a prefix-list
+	// API is added later, use it here with draftFilesPrefix(skillName).
+	objs, err := ws.List(ctx, owner, "", "")
+	if err != nil {
+		return fmt.Errorf("list skill drafts %s: %w", skillName, err)
+	}
+	keys := []string{bundleManifestKey(skillName), bundleArchiveKey(skillName)}
+	for _, o := range objs {
+		p := filepath.ToSlash(o.Path)
+		if p != draftManifestKey(skillName) && !strings.HasPrefix(p, draftFilesPrefix(skillName)) {
+			continue
+		}
+		keys = append(keys, p)
+	}
+	for _, key := range keys {
+		if err := ws.Delete(ctx, owner, "", "", key); err != nil && !errors.Is(err, workspace.ErrNotFound) {
+			return fmt.Errorf("delete %s: %w", key, err)
+		}
+	}
+	slog.Info("skill deleted", "owner", owner, "skill", skillName)
+	return nil
+}
+
 // ListRemoteSkillBundles returns skill names that have a published manifest.
 func ListRemoteSkillBundles(ctx context.Context, ws workspace.Store, owner string) ([]string, error) {
 	if ws == nil {
