@@ -5,8 +5,19 @@ import { apiFetch } from "./core";
 
 // ── User management (admin) ───────────────────────────────────────────────
 
-export async function adminListUsers() {
-  const res = await apiFetch("/api/users");
+export interface AdminListUsersParams {
+  limit?: number;
+  offset?: number;
+  includeAppUsers?: boolean;
+}
+
+export async function adminListUsers(params?: AdminListUsersParams) {
+  const qs = new URLSearchParams();
+  if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+  if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+  if (params?.includeAppUsers) qs.set("includeAppUsers", "1");
+  const suffix = qs.toString();
+  const res = await apiFetch(`/api/users${suffix ? `?${suffix}` : ""}`);
   return res.json();
 }
 

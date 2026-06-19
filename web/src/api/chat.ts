@@ -63,6 +63,18 @@ export interface AdminChatSessionEntry extends ChatSessionEntry {
   ownerEmail?: string;
 }
 
+export interface AdminListChatsParams {
+  limit?: number;
+  offset?: number;
+}
+
+export interface AdminListChatsPage {
+  sessions: AdminChatSessionEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 export interface ToolResultMetadata {
   sandbox?: boolean;
   turnTerminated?: boolean;
@@ -242,11 +254,31 @@ export async function deleteProject(
   return res.json();
 }
 
-export async function adminListChats(): Promise<AdminChatSessionEntry[]> {
-  const res = await apiFetch("/api/admin/chats");
-  if (!res.ok) return [];
+export function adminListChats(): Promise<AdminChatSessionEntry[]>;
+export function adminListChats(params: AdminListChatsParams): Promise<AdminListChatsPage>;
+export async function adminListChats(
+  params?: AdminListChatsParams,
+): Promise<AdminChatSessionEntry[] | AdminListChatsPage> {
+  const qs = new URLSearchParams();
+  if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+  if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+  const suffix = qs.toString();
+  const res = await apiFetch(`/api/admin/chats${suffix ? `?${suffix}` : ""}`);
+  if (!res.ok) {
+    if (params) {
+      return { sessions: [], total: 0, limit: params.limit ?? 0, offset: params.offset ?? 0 };
+    }
+    return [];
+  }
   const data = await res.json();
-  return Array.isArray(data?.sessions) ? data.sessions : [];
+  const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
+  if (!params) return sessions;
+  return {
+    sessions,
+    total: typeof data?.total === "number" ? data.total : sessions.length,
+    limit: typeof data?.limit === "number" ? data.limit : (params.limit ?? 0),
+    offset: typeof data?.offset === "number" ? data.offset : (params.offset ?? 0),
+  };
 }
 
 export async function sendChat(
