@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -174,36 +175,37 @@ func (a *Agent) SetSandboxPool(p sandbox.ExecutorPool) {
 
 // bindSession wires per-turn session state into the tool registry: the
 // session-scoped sandbox executor (when a pool is configured), the
-// sessionID workspace.Store calls use to namespace artifacts, and the
-// (channel, chatID) bus address so deferred-work tools (create_cron_job)
-// can stamp it onto persisted rows for later replay. Called at the top
-// of HandleMessage / HandleMessageStream before any tool runs.
+// workspaceSessionID workspace.Store calls use to namespace artifacts,
+// and the (channel, chatID) bus address so deferred-work tools
+// (create_cron_job) can stamp it onto persisted rows for later replay.
+// Called at the top of HandleMessage / HandleMessageStream before any
+// tool runs.
 //
 // Mutating the shared registry across concurrent chats would race, but
 // the current invariant is one chat-in-flight per agent — the gateway
 // serializes per-agent turns. Documenting it here in case that changes.
-func (a *Agent) bindSession(ctx context.Context, ts *tools.TurnState, channel, sessionID, projectID string) *tools.TurnState {
+func (a *Agent) bindSession(ctx context.Context, ts *tools.TurnState, channel, chatID, workspaceSessionID, projectID string) *tools.TurnState {
 	if ts == nil {
 		ts = a.registry.NewTurnState()
 	}
-	ts.SessionID = sessionID
+	ts.SessionID = workspaceSessionID
 	ts.ProjectID = projectID
 	ts.MessageChannel = channel
-	ts.MessageChatID = sessionID
-	ts.WorkingDir = a.scopeWorkingDir(ctx, projectID, sessionID)
+	ts.MessageChatID = chatID
+	ts.WorkingDir = a.scopeWorkingDir(ctx, projectID, workspaceSessionID)
 	if a.sandboxPool == nil {
 		return ts
 	}
 	ctx = tools.WithTurnState(ctx, ts)
 	if ctxWithUnitToken, err := a.withUnitTokenEnv(ctx); err != nil {
 		slog.Error("sandbox unit token unavailable; exec will refuse host fallback",
-			"agent", a.name, "session", sessionID, "error", err)
+			"agent", a.name, "session", workspaceSessionID, "error", err)
 		return ts
 	} else {
 		ctx = ctxWithUnitToken
 	}
 	ctx = sandbox.WithDisabledSkills(ctx, ts.DisabledSkills)
-	ex, err := a.sandboxPool.Get(ctx, a.name, projectID, sessionID)
+	ex, err := a.sandboxPool.Get(ctx, a.name, projectID, workspaceSessionID)
 	if err != nil {
 		// Error level (not warn) — when sandbox is required and we
 		// can't bind, the next exec call will refuse with the
@@ -211,7 +213,7 @@ func (a *Agent) bindSession(ctx context.Context, ts *tools.TurnState, channel, s
 		// upstream cause (docker daemon down, image pull failed, …) is
 		// captured next to the user-facing error.
 		slog.Error("sandbox executor unavailable; exec will refuse host fallback",
-			"agent", a.name, "session", sessionID, "error", err)
+			"agent", a.name, "session", workspaceSessionID, "error", err)
 		return ts
 	}
 	ts.Executor = ex
@@ -1771,7 +1773,7 @@ func (a *Agent) handlePlanMode(ctx context.Context, msg bus.InboundMessage) stri
 	}
 
 	systemPrompt := a.ctxBuilder.
-		WithWorkspace(a.scopeWorkingDir(ctx, msg.ProjectID, msg.ChatID)).
+		WithWorkspace(a.scopeWorkingDir(ctx, msg.ProjectID, sess.SessionKey())).
 		BuildSystemPromptAs(chatterUID, a.memory.WithUserID(chatterUID))
 	a.logSystemPromptFingerprint(msg.Channel, msg.ChatID, chatterUID, systemPrompt)
 	// Tool catalog injection: plan mode passes tools=nil to the LLM so
@@ -2018,7 +2020,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	turnState.SkillDirs = skillDirs
 	turnState.DisabledSkills = disabledSkills
 	turnState.SkillsSummary = skillsSummary
-	turnState = a.bindSession(ctx, turnState, msg.Channel, msg.ChatID, msg.ProjectID)
+	turnState = a.bindSession(ctx, turnState, msg.Channel, msg.ChatID, sess.SessionKey(), msg.ProjectID)
 	ctx = tools.WithTurnState(ctx, turnState)
 
 	// Steering: mark a turn in-flight so messages arriving mid-run are
@@ -2878,7 +2880,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	turnState.SkillDirs = skillDirs
 	turnState.DisabledSkills = disabledSkills
 	turnState.SkillsSummary = skillsSummary
-	turnState = a.bindSession(ctx, turnState, msg.Channel, msg.ChatID, msg.ProjectID)
+	turnState = a.bindSession(ctx, turnState, msg.Channel, msg.ChatID, sess.SessionKey(), msg.ProjectID)
 	ctx = tools.WithTurnState(ctx, turnState)
 
 	// Same orphan-tool_use safety net as HandleMessage. The streaming path
@@ -3431,6 +3433,9 @@ func terminationForModelError(ctx context.Context, err error, fallbackContent st
 	if isTurnContextTimeout(ctx, err) {
 		return TurnTerminationReasonContextTimeout, contextTimeoutTerminationContent(), contextTimeoutTerminationMessage()
 	}
+	if isUnsupportedImageInputError(err) {
+		return TurnTerminationReasonLLMError, unsupportedImageInputTerminationContent(), err.Error()
+	}
 	return TurnTerminationReasonLLMError, fallbackContent, err.Error()
 }
 
@@ -3449,12 +3454,48 @@ func isTurnContextTimeout(ctx context.Context, err error) bool {
 	return errors.Is(context.Cause(ctx), context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded)
 }
 
+func isUnsupportedImageInputError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr *provider.APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest {
+		return false
+	}
+	msg := strings.ToLower(apiErr.Body + "\n" + err.Error())
+	hasImageParam := strings.Contains(msg, "image_url") ||
+		strings.Contains(msg, "image input") ||
+		strings.Contains(msg, "vision") ||
+		strings.Contains(msg, "multimodal") ||
+		strings.Contains(msg, "multi-modal")
+	if !hasImageParam {
+		return false
+	}
+	for _, marker := range []string{
+		"do not support",
+		"does not support",
+		"doesn't support",
+		"not support",
+		"not supported",
+		"unsupported",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func contextTimeoutTerminationContent() string {
 	return "Server timeout."
 }
 
 func contextTimeoutTerminationMessage() string {
 	return "The turn timed out before the agent finished."
+}
+
+func unsupportedImageInputTerminationContent() string {
+	return "Model do not support image input."
 }
 
 func panicTerminationContent() string {

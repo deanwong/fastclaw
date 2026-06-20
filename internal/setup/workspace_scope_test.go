@@ -3,6 +3,7 @@ package setup
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -82,14 +83,14 @@ func TestWorkspaceViewForRequestAllowsOwnerDraftSession(t *testing.T) {
 		t.Fatalf("SaveSession: %v", err)
 	}
 
-	t.Run("existing session uses persisted chat id", func(t *testing.T) {
+	t.Run("existing session uses session key", func(t *testing.T) {
 		req := workspaceScopeRequest(existing, ownerID)
 		view, err := s.workspaceViewForRequest(req, agentID)
 		if err != nil {
 			t.Fatalf("workspaceViewForRequest: %v", err)
 		}
-		if view.Kind != workspace.ViewKindSession || view.SessionID != chatID {
-			t.Fatalf("view = %+v, want session %q", view, chatID)
+		if view.Kind != workspace.ViewKindSession || view.SessionID != existing {
+			t.Fatalf("view = %+v, want session %q", view, existing)
 		}
 	})
 
@@ -110,6 +111,60 @@ func TestWorkspaceViewForRequestAllowsOwnerDraftSession(t *testing.T) {
 			t.Fatal("workspaceViewForRequest succeeded for non-owner draft session")
 		}
 	})
+}
+
+func TestHandleAgentFileListUsesSessionKeyScope(t *testing.T) {
+	ctx := context.Background()
+	s, st := newWorkspaceScopeTestServer(t, ctx)
+
+	const (
+		ownerID = "u-owner"
+		agentID = "agt-owner"
+		session = "s-existing"
+		chatID  = "chat-existing"
+	)
+	saveWorkspaceScopeAgent(t, ctx, st, agentID, ownerID)
+	if err := st.SaveSession(ctx, ownerID, agentID, session, &store.SessionRecord{
+		Channel:  "web",
+		ChatID:   chatID,
+		Messages: []store.SessionMessage{{Role: "user", Content: "hi"}},
+	}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	rt, err := workspace.NewRuntime(st, workspace.NewLocalBlobStore(filepath.Join(t.TempDir(), "blobs")), filepath.Join(t.TempDir(), "materialized"))
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	t.Cleanup(rt.Close)
+	s.SetWorkspace(rt)
+
+	if _, err := rt.Files.Upload(ctx, workspace.ScopeRef{Kind: workspace.ScopeKindSession, AgentID: agentID, SessionID: session}, "session-key.txt", []byte("new"), "text/plain"); err != nil {
+		t.Fatalf("upload session-key file: %v", err)
+	}
+	if _, err := rt.Files.Upload(ctx, workspace.ScopeRef{Kind: workspace.ScopeKindSession, AgentID: agentID, SessionID: chatID}, "chat-id.txt", []byte("old"), "text/plain"); err != nil {
+		t.Fatalf("upload chat-id file: %v", err)
+	}
+
+	req := workspaceScopeRequest(session, ownerID)
+	req.SetPathValue("id", agentID)
+	rr := httptest.NewRecorder()
+
+	s.handleAgentFileList(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		Files []struct {
+			LogicalPath string `json:"logicalPath"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp.Files) != 1 || resp.Files[0].LogicalPath != "session-key.txt" {
+		t.Fatalf("files = %+v, want only session-key.txt", resp.Files)
+	}
 }
 
 func TestHandleAgentFileReadsUserScopeSkillFile(t *testing.T) {

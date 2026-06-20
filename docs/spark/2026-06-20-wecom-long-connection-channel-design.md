@@ -389,3 +389,145 @@ Manual validation:
 - Streaming: included in v1 for user-triggered replies.
 - Images: included in v1 for inbound user images to multimodal models.
 - Active push streaming: excluded from v1.
+
+## Implementation Update - 2026-06-20
+
+This section summarizes the implementation work recorded under `.codex/tasks`
+after the original design was written.
+
+### WeCom Long Connection Channel
+
+Status: implemented.
+
+The native `wecom` channel follows the original design: it uses the official
+intelligent robot WebSocket long-connection protocol directly from Go, without
+adding a Node.js or Python SDK sidecar runtime.
+
+Implemented scope:
+
+- channel registration for `wecom`;
+- per-agent connect API and UI using `botId` and `secret`;
+- inbound text message parsing and dispatch;
+- inbound image message support for multimodal models;
+- callback `req_id` propagation through channel metadata;
+- streamed reply frames for user-triggered WeCom callbacks;
+- heartbeat, reconnect, and singleton channel ownership.
+
+Voice and video messages remain outside v1.
+
+### WeCom File Inbound
+
+Status: implemented.
+
+WeCom `file` messages are now accepted as inbound attachments so the target
+agent can read the downloaded file from the current `/workspace` during the
+turn.
+
+Implemented scope:
+
+- parse WeCom `file` callbacks;
+- download and decrypt WeCom file media through the existing media helper;
+- carry resolved file bytes through the inbound bus attachment model;
+- materialize inbound files into the matched agent session workspace before
+  the agent turn starts;
+- decode percent-encoded UTF-8 filenames from `Content-Disposition`, including
+  Chinese filenames, before writing files to workspace;
+- add focused tests for callback parsing and attachment context injection.
+
+### Workspace Session Scope
+
+Status: implemented.
+
+Workspace and sandbox state now uses the canonical `sessions.session_key`
+rather than the external channel `chat_id`.
+
+Design outcome:
+
+- channel routing and outbound replies still use `chat_id`;
+- tool workspace, sandbox binding, and inbound attachment materialization use
+  `session_key`;
+- workspace HTTP file APIs validate session ownership and then use
+  `session_key`;
+- legacy `chat_id`-scoped workspace files are not migrated or returned through
+  compatibility fallback.
+
+This avoids conflicts when the same external chat ID can be involved in
+different FastClaw session identities or agent bindings.
+
+### Inbound Images In Workspace
+
+Status: implemented.
+
+Channel-sent inbound images are now written into the session workspace while
+preserving model-facing vision input.
+
+Implemented behavior:
+
+- include `PhotoURL` and `PhotoURLs` in inbound media materialization;
+- keep original `PhotoURL` / `PhotoURLs` fields available for multimodal model
+  input;
+- promote image-like file attachments to `PhotoURLs` so file-typed image
+  uploads are still visible to vision-capable models;
+- write original image bytes to workspace/catalog/blob through
+  `Agent.WriteSessionAttachments`;
+- generate compressed JPEG previews for model-facing data URLs, with bounded
+  max edge and quality, while keeping the original file bytes in workspace;
+- keep Docker bind mount hydration and live E2B workspace writes aligned with
+  catalog/blob state.
+
+The important split is: workspace stores the original bytes; the model receives
+a bounded image preview when the input is represented as a data URL.
+
+### Sandbox File Inspection
+
+Status: implemented.
+
+The default Docker sandbox image now includes the `file` command so agents can
+inspect hydrated image and file attachments without hitting
+`sh: eval: file: not found`.
+
+Implemented scope:
+
+- add the Debian `file` package to `deploy/docker/sandbox/Dockerfile`;
+- update the agent runtime capability prompt to mention the command;
+- leave sandbox hydration and workspace catalog behavior unchanged.
+
+### Unsupported Multimodal Model Error
+
+Status: implemented.
+
+When a provider rejects an image request because the selected model does not
+support image input, FastClaw now surfaces a clearer user-facing termination
+message instead of the generic error bubble.
+
+Implemented behavior:
+
+- preserve provider HTTP status codes in a structured provider API error type;
+- use HTTP 400 as the broad request-error signal;
+- classify unsupported image input from the provider response body text;
+- keep the termination reason as `llm_error`;
+- preserve the raw provider error in logs and termination metadata;
+- replace only the assistant-facing fallback text with a clearer message;
+- add focused tests for the classifier.
+
+Current limitation: the message text is produced by the backend. A future web
+UI internationalization pass should localize termination display from the
+stable `terminationReason` rather than relying on backend prose.
+
+### Related Sandbox Environment Work
+
+Status: implemented separately.
+
+A related sandbox provisioning change added configurable `getUnitToken`
+support before Docker/E2B sandbox creation:
+
+- system-level enable switch;
+- configurable endpoint base URL;
+- configurable permission-set ID;
+- configurable scenario key;
+- configurable sandbox env key, defaulting to `AGENTOS_UNIT_TOKEN`;
+- use chatter enterprise workcode as `X-External-User-Id`;
+- inject returned `data.token` into sandbox environment variables.
+
+This is not part of the WeCom protocol contract, but it affects runtime
+environment preparation for channel-originated turns.
