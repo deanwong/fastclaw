@@ -32,11 +32,17 @@ import { SlashMenu, BUILTIN_COMMANDS, type SlashItem } from "@/components/chat/S
 import { TodoPanel } from "@/components/chat/TodoPanel";
 import { ChatHeaderTitle } from "@/components/chat/ChatHeaderTitle";
 import { ChatMessageList } from "@/components/chat/ChatMessageList";
+import {
+  SkillComposerMenu,
+  SelectedSkillChips,
+  buildSelectedSkillParams,
+  type ComposerSkill,
+} from "@/components/chat/SkillComposerMenu";
 import type { VirtuosoHandle } from "react-virtuoso";
 import { useChatStream } from "@/hooks/useChatStream";
 import { useChatSessions, invalidateChatSessions, addOptimisticChatSession } from "@/hooks/useChatSessions";
 import { useAgent } from "@/hooks/useAgent";
-import { useGlobalSkills } from "@/hooks/useSkills";
+import { useAgentSkills } from "@/hooks/useSkills";
 import { usePageHeader } from "@/components/sidebar";
 import { channelLabel } from "@/components/channel-icon";
 
@@ -59,7 +65,7 @@ export function ChatScreen() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const { locale } = useLocale();
+  const { locale, t } = useLocale();
   // When `?actAs=<uid>` is in the URL, this chat is being opened by a
   // super_admin viewing another user's session (read-only by middleware).
   // Forces the composer into a disabled state and surfaces a banner so
@@ -81,8 +87,9 @@ export function ChatScreen() {
   // agent name — replace manual useEffect + getAgent
   const { data: agentData } = useAgent(selectedAgent || null);
   const agentName = agentData?.name || agentData?.id || selectedAgent || "";
-  // skills for slash menu — shared cache, no redundant fetches
-  const { data: skills = [] } = useGlobalSkills();
+  // skills available to this agent — includes global, user-wide, and
+  // agent-private skills so the composer mirrors the runtime loader.
+  const { data: skills = [] } = useAgentSkills(selectedAgent || null);
   // session list for sidebar + title + channel derivation
   const { data: sessions = [] } = useChatSessions(selectedAgent || null);
   // ─────────────────────────────────────────────────────────────────────
@@ -107,6 +114,8 @@ export function ChatScreen() {
   const virtuosoHandleRef = useRef<VirtuosoHandle | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const skillMenuRef = useRef<HTMLDivElement>(null);
+  const skillMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const scrollToBottom = useCallback(
     () => virtuosoHandleRef.current?.scrollToIndex({ index: "LAST", align: "end", behavior: "auto" }),
     [],
@@ -116,6 +125,7 @@ export function ChatScreen() {
     messages,
     sending,
     loadedSessionId,
+    historyError,
     todoItems,
     todoVisible,
     subagentProgress,
@@ -146,10 +156,21 @@ export function ChatScreen() {
   }, [sessions, sessionId]);
   const isReadOnlyChannel = currentChannel !== "web";
   const isReadOnlyView = isReadOnlyChannel || isActAsView;
+  const isHydratingExistingSession =
+    !!urlSessionId &&
+    loadedSessionId !== sessionId &&
+    messages.length === 0 &&
+    !sending;
+  const composerDisabled =
+    !selectedAgent || isReadOnlyView || isHydratingExistingSession || !!historyError;
+  const composerActionDisabled = composerDisabled || sending;
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [filesSheetOpen, setFilesSheetOpen] = useState(false);
   const [attachments, setAttachments] = useState<File[]>([]);
+  const [skillMenuOpen, setSkillMenuOpen] = useState(false);
+  const [skillQuery, setSkillQuery] = useState("");
+  const [selectedSkills, setSelectedSkills] = useState<ComposerSkill[]>([]);
   // Lightbox for clicking either an attachment thumbnail (compose box)
   // or an inline image in a sent message bubble. `null` = closed.
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
@@ -172,13 +193,55 @@ export function ChatScreen() {
   const [slashQuery, setSlashQuery] = useState("");
   const [slashIndex, setSlashIndex] = useState(0);
 
+  const closeSkillMenu = useCallback(() => {
+    setSkillMenuOpen(false);
+    setSkillQuery("");
+  }, []);
+
+  const toggleSkillMenu = useCallback(() => {
+    setSlashOpen(false);
+    if (skillMenuOpen) {
+      closeSkillMenu();
+      return;
+    }
+    setSkillQuery("");
+    setSkillMenuOpen(true);
+  }, [closeSkillMenu, skillMenuOpen]);
+
+  useEffect(() => {
+    if (!skillMenuOpen) return;
+
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (skillMenuRef.current?.contains(target)) return;
+      if (skillMenuTriggerRef.current?.contains(target)) return;
+      closeSkillMenu();
+    };
+
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown, true);
+    };
+  }, [closeSkillMenu, skillMenuOpen]);
+
   const lastAgentRef = useRef(selectedAgent);
   useEffect(() => {
     if (lastAgentRef.current === selectedAgent) return;
     lastAgentRef.current = selectedAgent;
     chatSessionStore.resetSession(sessionId);
     setAttachments([]);
-  }, [selectedAgent, sessionId]);
+    setSelectedSkills([]);
+    closeSkillMenu();
+  }, [selectedAgent, sessionId, closeSkillMenu]);
+
+  const lastSessionRef = useRef(sessionId);
+  useEffect(() => {
+    if (lastSessionRef.current === sessionId) return;
+    lastSessionRef.current = sessionId;
+    setSelectedSkills([]);
+    closeSkillMenu();
+  }, [sessionId, closeSkillMenu]);
 
   // Resolve project name for the hero title when the URL points at a
   // project's empty new-chat state. Cheap enough to do via listProjects
@@ -248,14 +311,41 @@ export function ChatScreen() {
       setSlashOpen(false);
       setSlashQuery("");
       setSlashIndex(0);
+      closeSkillMenu();
       requestAnimationFrame(() => {
         const pos = before.length + insert.length;
         el.focus();
         el.setSelectionRange(pos, pos);
       });
     },
-    [input],
+    [input, closeSkillMenu],
   );
+
+  const toggleSelectedSkill = useCallback((skill: SkillInfo) => {
+    setSelectedSkills((prev) => {
+      if (prev.some((item) => item.name === skill.name)) {
+        return prev.filter((item) => item.name !== skill.name);
+      }
+      return [
+        ...prev,
+        {
+          name: skill.name,
+          description: skill.description,
+          type: skill.type,
+          scope: skill.scope,
+        },
+      ];
+    });
+  }, []);
+
+  const removeSelectedSkill = useCallback((name: string) => {
+    setSelectedSkills((prev) => prev.filter((skill) => skill.name !== name));
+  }, []);
+
+  const openFilePicker = useCallback(() => {
+    if (composerActionDisabled) return;
+    fileInputRef.current?.click();
+  }, [composerActionDisabled]);
 
   const headerSlot = useMemo(
     () => (
@@ -313,8 +403,16 @@ export function ChatScreen() {
     // used by the steer 409 fallback (server confirmed no active turn).
     const composerText = (overrideText ?? input).trim();
     const text = composerText;
+    const turnSelectedSkills = overrideText === undefined ? selectedSkills : [];
     // Allow sending with attachments only (no text), but require at least one.
-    if ((!text && attachments.length === 0) || !selectedAgent || (sending && !force)) return;
+    if (
+      (!text && attachments.length === 0) ||
+      !selectedAgent ||
+      isReadOnlyView ||
+      isHydratingExistingSession ||
+      !!historyError ||
+      (sending && !force)
+    ) return;
 
     // Capture the sessionId at dispatch time. All store writes below use
     // this `sid` so the callback always targets THIS session even if the
@@ -409,6 +507,8 @@ export function ChatScreen() {
     // typing alone.
     if (overrideText === undefined) {
       setInput("");
+      setSelectedSkills([]);
+      closeSkillMenu();
     }
     chatSessionStore.patchSession(sid, { todoVisible: false });
     // Sending always means "I want to see what happens next" — re-pin
@@ -485,6 +585,10 @@ export function ChatScreen() {
     const seenPaths = new Set<string>();
 
     try {
+      const turnParams =
+        turnSelectedSkills.length > 0
+          ? { selectedSkills: buildSelectedSkillParams(turnSelectedSkills) }
+          : undefined;
       await sendChatStream(selectedAgent, sid, fullText, (evt: ChatStreamEvent) => {
         // __NEW_SESSION__ is a navigation control signal that MUST be
         // handled by this POST stream callback. Check it before the
@@ -732,7 +836,7 @@ export function ChatScreen() {
             break;
           }
         }
-      }, ac.signal, imageDataUrls, projectIdHint);
+      }, ac.signal, imageDataUrls, projectIdHint, turnParams);
       // Diff the workspace against the pre-turn snapshot so files
       // produced by *exec* (e.g. a Python script that saves PDFs) get
       // surfaced too — `turnFiles` only catches write_file tool calls
@@ -879,7 +983,7 @@ export function ChatScreen() {
         textareaRef.current?.focus();
       }
     }
-  }, [input, attachments, selectedAgent, sessionId, sending, pathname, urlProjectId, applySteerEvent]);
+  }, [input, attachments, selectedAgent, sessionId, sending, pathname, urlProjectId, applySteerEvent, selectedSkills, isReadOnlyView, isHydratingExistingSession, historyError, closeSkillMenu]);
 
   const handleStop = useCallback(() => {
     chatSessionStore.getInternal(sessionId).abort?.abort();
@@ -988,6 +1092,7 @@ export function ChatScreen() {
     const caret = e.target.selectionStart ?? next.length;
     const ctx = slashContext(next, caret);
     if (ctx) {
+      closeSkillMenu();
       setSlashOpen(true);
       setSlashQuery(ctx.query);
       setSlashIndex(0);
@@ -1028,11 +1133,10 @@ export function ChatScreen() {
     [sessionId, urlProjectId],
   );
 
-  // Empty new-chat state: collapse the messages scroll out of the
-  // flex-1 lane and center title + composer vertically, Manus-style.
-  // Once any message exists the layout swings back to the standard
-  // "scroll above, sticky composer at bottom" shape.
-  const isEmpty = messages.length === 0;
+  // Empty new-chat state only applies after the current session is known
+  // to be loaded. Existing sessions briefly have messages=[] while history
+  // hydrates; treating that as a new chat causes the empty composer flash.
+  const isEmpty = !isHydratingExistingSession && !historyError && messages.length === 0;
   // Compute the id of the latest agent bubble that's a pending plan
   // (numbered plan + "Reply `go` to execute" footer), only when no
   // user message has followed it. This is the single bubble that gets
@@ -1075,6 +1179,8 @@ export function ChatScreen() {
             formatTime={formatTimeFormatted}
             heroTitle={heroTitle}
             isEmpty={isEmpty}
+            isLoading={isHydratingExistingSession}
+            error={historyError}
             stickToBottomRef={stickToBottomRef}
             onCopy={handleCopy}
             onRetry={handleRetry}
@@ -1127,7 +1233,35 @@ export function ChatScreen() {
                 Sending messages here is disabled.
               </div>
             )}
-            {slashOpen && filteredItems.length > 0 && (
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="sr-only"
+              onChange={handleFilePick}
+              disabled={composerActionDisabled}
+            />
+            {skillMenuOpen && (
+              <div ref={skillMenuRef}>
+                <SkillComposerMenu
+                  skills={skills}
+                  selectedSkills={selectedSkills}
+                  query={skillQuery}
+                  onQueryChange={setSkillQuery}
+                  onToggleSkill={toggleSelectedSkill}
+                  onAttachFiles={openFilePicker}
+                  onClose={closeSkillMenu}
+                  disabled={composerActionDisabled}
+                  addHref={
+                    selectedAgent ? `/agents/${selectedAgent}/skills/` : "/skills/"
+                  }
+                  manageHref={
+                    selectedAgent ? `/agents/${selectedAgent}/skills/` : "/skills/"
+                  }
+                />
+              </div>
+            )}
+            {slashOpen && !skillMenuOpen && filteredItems.length > 0 && (
               <SlashMenu
                 items={filteredItems}
                 activeIndex={slashIndex}
@@ -1195,6 +1329,10 @@ export function ChatScreen() {
                   })}
                 </div>
               )}
+              <SelectedSkillChips
+                skills={selectedSkills}
+                onRemove={removeSelectedSkill}
+              />
               {/* Empty-state composer: Manus-style — textarea fills the
                   top, action row sits below it. Once messages exist we
                   swing back to the compact single-row layout so the
@@ -1213,34 +1351,31 @@ export function ChatScreen() {
                         : isReadOnlyChannel
                           ? `Read-only — reply from ${channelLabel(currentChannel)}`
                           : selectedAgent
-                            ? `Message ${agentName || selectedAgent}... ("/" to pick a skill)`
+                            ? t("chat.composerPlaceholder", { agent: agentName || selectedAgent })
                             : "Select an agent first"
                     }
-                    disabled={!selectedAgent || isReadOnlyView}
+                    disabled={composerDisabled}
                     rows={3}
                     className="block w-full resize-none bg-transparent text-[15px] placeholder:text-muted-foreground/50 outline-none disabled:opacity-50"
                     style={{ maxHeight: 240, minHeight: 72 }}
                   />
                   <div className="mt-2 flex items-center justify-between">
                     <div className="flex items-center gap-2 min-w-0">
-                      <label
+                      <button
+                        ref={skillMenuTriggerRef}
+                        type="button"
+                        onClick={toggleSkillMenu}
                         className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#f1f3f4] text-[#202124] transition-colors dark:bg-muted dark:text-foreground ${
-                          !selectedAgent || sending || isReadOnlyView
+                          composerActionDisabled
                             ? "opacity-50 cursor-not-allowed"
                             : "hover:bg-[#e8eaed] cursor-pointer dark:hover:bg-muted/80"
                         }`}
-                        aria-label="Attach files"
+                        aria-label={t("chat.skillComposer.addFilesOrSkills")}
+                        aria-expanded={skillMenuOpen}
+                        disabled={composerActionDisabled}
                       >
                         <Plus className="h-5 w-5" />
-                        <input
-                          ref={fileInputRef}
-                          type="file"
-                          multiple
-                          className="sr-only"
-                          onChange={handleFilePick}
-                          disabled={!selectedAgent || sending || isReadOnlyView}
-                        />
-                      </label>
+                      </button>
                       {urlProjectId && projectInfo && (
                         <div
                           className="flex h-9 min-w-0 items-center gap-1.5 rounded-full border border-border px-3 text-xs text-muted-foreground"
@@ -1258,17 +1393,17 @@ export function ChatScreen() {
                         onClick={handleStop}
                         size="icon"
                         className="h-11 w-11 shrink-0 rounded-full bg-[#1a73e8] text-white hover:bg-[#1557b0]"
-                        aria-label="Stop generating"
+                        aria-label={t("chat.stopGenerating")}
                       >
                         <Square className="h-3.5 w-3.5 fill-current" />
                       </Button>
                     ) : (
                       <Button
                         onClick={() => handleSend()}
-                        disabled={(!input.trim() && attachments.length === 0) || !selectedAgent || isReadOnlyView}
+                        disabled={composerDisabled || (!input.trim() && attachments.length === 0)}
                         size="icon"
                         className="h-11 w-11 shrink-0 rounded-full bg-[#1a73e8] text-white hover:bg-[#1557b0] disabled:bg-[#d2e3fc] disabled:text-white disabled:opacity-100 dark:disabled:bg-muted"
-                        aria-label="Send message"
+                        aria-label={t("chat.sendMessage")}
                       >
                         <ArrowUp className="h-5 w-5" />
                       </Button>
@@ -1277,24 +1412,21 @@ export function ChatScreen() {
                 </>
               ) : (
                 <div className="flex items-center gap-2">
-                  <label
+                  <button
+                    ref={skillMenuTriggerRef}
+                    type="button"
+                    onClick={toggleSkillMenu}
                     className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#f1f3f4] text-[#202124] transition-colors dark:bg-muted dark:text-foreground ${
-                      !selectedAgent || sending || isReadOnlyView
+                      composerActionDisabled
                         ? "opacity-50 cursor-not-allowed"
                         : "hover:bg-[#e8eaed] cursor-pointer dark:hover:bg-muted/80"
                     }`}
-                    aria-label="Attach files"
+                    aria-label={t("chat.skillComposer.addFilesOrSkills")}
+                    aria-expanded={skillMenuOpen}
+                    disabled={composerActionDisabled}
                   >
                     <Plus className="h-5 w-5" />
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      multiple
-                      className="sr-only"
-                      onChange={handleFilePick}
-                      disabled={!selectedAgent || sending || isReadOnlyView}
-                    />
-                  </label>
+                  </button>
                   <textarea
                     ref={textareaRef}
                     value={input}
@@ -1307,10 +1439,10 @@ export function ChatScreen() {
                         : isReadOnlyChannel
                           ? `Read-only — reply from ${channelLabel(currentChannel)}`
                           : selectedAgent
-                            ? `Message ${agentName || selectedAgent}... ("/" to pick a skill)`
+                            ? t("chat.composerPlaceholder", { agent: agentName || selectedAgent })
                             : "Select an agent first"
                     }
-                    disabled={!selectedAgent || isReadOnlyView}
+                    disabled={composerDisabled}
                     rows={1}
                     className="flex-1 resize-none bg-transparent text-[15px] leading-10 placeholder:text-muted-foreground/50 outline-none disabled:opacity-50"
                     style={{ maxHeight: 200, minHeight: 40 }}
@@ -1320,17 +1452,17 @@ export function ChatScreen() {
                       onClick={handleStop}
                       size="icon"
                       className="h-11 w-11 shrink-0 rounded-full bg-[#1a73e8] text-white hover:bg-[#1557b0]"
-                      aria-label="Stop generating"
+                      aria-label={t("chat.stopGenerating")}
                     >
                       <Square className="h-3.5 w-3.5 fill-current" />
                     </Button>
                   ) : (
                     <Button
                       onClick={() => handleSend()}
-                      disabled={(!input.trim() && attachments.length === 0) || !selectedAgent || isReadOnlyView}
+                      disabled={composerDisabled || (!input.trim() && attachments.length === 0)}
                       size="icon"
                       className="h-11 w-11 shrink-0 rounded-full bg-[#1a73e8] text-white hover:bg-[#1557b0] disabled:bg-[#d2e3fc] disabled:text-white disabled:opacity-100 dark:disabled:bg-muted"
-                      aria-label="Send message"
+                      aria-label={t("chat.sendMessage")}
                     >
                       <ArrowUp className="h-5 w-5" />
                     </Button>

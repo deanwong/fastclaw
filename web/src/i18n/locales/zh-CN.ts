@@ -608,9 +608,21 @@ export const zhCN: Messages = {
     removeAttachment: "移除附件",
     stopGenerating: "停止生成",
     sendMessage: "发送消息",
+    composerPlaceholder: "给 {agent} 发送消息，或输入 / 使用命令...",
     imagePreview: "图片预览",
     closePreview: "关闭预览",
     toggleWorkspace: "切换工作区",
+    skillComposer: {
+      addFilesOrSkills: "添加文件或技能",
+      addLocalFiles: "从本地文件添加",
+      useSkills: "使用技能",
+      searchSkills: "搜索技能",
+      noMatchingSkills: "没有匹配的技能",
+      addSkills: "添加技能",
+      manageSkills: "管理技能",
+      removeSkill: "移除技能 {name}",
+      skillBadge: "技能",
+    },
   },
   agent: {
     profile: {

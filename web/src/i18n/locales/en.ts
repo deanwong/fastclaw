@@ -606,9 +606,21 @@ export const en = {
     removeAttachment: "Remove attachment",
     stopGenerating: "Stop generating",
     sendMessage: "Send message",
+    composerPlaceholder: "Message {agent} or type / for commands...",
     imagePreview: "Image preview",
     closePreview: "Close preview",
     toggleWorkspace: "Toggle workspace",
+    skillComposer: {
+      addFilesOrSkills: "Add files or skills",
+      addLocalFiles: "Add from local files",
+      useSkills: "Use Skills",
+      searchSkills: "Search Skills",
+      noMatchingSkills: "No matching skills",
+      addSkills: "Add Skills",
+      manageSkills: "Manage Skills",
+      removeSkill: "Remove skill {name}",
+      skillBadge: "skill",
+    },
   },
   agent: {
     profile: {
