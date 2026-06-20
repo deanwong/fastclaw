@@ -1194,3 +1194,68 @@ func lineWebhookPathFor(r *http.Request, userID string) string {
 	}
 	return scheme + "://" + host + "/api/line/webhook/" + userID
 }
+
+// --- WeCom ---
+
+type connectWeComRequest struct {
+	BotID  string `json:"botId"`
+	Secret string `json:"secret"`
+}
+
+// handleConnectAgentWeCom persists an enterprise WeCom intelligent robot
+// long-connection credential. WeCom does not expose a cheap validation-only
+// endpoint for this pair; the adapter reports subscribe/dial failures in logs
+// after hot registration.
+func (s *Server) handleConnectAgentWeCom(w http.ResponseWriter, r *http.Request) {
+	if !s.requireWritable(w, r) {
+		return
+	}
+	id := r.PathValue("id")
+	uid, aid, ok := s.resolveChannelBindingScope(w, r, id)
+	if !ok {
+		return
+	}
+
+	var req connectWeComRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	botID := strings.TrimSpace(req.BotID)
+	secret := strings.TrimSpace(req.Secret)
+	if botID == "" || secret == "" {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "botId and secret required"})
+		return
+	}
+
+	cc := config.ChannelConfig{
+		Enabled: true,
+		Accounts: map[string]config.AccountConfig{
+			botID: {BotToken: secret},
+		},
+	}
+	credKey := botID
+	if err := s.assertChannelCredentialUnique(r, "wecom", credKey, "", uid, aid); err != nil {
+		jsonResponse(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		return
+	}
+	if err := scope.SaveChannel(r.Context(), s.dataStore, uid, aid, "wecom", credKey, true, cc); err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if err := s.appendBinding(r, "", "", config.Binding{
+		AgentID: id,
+		Match:   config.Match{Channel: "wecom", AccountID: botID},
+	}); err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	s.invalidateOwner(uid, aid)
+	if rec, _ := s.dataStore.LookupChannelByCredential(r.Context(), "wecom", credKey); rec != nil {
+		s.hotRegisterChannel(*rec)
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"botId": botID,
+	})
+}
