@@ -21,6 +21,42 @@ func ChatterEnterpriseIdentityFromContext(ctx context.Context) EnterpriseIdentit
 	return ts.EnterpriseIdentity
 }
 
+// EnsureChatterEnterpriseIdentity resolves and caches the chatter-bound
+// enterprise identity on TurnState. Callers at different execution boundaries
+// (sandbox provisioning, tool-use, LLM request assembly) can share this so a
+// turn only looks up external_identities once.
+func EnsureChatterEnterpriseIdentity(ctx context.Context, resolve EnterpriseIdentityResolver) (EnterpriseIdentityContext, error) {
+	ts := TurnStateFromContext(ctx)
+	if ts == nil {
+		return EnterpriseIdentityContext{}, fmt.Errorf("turn state not available for enterprise identity")
+	}
+	if ts.EnterpriseIdentity.Resolved {
+		return ts.EnterpriseIdentity, nil
+	}
+	userID := strings.TrimSpace(ts.ChatterUserID)
+	if userID == "" {
+		return EnterpriseIdentityContext{}, fmt.Errorf("current FastClaw user id not available for enterprise identity")
+	}
+	if resolve == nil {
+		return EnterpriseIdentityContext{}, fmt.Errorf("enterprise identity resolver not configured")
+	}
+	identity, err := resolve(ctx, userID)
+	if err != nil {
+		return EnterpriseIdentityContext{}, err
+	}
+	identity.Resolved = true
+	identity.ExternalID = strings.TrimSpace(identity.ExternalID)
+	if identity.Provider == "" {
+		identity.Provider = "corp_gateway"
+	}
+	identity.Found = identity.Found && identity.ExternalID != ""
+	ts.EnterpriseIdentity = identity
+	if !identity.Found {
+		slog.Info("enterprise workcode not found for chatter", "user", userID)
+	}
+	return identity, nil
+}
+
 func WorkcodeResolverFromEnterprise(resolve EnterpriseIdentityResolver) WorkcodeResolver {
 	if resolve == nil {
 		return nil
@@ -45,34 +81,7 @@ func resolveChatterEnterpriseIdentity(ctx context.Context, r *Registry, resolve 
 	if r == nil {
 		return EnterpriseIdentityContext{}, fmt.Errorf("tool registry not configured")
 	}
-	if ident := r.chatterEnterpriseIdentityFor(ctx); ident.Resolved {
-		return ident, nil
-	}
-	if resolve == nil {
-		return EnterpriseIdentityContext{}, fmt.Errorf("enterprise identity resolver not configured")
-	}
-	userID := strings.TrimSpace(r.chatterUserIDFor(ctx))
-	if userID == "" {
-		return EnterpriseIdentityContext{}, fmt.Errorf("current FastClaw user id not available for enterprise identity")
-	}
-	identity, err := resolve(ctx, userID)
-	if err != nil {
-		return EnterpriseIdentityContext{}, err
-	}
-	identity.Resolved = true
-	identity.ExternalID = strings.TrimSpace(identity.ExternalID)
-	if identity.Provider == "" {
-		identity.Provider = "corp_gateway"
-	}
-	identity.Found = identity.Found && identity.ExternalID != ""
-	if ts := r.turnState(ctx); ts != nil {
-		ts.EnterpriseIdentity = identity
-	}
-	if !identity.Found {
-		slog.Info("enterprise workcode not found for chatter", "user", userID)
-		return identity, nil
-	}
-	return identity, nil
+	return EnsureChatterEnterpriseIdentity(ctx, resolve)
 }
 
 func resolveChatterWorkcode(ctx context.Context, r *Registry, resolve WorkcodeResolver) (string, error) {

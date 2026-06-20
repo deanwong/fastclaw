@@ -120,11 +120,11 @@ type Agent struct {
 	// so concurrent sessions of the same agent get isolated containers
 	// + isolated /workspace mounts.
 	sandboxPool sandbox.ExecutorPool
-	// webSearchEnterpriseIdentityResolver lazily resolves the current
-	// chatter's enterprise identity when a provider needs it. Stored on Agent so the
-	// resolver can be wired during manager construction before gateway later
-	// registers the provider-backed web_search chain.
-	webSearchEnterpriseIdentityResolver tools.EnterpriseIdentityResolver
+	// enterpriseIdentityResolver lazily resolves the current chatter's
+	// enterprise identity when a boundary needs it. The result is cached
+	// on TurnState, so one request/turn only reads external_identities once.
+	enterpriseIdentityResolver tools.EnterpriseIdentityResolver
+	unitTokenClient            *unitTokenClient
 
 	// goalStore is the /goal feature's per-Agent state. Wired by
 	// WireGoals; nil on agents whose Manager didn't provide a data
@@ -194,6 +194,14 @@ func (a *Agent) bindSession(ctx context.Context, ts *tools.TurnState, channel, s
 	if a.sandboxPool == nil {
 		return ts
 	}
+	ctx = tools.WithTurnState(ctx, ts)
+	if ctxWithUnitToken, err := a.withUnitTokenEnv(ctx); err != nil {
+		slog.Error("sandbox unit token unavailable; exec will refuse host fallback",
+			"agent", a.name, "session", sessionID, "error", err)
+		return ts
+	} else {
+		ctx = ctxWithUnitToken
+	}
 	ctx = sandbox.WithDisabledSkills(ctx, ts.DisabledSkills)
 	ex, err := a.sandboxPool.Get(ctx, a.name, projectID, sessionID)
 	if err != nil {
@@ -208,6 +216,30 @@ func (a *Agent) bindSession(ctx context.Context, ts *tools.TurnState, channel, s
 	}
 	ts.Executor = ex
 	return ts
+}
+
+func (a *Agent) withUnitTokenEnv(ctx context.Context) (context.Context, error) {
+	if a.unitTokenClient == nil {
+		return ctx, nil
+	}
+	identity, err := tools.EnsureChatterEnterpriseIdentity(ctx, a.enterpriseIdentityResolver)
+	if err != nil {
+		return ctx, fmt.Errorf("resolve enterprise identity for unit token: %w", err)
+	}
+	if !identity.Found {
+		slog.Info("skip unit token injection: enterprise workcode not found")
+		return ctx, nil
+	}
+	token, err := a.unitTokenClient.Token(ctx, identity.ExternalID)
+	if err != nil {
+		return ctx, err
+	}
+	if token == "" {
+		return ctx, nil
+	}
+	return sandbox.WithProvisionEnv(ctx, map[string]string{
+		a.unitTokenClient.EnvKey(): token,
+	}), nil
 }
 
 func requestIDForMessage(msg bus.InboundMessage) string {
@@ -980,15 +1012,15 @@ func buildUserMessage(msg bus.InboundMessage) provider.Message {
 // provider chain (primary + fallbacks). Pass nil to skip — the tool won't
 // appear in the agent's tool list, so the model can't try to call it.
 func (a *Agent) RegisterWebSearchChain(chain *toolproviders.Chain) {
-	if a.webSearchEnterpriseIdentityResolver != nil {
-		tools.RegisterWebSearchChainWithEnterpriseIdentityResolver(a.registry, chain, a.webSearchEnterpriseIdentityResolver)
+	if a.enterpriseIdentityResolver != nil {
+		tools.RegisterWebSearchChainWithEnterpriseIdentityResolver(a.registry, chain, a.enterpriseIdentityResolver)
 		return
 	}
 	tools.RegisterWebSearchChain(a.registry, chain)
 }
 
 func (a *Agent) RegisterWebSearchChainWithWorkcodeResolver(resolve tools.WorkcodeResolver) {
-	a.webSearchEnterpriseIdentityResolver = func(ctx context.Context, userID string) (tools.EnterpriseIdentityContext, error) {
+	a.enterpriseIdentityResolver = func(ctx context.Context, userID string) (tools.EnterpriseIdentityContext, error) {
 		if resolve == nil {
 			return tools.EnterpriseIdentityContext{}, nil
 		}
@@ -1002,7 +1034,7 @@ func (a *Agent) RegisterWebSearchChainWithWorkcodeResolver(resolve tools.Workcod
 }
 
 func (a *Agent) RegisterWebSearchChainWithEnterpriseIdentityResolver(resolve tools.EnterpriseIdentityResolver) {
-	a.webSearchEnterpriseIdentityResolver = resolve
+	a.enterpriseIdentityResolver = resolve
 }
 
 // RegisterImageGenChain exposes the image_gen tool to this agent.

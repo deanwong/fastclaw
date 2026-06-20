@@ -310,6 +310,9 @@ func (p *DockerExecutorPool) Get(ctx context.Context, agentID, projectID, sessio
 	}
 	sb.SetSkillDirs(skillDirsForAgent(p.workspaceRoot, agentID))
 	sb.SetDisabledSkills(disabledSkillsFromContext(ctx))
+	if env := ProvisionEnvFromContext(ctx); len(env) > 0 {
+		sb.SetEnv(env)
+	}
 	// Bind-mount the chatter's per-user skills host dir into the
 	// sandbox at the path `npx skills add -g -y` writes to, so any
 	// skill the agent installs mid-chat lands on host disk and is

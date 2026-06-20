@@ -52,6 +52,7 @@ type managerOpts struct {
 	meter           usage.Meter
 	userID          string
 	globalSkillsCfg config.SkillsCfg
+	unitTokenCfg    config.UnitTokenCfg
 	runtimeTracer   observability.RuntimeTracer
 	obsCfg          observability.Config
 }
@@ -103,6 +104,12 @@ func WithMeter(m usage.Meter) ManagerOption {
 // REPLICATE_API_TOKEN regardless of what's saved in the DB.
 func WithGlobalSkillsCfg(cfg config.SkillsCfg) ManagerOption {
 	return func(o *managerOpts) { o.globalSkillsCfg = cfg }
+}
+
+// WithUnitTokenCfg enables optional getUnitToken injection before sandbox
+// provisioning.
+func WithUnitTokenCfg(cfg config.UnitTokenCfg) ManagerOption {
+	return func(o *managerOpts) { o.unitTokenCfg = cfg }
 }
 
 // WithRuntimeTracer installs the observability tracer on every agent the
@@ -201,6 +208,11 @@ func (m *Manager) buildAgent(rc config.ResolvedAgent, prov provider.Provider, mb
 
 	ag := NewAgentWithSkillsCfg(rc, instrumentedProv, mb, homeDir, m.opts.globalSkillsCfg)
 	ag.SetOwnerUserID(m.uid)
+	if client, err := newUnitTokenClient(m.opts.unitTokenCfg); err != nil {
+		slog.Error("unit token disabled due to invalid config", "agent", rc.ID, "error", err)
+	} else {
+		ag.unitTokenClient = client
+	}
 	// Per-user skills bucket: chat-time `skills/...` writes route to
 	// ~/.fastclaw/users/<uid>/, where SkillsLoader's "personal" layer
 	// also scans (see SkillsLoader.WithUserID). Set userID on the
