@@ -11,17 +11,22 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/fastclaw-ai/fastclaw/internal/bus"
 )
 
 const weComMaxInboundImageBytes = 10 * 1024 * 1024
+const weComMaxInboundFileBytes = 25 * 1024 * 1024
 
 func (w *WeCom) resolveImageDataURL(ctx context.Context, image weComImage) (string, error) {
 	if image.URL == "" {
 		return "", errors.New("image message missing download url")
 	}
-	data, filename, err := w.downloadWeComMedia(ctx, image.URL, image.AESKey)
+	data, filename, err := w.downloadWeComMedia(ctx, image.URL, image.AESKey, weComMaxInboundImageBytes)
 	if err != nil {
 		return "", fmt.Errorf("读取图片失败: %w", err)
 	}
@@ -43,7 +48,35 @@ func (w *WeCom) resolveImageDataURL(ctx context.Context, image weComImage) (stri
 	return "data:" + contentType + ";base64," + base64.StdEncoding.EncodeToString(data), nil
 }
 
-func (w *WeCom) downloadWeComMedia(ctx context.Context, rawURL, aesKey string) ([]byte, string, error) {
+func (w *WeCom) resolveFileAttachment(ctx context.Context, file weComFile) (bus.MediaItem, error) {
+	if file.URL == "" {
+		return bus.MediaItem{}, errors.New("file message missing download url")
+	}
+	data, filename, err := w.downloadWeComMedia(ctx, file.URL, file.AESKey, weComMaxInboundFileBytes)
+	if err != nil {
+		return bus.MediaItem{}, fmt.Errorf("读取文件失败: %w", err)
+	}
+	if len(data) == 0 {
+		return bus.MediaItem{}, errors.New("文件为空")
+	}
+	if len(data) > weComMaxInboundFileBytes {
+		return bus.MediaItem{}, fmt.Errorf("文件超过 25MB，请发送更小的文件。")
+	}
+	contentType := http.DetectContentType(data)
+	if extType := mime.TypeByExtension(strings.ToLower(filepath.Ext(filename))); extType != "" {
+		contentType = extType
+	}
+	if filename == "" {
+		filename = "wecom-file"
+	}
+	return bus.MediaItem{
+		Filename:    filename,
+		ContentType: contentType,
+		Bytes:       data,
+	}, nil
+}
+
+func (w *WeCom) downloadWeComMedia(ctx context.Context, rawURL, aesKey string, maxBytes int64) ([]byte, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, "", err
@@ -56,7 +89,7 @@ func (w *WeCom) downloadWeComMedia(ctx context.Context, rawURL, aesKey string) (
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, "", fmt.Errorf("download HTTP %d", resp.StatusCode)
 	}
-	limited := io.LimitReader(resp.Body, weComMaxInboundImageBytes+aes.BlockSize+1024)
+	limited := io.LimitReader(resp.Body, maxBytes+aes.BlockSize+1024)
 	data, err := io.ReadAll(limited)
 	if err != nil {
 		return nil, "", err
@@ -129,7 +162,19 @@ func filenameFromDisposition(disposition string) string {
 		return ""
 	}
 	if v := params["filename*"]; v != "" {
-		return v
+		return decodeDispositionFilename(v)
 	}
-	return params["filename"]
+	return decodeDispositionFilename(params["filename"])
+}
+
+func decodeDispositionFilename(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	decoded, err := url.PathUnescape(raw)
+	if err != nil || decoded == "" || !utf8.ValidString(decoded) {
+		return raw
+	}
+	return decoded
 }

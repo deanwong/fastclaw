@@ -55,7 +55,8 @@ type InboundMessage struct {
 	IsBotMessage    bool     // true if the message was sent by a bot
 	PhotoURL        string   // URL of attached photo (if any) — single-image legacy field
 	PhotoURLs       []string // URLs of attached photos. Independent of PhotoURL so old single-image callers (Telegram bridge etc.) keep working untouched; new web-chat path uses this for multi-image attachments.
-	ReplyToMsgID    string   // message ID being replied to
+	Attachments     []MediaItem
+	ReplyToMsgID    string // message ID being replied to
 	// Params is a freeform structured-parameter blob supplied by the
 	// calling client (typically a third-party app via the chat
 	// completions API's `params` field). The agent loop renders it as

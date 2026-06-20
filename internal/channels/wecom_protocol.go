@@ -18,6 +18,7 @@ const (
 	weComMsgImage           = "image"
 	weComMsgMixed           = "mixed"
 	weComMsgVoice           = "voice"
+	weComMsgFile            = "file"
 	weComEventDisconnected  = "disconnected_event"
 	weComHeartbeatInterval  = 30 * time.Second
 	weComWriteTimeout       = 15 * time.Second
@@ -46,6 +47,7 @@ type weComMessage struct {
 	Image      *weComImage     `json:"image,omitempty"`
 	Mixed      *weComMixed     `json:"mixed,omitempty"`
 	Voice      *weComVoice     `json:"voice,omitempty"`
+	File       *weComFile      `json:"file,omitempty"`
 	Raw        json.RawMessage `json:"-"`
 }
 
@@ -58,6 +60,11 @@ type weComText struct {
 }
 
 type weComImage struct {
+	URL    string `json:"url"`
+	AESKey string `json:"aeskey,omitempty"`
+}
+
+type weComFile struct {
 	URL    string `json:"url"`
 	AESKey string `json:"aeskey,omitempty"`
 }

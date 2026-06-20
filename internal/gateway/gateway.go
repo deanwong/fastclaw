@@ -417,6 +417,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		// markdown ref. Time-based is more robust than path-diff
 		// (pre-turn snapshot timing, store backends that don't preserve
 		// path stability, files overwritten in place, etc.).
+		task.Message = g.materializeInboundAttachments(ctx, ag, task.Message)
 		turnStart := time.Now()
 
 		// Attach a stream pipeline for web-channel bus-fired turns so

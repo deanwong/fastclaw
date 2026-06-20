@@ -181,6 +181,9 @@ func (g *Gateway) resolveChatter(ctx context.Context, ownerID string, msg bus.In
 // turn — the caller must then NOT also Submit. False means no turn is
 // active; fall back to taskQueue.Submit.
 func (g *Gateway) trySteer(target *agent.Agent, msg bus.InboundMessage, text string) bool {
+	if len(msg.Attachments) > 0 {
+		return false
+	}
 	if target == nil || !target.SteerInbound(msg, text) {
 		return false
 	}

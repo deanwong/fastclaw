@@ -184,6 +184,68 @@ func TestWeComImageCallbackBuildsImageOnlyInbound(t *testing.T) {
 	}
 }
 
+func TestWeComFileCallbackBuildsAttachment(t *testing.T) {
+	bodyBytes := []byte("hello from file")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Disposition", `attachment; filename="report.txt"`)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(bodyBytes)
+	}))
+	defer srv.Close()
+
+	mb := bus.New()
+	ch, err := NewWeCom("bot_1", "secret", "", "bot_1", mb)
+	if err != nil {
+		t.Fatalf("NewWeCom: %v", err)
+	}
+	body := mustJSON(map[string]any{
+		"msgid":    "msg_1",
+		"chatid":   "chat_1",
+		"chattype": "single",
+		"from":     map[string]string{"userid": "user_1"},
+		"msgtype":  "file",
+		"file":     map[string]string{"url": srv.URL},
+	})
+	frame := mustJSON(weComFrame{
+		Cmd:     weComCmdCallback,
+		Headers: map[string]string{"req_id": "req_1"},
+		Body:    body,
+	})
+	if err := ch.handleFrame(context.Background(), frame); err != nil {
+		t.Fatalf("handleFrame: %v", err)
+	}
+
+	select {
+	case got := <-mb.Inbound:
+		if got.Text != "" || len(got.PhotoURLs) != 0 {
+			t.Fatalf("unexpected text/images: text=%q photos=%#v", got.Text, got.PhotoURLs)
+		}
+		if len(got.Attachments) != 1 {
+			t.Fatalf("Attachments = %#v, want one", got.Attachments)
+		}
+		att := got.Attachments[0]
+		if att.Filename != "report.txt" || att.ContentType != "text/plain; charset=utf-8" || !bytes.Equal(att.Bytes, bodyBytes) {
+			t.Fatalf("attachment = %#v, want report.txt text payload", att)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for inbound message")
+	}
+}
+
+func TestFilenameFromDispositionDecodesPercentEncodedUTF8(t *testing.T) {
+	got := filenameFromDisposition(`attachment; filename="%E8%BF%99%E6%98%AF%E4%B8%80%E4%B8%AA.txt"`)
+	if got != "这是一个.txt" {
+		t.Fatalf("filename = %q, want decoded Chinese filename", got)
+	}
+}
+
+func TestFilenameFromDispositionDecodesRFC5987UTF8(t *testing.T) {
+	got := filenameFromDisposition(`attachment; filename*=UTF-8''%E8%BF%99%E6%98%AF%E4%B8%80%E4%B8%AA.txt`)
+	if got != "这是一个.txt" {
+		t.Fatalf("filename = %q, want decoded Chinese filename", got)
+	}
+}
+
 func TestDecryptWeComMedia(t *testing.T) {
 	key := []byte("0123456789abcdef0123456789abcdef")
 	plain := []byte("hello encrypted image bytes")

@@ -207,7 +207,7 @@ func (w *WeCom) handleMessage(ctx context.Context, frame weComFrame) {
 }
 
 func (w *WeCom) inboundFromMessage(ctx context.Context, frame weComFrame, msg weComMessage) (bus.InboundMessage, error) {
-	text, images, err := w.extractMessageContent(ctx, msg)
+	text, images, attachments, err := w.extractMessageContent(ctx, msg)
 	if err != nil {
 		return bus.InboundMessage{}, err
 	}
@@ -230,35 +230,45 @@ func (w *WeCom) inboundFromMessage(ctx context.Context, frame weComFrame, msg we
 		PeerKind:    peerKind,
 		Mentions:    mentions,
 		PhotoURLs:   images,
+		Attachments: attachments,
 		ChannelData: map[string]string{"wecom.req_id": frame.Headers["req_id"]},
 	}, nil
 }
 
-func (w *WeCom) extractMessageContent(ctx context.Context, msg weComMessage) (string, []string, error) {
+func (w *WeCom) extractMessageContent(ctx context.Context, msg weComMessage) (string, []string, []bus.MediaItem, error) {
 	switch msg.MsgType {
 	case weComMsgText:
 		if msg.Text == nil {
-			return "", nil, errors.New("text message missing text body")
+			return "", nil, nil, errors.New("text message missing text body")
 		}
-		return msg.Text.Content, nil, nil
+		return msg.Text.Content, nil, nil, nil
 	case weComMsgImage:
 		if msg.Image == nil {
-			return "", nil, errors.New("image message missing image body")
+			return "", nil, nil, errors.New("image message missing image body")
 		}
 		u, err := w.resolveImageDataURL(ctx, *msg.Image)
-		return "", []string{u}, err
+		return "", []string{u}, nil, err
 	case weComMsgMixed:
 		return w.extractMixedContent(ctx, msg.Mixed)
+	case weComMsgFile:
+		if msg.File == nil {
+			return "", nil, nil, errors.New("file message missing file body")
+		}
+		item, err := w.resolveFileAttachment(ctx, *msg.File)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		return "", nil, []bus.MediaItem{item}, nil
 	case weComMsgVoice:
-		return "", nil, errors.New("暂不支持语音输入，请发送文字或图片。")
+		return "", nil, nil, errors.New("暂不支持语音输入，请发送文字、图片或文件。")
 	default:
-		return "", nil, fmt.Errorf("暂不支持 %s 类型消息，请发送文字或图片。", msg.MsgType)
+		return "", nil, nil, fmt.Errorf("暂不支持 %s 类型消息，请发送文字、图片或文件。", msg.MsgType)
 	}
 }
 
-func (w *WeCom) extractMixedContent(ctx context.Context, mixed *weComMixed) (string, []string, error) {
+func (w *WeCom) extractMixedContent(ctx context.Context, mixed *weComMixed) (string, []string, []bus.MediaItem, error) {
 	if mixed == nil {
-		return "", nil, errors.New("mixed message missing mixed body")
+		return "", nil, nil, errors.New("mixed message missing mixed body")
 	}
 	var textParts []string
 	var images []string
@@ -274,12 +284,12 @@ func (w *WeCom) extractMixedContent(ctx context.Context, mixed *weComMixed) (str
 			}
 			u, err := w.resolveImageDataURL(ctx, *item.Image)
 			if err != nil {
-				return "", nil, err
+				return "", nil, nil, err
 			}
 			images = append(images, u)
 		}
 	}
-	return strings.Join(textParts, "\n"), images, nil
+	return strings.Join(textParts, "\n"), images, nil, nil
 }
 
 func (w *WeCom) handleEvent(ctx context.Context, frame weComFrame) error {
