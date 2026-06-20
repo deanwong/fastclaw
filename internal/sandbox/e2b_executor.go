@@ -83,6 +83,12 @@ func newE2BExecutor(ctx context.Context, apiKey, template string, timeout time.D
 		createBody["envs"] = env
 	}
 	body, _ := json.Marshal(createBody)
+	slog.Info("e2b sandbox create request",
+		"url", e2bBaseURL+"/sandboxes",
+		"template", template,
+		"timeout", timeout.String(),
+		"env", env,
+		"body", string(body))
 	// Bound the create-sandbox call to 60s — the call itself usually
 	// completes in 1–2s; if it's hanging past that there's a control-
 	// plane problem and we'd rather surface a clear timeout than wait
@@ -115,7 +121,10 @@ func newE2BExecutor(ctx context.Context, apiKey, template string, timeout time.D
 		return nil, fmt.Errorf("e2b parse response: %w", err)
 	}
 
-	slog.Info("e2b sandbox created", "sandboxID", result.SandboxID, "template", template)
+	slog.Info("e2b sandbox created",
+		"sandboxID", result.SandboxID,
+		"template", template,
+		"env", env)
 
 	return &E2BExecutor{
 		apiKey:      apiKey,

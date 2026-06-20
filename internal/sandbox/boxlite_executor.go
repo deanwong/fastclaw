@@ -156,6 +156,11 @@ func (e *BoxliteExecutor) createBox(ctx context.Context) error {
 		createBody["env"] = e.env
 	}
 	body, _ := json.Marshal(createBody)
+	slog.Info("boxlite box create request",
+		"url", e.prefixPath("/boxes"),
+		"image", e.image,
+		"env", e.env,
+		"body", string(body))
 	createCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(createCtx, "POST", e.prefixPath("/boxes"), bytes.NewReader(body))
@@ -189,7 +194,7 @@ func (e *BoxliteExecutor) createBox(ctx context.Context) error {
 	e.mu.Lock()
 	e.boxID = box.BoxID
 	e.mu.Unlock()
-	slog.Info("boxlite box created", "boxID", box.BoxID, "image", e.image)
+	slog.Info("boxlite box created", "boxID", box.BoxID, "image", e.image, "env", e.env)
 	return nil
 }
 

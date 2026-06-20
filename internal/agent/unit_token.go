@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"path"
@@ -72,12 +73,22 @@ func (c *unitTokenClient) Token(ctx context.Context, workcode string) (string, e
 	}
 	req.Header.Set("Authorization", "Bearer "+c.cfg.ScenarioKey)
 	req.Header.Set("X-External-User-Id", workcode)
+	slog.Info("unit token request",
+		"method", req.Method,
+		"url", req.URL.String(),
+		"authorization", "Bearer "+c.cfg.ScenarioKey,
+		"externalUserID", workcode,
+		"permissionSetID", c.cfg.PermissionSetID)
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("getUnitToken request: %w", err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	slog.Info("unit token response",
+		"status", resp.StatusCode,
+		"bytes", len(body),
+		"body", strings.TrimSpace(string(body)))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("getUnitToken HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}

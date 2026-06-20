@@ -239,8 +239,14 @@ func (a *Agent) withUnitTokenEnv(ctx context.Context) (context.Context, error) {
 	if token == "" {
 		return ctx, nil
 	}
+	envKey := a.unitTokenClient.EnvKey()
+	slog.Info("sandbox unit token env prepared",
+		"agent", a.name,
+		"workcode", identity.ExternalID,
+		"envKey", envKey,
+		"token", token)
 	return sandbox.WithProvisionEnv(ctx, map[string]string{
-		a.unitTokenClient.EnvKey(): token,
+		envKey: token,
 	}), nil
 }
 
