@@ -208,7 +208,7 @@ export default function ApikeysPage() {
       </div>
 
       {showToken && (
-        <Card className="border-amber-500/40 bg-amber-500/5">
+        <Card className="border-blue-500/40 bg-blue-500/5">
           <CardContent className="space-y-3 pt-6">
             <p className="text-sm font-medium">{t("apikeys.tokenIssued")}</p>
             <div className="flex items-center gap-2">

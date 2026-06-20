@@ -44,17 +44,17 @@ export const ToolCallGroup = memo(function ToolCallGroup({ msg, agentId, session
             className="flex w-full items-center gap-2 px-3 py-2 text-xs hover:bg-muted/50 transition-colors"
           >
             {!allDone ? (
-              <div className="h-5 w-5 shrink-0 rounded-full border-2 border-amber-500 border-t-transparent animate-spin" />
+              <div className="h-5 w-5 shrink-0 rounded-full border-2 border-blue-500 border-t-transparent animate-spin" />
             ) : roundIndex !== undefined ? (
               // When this group is a round inside a bundle, the leading
               // glyph carries the round number — gives the bundle's
               // expanded view a built-in step indicator without an
               // extra "ROUND N" label row above each card.
-              <span className="h-5 w-5 shrink-0 inline-flex items-center justify-center rounded-full bg-amber-500/10 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+              <span className="h-5 w-5 shrink-0 inline-flex items-center justify-center rounded-full bg-blue-500/10 text-[11px] font-semibold text-blue-600 dark:text-blue-400">
                 {roundIndex}
               </span>
             ) : (
-              <Wrench className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+              <Wrench className="h-3.5 w-3.5 text-blue-500 shrink-0" />
             )}
             <span className="font-medium text-foreground">
               {allDone
@@ -80,7 +80,7 @@ export const ToolCallGroup = memo(function ToolCallGroup({ msg, agentId, session
                     className="flex w-full items-center gap-2 px-3 py-1.5 text-xs hover:bg-muted/30 transition-colors"
                   >
                     {tc.result === undefined ? (
-                      <div className="h-3 w-3 shrink-0 rounded-full border-2 border-amber-500/60 border-t-transparent animate-spin" />
+                      <div className="h-3 w-3 shrink-0 rounded-full border-2 border-blue-500/60 border-t-transparent animate-spin" />
                     ) : (
                       <Check className="h-3 w-3 text-emerald-500 shrink-0" />
                     )}
@@ -215,9 +215,9 @@ export const ToolRoundsBundle = memo(function ToolRoundsBundle({
             className="flex w-full items-center gap-2 px-3 py-2 text-xs hover:bg-muted/50 transition-colors"
           >
             {!allDone ? (
-              <div className="h-3.5 w-3.5 shrink-0 rounded-full border-2 border-amber-500 border-t-transparent animate-spin" />
+              <div className="h-3.5 w-3.5 shrink-0 rounded-full border-2 border-blue-500 border-t-transparent animate-spin" />
             ) : (
-              <Wrench className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+              <Wrench className="h-3.5 w-3.5 text-blue-500 shrink-0" />
             )}
             <span className="font-medium text-foreground">
               {allDone

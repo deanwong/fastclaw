@@ -54,7 +54,7 @@ export function terminationNoticeTone(meta?: ToolResultMetadata): string {
   switch (meta?.terminationReason) {
     case "iteration_cap":
     case "loop_detected":
-      return "border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200";
+      return "border-blue-500/40 bg-blue-500/10 text-blue-900 dark:text-blue-200";
     default:
       return "border-rose-500/40 bg-rose-500/10 text-rose-900 dark:text-rose-200";
   }

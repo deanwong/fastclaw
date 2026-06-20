@@ -63,90 +63,91 @@
 }
 
 /* ─────────────────────────────────────────────────
-   Light theme — Google design system palette
+   Light theme — Tech Blue (Google/Meta inspired)
    Primary:    #1A73E8  Google blue
    Background: #FFFFFF  Pure white (typical for chat area)
    Surface:    #FFFFFF  White card
    Text:       #202124  Near-black
    Subtle:     #5F6368  Secondary text
    Border:     #DADCE0  Divider gray
+   Note:       No red or yellow hues.
 ───────────────────────────────────────────────── */
 :root {
-  --background: oklch(1 0 0);                  /* #FFFFFF */
-  --foreground: oklch(0.245 0 0);              /* #202124 */
-  --card: oklch(1 0 0);                        /* #FFFFFF */
-  --card-foreground: oklch(0.245 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.245 0 0);
-  --primary: oklch(0.536 0.170 256);           /* #1A73E8 */
-  --primary-foreground: oklch(1 0 0);
-  --secondary: oklch(0.965 0 0);               /* #F1F3F4 */
-  --secondary-foreground: oklch(0.245 0 0);
-  --muted: oklch(0.965 0 0);                   /* #F1F3F4 */
-  --muted-foreground: oklch(0.485 0 0);        /* #5F6368 */
-  --accent: oklch(0.960 0.046 255);            /* #E8F0FE */
-  --accent-foreground: oklch(0.536 0.170 256);
-  --destructive: oklch(0.590 0.200 27);        /* #EA4335 */
-  --border: oklch(0.895 0 0);                  /* #DADCE0 */
-  --input: oklch(0.895 0 0);
-  --ring: oklch(0.536 0.170 256);              /* #1A73E8 */
-  --chart-1: oklch(0.536 0.170 256);
-  --chart-2: oklch(0.620 0.170 150);
-  --chart-3: oklch(0.590 0.200 27);
-  --chart-4: oklch(0.825 0.160 88);
-  --chart-5: oklch(0.580 0.160 280);
+  --background: #FFFFFF;
+  --foreground: #202124;
+  --card: #FFFFFF;
+  --card-foreground: #202124;
+  --popover: #FFFFFF;
+  --popover-foreground: #202124;
+  --primary: #1A73E8;
+  --primary-foreground: #FFFFFF;
+  --secondary: #F1F3F4;
+  --secondary-foreground: #202124;
+  --muted: #F1F3F4;
+  --muted-foreground: #5F6368;
+  --accent: #E8F0FE;
+  --accent-foreground: #1A73E8;
+  --destructive: #174EA6;
+  --border: #DADCE0;
+  --input: #DADCE0;
+  --ring: #1A73E8;
+  --chart-1: #1A73E8;
+  --chart-2: #12B5CB;
+  --chart-3: #4285F4;
+  --chart-4: #174EA6;
+  --chart-5: #00ACC1;
   --radius: 0.5rem;
-  --sidebar: oklch(0.973 0 0);                 /* #F8F9FA */
-  --sidebar-foreground: oklch(0.245 0 0);
-  --sidebar-primary: oklch(0.536 0.170 256);
-  --sidebar-primary-foreground: oklch(1 0 0);
-  --sidebar-accent: oklch(0.965 0 0);          /* #F1F3F4 */
-  --sidebar-accent-foreground: oklch(0.536 0.170 256);
-  --sidebar-border: oklch(0.895 0 0);          /* #DADCE0 */
-  --sidebar-ring: oklch(0.536 0.170 256);
+  --sidebar: #F8F9FA;
+  --sidebar-foreground: #202124;
+  --sidebar-primary: #1A73E8;
+  --sidebar-primary-foreground: #FFFFFF;
+  --sidebar-accent: #E8F0FE;
+  --sidebar-accent-foreground: #1A73E8;
+  --sidebar-border: #DADCE0;
+  --sidebar-ring: #1A73E8;
 }
 
 /* ─────────────────────────────────────────────────
-   Dark theme — Meta dark palette
-   Primary:    #2374E1  Accessible blue for dark bg
-   Background: #18191A  Darkest surface
-   Surface:    #242526  Card / panel
-   Elevated:   #3A3B3C  Hover / elevated
-   Text:       #E4E6EB  Light text
-   Subtle:     #B0B3B8  Secondary text
+   Dark theme — GitHub Dark Default
+   Primary:    #58A6FF  GitHub blue
+   Background: #0D1117  GitHub dark background
+   Surface:    #161B22  GitHub panel
+   Elevated:   #21262D  Hover / elevated
+   Text:       #C9D1D9  Light text
+   Subtle:     #8B949E  Secondary text
 ───────────────────────────────────────────────── */
 .dark {
-  --background: oklch(0.138 0.002 258);        /* #18191A */
-  --foreground: oklch(0.924 0.008 256);        /* #E4E6EB */
-  --card: oklch(0.188 0.003 258);              /* #242526 */
-  --card-foreground: oklch(0.924 0.008 256);
-  --popover: oklch(0.188 0.003 258);
-  --popover-foreground: oklch(0.924 0.008 256);
-  --primary: oklch(0.548 0.214 262);           /* #2374E1 */
-  --primary-foreground: oklch(1 0 0);
-  --secondary: oklch(0.267 0.003 258);         /* #3A3B3C */
-  --secondary-foreground: oklch(0.924 0.008 256);
-  --muted: oklch(0.267 0.003 258);             /* #3A3B3C */
-  --muted-foreground: oklch(0.733 0.006 257);  /* #B0B3B8 */
-  --accent: oklch(0.240 0.054 260);            /* dark navy accent */
-  --accent-foreground: oklch(0.924 0.008 256);
-  --destructive: oklch(0.626 0.217 26);        /* #FA3E3E */
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.548 0.214 262);
-  --chart-1: oklch(0.548 0.214 262);
-  --chart-2: oklch(0.620 0.170 150);
-  --chart-3: oklch(0.626 0.217 26);
-  --chart-4: oklch(0.825 0.160 88);
-  --chart-5: oklch(0.580 0.160 280);
-  --sidebar: oklch(0.188 0.003 258);
-  --sidebar-foreground: oklch(0.924 0.008 256);
-  --sidebar-primary: oklch(0.548 0.214 262);
-  --sidebar-primary-foreground: oklch(1 0 0);
-  --sidebar-accent: oklch(0.240 0.054 260);
-  --sidebar-accent-foreground: oklch(0.924 0.008 256);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.548 0.214 262);
+  --background: #0D1117;
+  --foreground: #C9D1D9;
+  --card: #161B22;
+  --card-foreground: #C9D1D9;
+  --popover: #161B22;
+  --popover-foreground: #C9D1D9;
+  --primary: #58A6FF;
+  --primary-foreground: #FFFFFF;
+  --secondary: #21262D;
+  --secondary-foreground: #C9D1D9;
+  --muted: #21262D;
+  --muted-foreground: #8B949E;
+  --accent: #1F6FEB;
+  --accent-foreground: #FFFFFF;
+  --destructive: #F85149;
+  --border: #30363D;
+  --input: #30363D;
+  --ring: #58A6FF;
+  --chart-1: #58A6FF;
+  --chart-2: #3FB950;
+  --chart-3: #D2A8FF;
+  --chart-4: #F0883E;
+  --chart-5: #F85149;
+  --sidebar: #010409;
+  --sidebar-foreground: #C9D1D9;
+  --sidebar-primary: #58A6FF;
+  --sidebar-primary-foreground: #FFFFFF;
+  --sidebar-accent: #21262D;
+  --sidebar-accent-foreground: #C9D1D9;
+  --sidebar-border: #30363D;
+  --sidebar-ring: #58A6FF;
 }
 
 @layer base {

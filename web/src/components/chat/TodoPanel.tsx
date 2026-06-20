@@ -31,12 +31,12 @@ export function TodoPanel({ items, active }: { items: TodoItem[]; active: boolea
             {allDone ? (
               <Check className="size-4 shrink-0 text-emerald-600" />
             ) : active ? (
-              <div className="size-4 shrink-0 rounded-full border-2 border-amber-500 border-t-transparent animate-spin" />
+              <div className="size-4 shrink-0 rounded-full border-2 border-blue-500 border-t-transparent animate-spin" />
             ) : (
               // Paused: agent isn't streaming. Show a static amber ring
               // so the "where we are" cue is visible without implying
               // ongoing work.
-              <div className="size-4 shrink-0 rounded-full border-2 border-amber-500/70" />
+              <div className="size-4 shrink-0 rounded-full border-2 border-blue-500/70" />
             )}
             <span className="font-medium tabular-nums text-muted-foreground">
               {doneCount}/{total}
@@ -59,16 +59,16 @@ export function TodoPanel({ items, active }: { items: TodoItem[]; active: boolea
                     key={i}
                     className={
                       "flex items-start gap-2 rounded px-1.5 py-0.5 " +
-                      (isCurrent ? "bg-amber-500/10" : "")
+                      (isCurrent ? "bg-blue-500/10" : "")
                     }
                   >
                     {it.done ? (
                       <Check className="mt-0.5 size-3.5 shrink-0 text-emerald-600" />
                     ) : isCurrent ? (
                       active ? (
-                        <div className="mt-0.5 size-3.5 shrink-0 rounded-full border-2 border-amber-500 border-t-transparent animate-spin" />
+                        <div className="mt-0.5 size-3.5 shrink-0 rounded-full border-2 border-blue-500 border-t-transparent animate-spin" />
                       ) : (
-                        <div className="mt-0.5 size-3.5 shrink-0 rounded-full border-2 border-amber-500/70" />
+                        <div className="mt-0.5 size-3.5 shrink-0 rounded-full border-2 border-blue-500/70" />
                       )
                     ) : (
                       <div className="mt-1 size-2.5 shrink-0 rounded-full border border-muted-foreground/40" />

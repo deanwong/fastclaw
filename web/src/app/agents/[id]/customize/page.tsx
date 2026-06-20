@@ -138,7 +138,7 @@ export default function AgentCustomizePage() {
   const sourceBadge = (source: FileSource | undefined) => {
     if (source === "db") {
       return (
-        <span className="text-xs px-2 py-0.5 rounded-md border border-amber-500/30 text-amber-600">
+        <span className="text-xs px-2 py-0.5 rounded-md border border-blue-500/30 text-blue-600">
           {t("agent.customize.editedBadge")}
         </span>
       );
@@ -208,7 +208,7 @@ export default function AgentCustomizePage() {
           >
             {f.label}
             {files[f.name]?.source === "db" && (
-              <span className="size-1.5 rounded-full bg-amber-500" />
+              <span className="size-1.5 rounded-full bg-blue-500" />
             )}
           </button>
         ))}

@@ -473,7 +473,7 @@ function ScopeBadge({ scope }: { scope?: SkillInfo["scope"] }) {
     scope === "agent"
       ? "border-violet-500/40 text-violet-400"
       : scope === "user"
-        ? "border-amber-500/40 text-amber-400"
+        ? "border-blue-500/40 text-blue-400"
         : "border-zinc-500/40 text-zinc-400";
   return (
     <Badge variant="outline" className={`text-[10px] ${tone}`}>

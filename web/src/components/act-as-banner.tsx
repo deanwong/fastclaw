@@ -23,7 +23,7 @@ export function ActAsBanner() {
 
   if (!actAs) return null;
   return (
-    <div className="sticky top-0 z-50 bg-amber-700 px-4 py-2 text-center text-xs text-amber-50">
+    <div className="sticky top-0 z-50 bg-blue-700 px-4 py-2 text-center text-xs text-blue-50">
       {t("agent.actAsBanner")} <code className="font-mono">{actAs}</code> {t("agent.actAsBannerSuffix")}
     </div>
   );

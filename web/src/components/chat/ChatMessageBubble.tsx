@@ -175,7 +175,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
 
           {/* Iteration cap badge */}
           {msg.role === "agent" && msg.metadata?.iterationCapReached && (
-            <div className="mt-2 flex items-start gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-700 dark:text-amber-300">
+            <div className="mt-2 flex items-start gap-1.5 rounded-md border border-blue-500/40 bg-blue-500/10 px-2.5 py-1.5 text-xs text-blue-700 dark:text-blue-300">
               <span className="font-medium">Iteration limit reached.</span>
               <span className="opacity-80">
                 Agent hit the {msg.metadata.iterationCapValue ?? ""} tool-call
@@ -186,7 +186,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
 
           {/* Plan mode badge */}
           {msg.role === "agent" && msg.metadata?.planMode && (
-            <div className="mt-2 flex items-start gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-700 dark:text-amber-300">
+            <div className="mt-2 flex items-start gap-1.5 rounded-md border border-blue-500/40 bg-blue-500/10 px-2.5 py-1.5 text-xs text-blue-700 dark:text-blue-300">
               <ListChecks className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span className="font-medium">Plan only — review before executing.</span>
               <span className="opacity-80">
