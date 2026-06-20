@@ -34,6 +34,8 @@ const (
 	leaseRetryInterval = 10 * time.Second
 )
 
+var channelStopTimeout = 5 * time.Second
+
 // NopLeaser is the no-singleton implementation: every Acquire wins,
 // Renew always succeeds, Release is a no-op. Used by tests and by
 // installs where no leaser is wired (single-instance fallback). Safe
@@ -109,7 +111,9 @@ func runWithLease(ctx context.Context, ch Channel, leaser Leaser, holderID strin
 		select {
 		case <-ctx.Done():
 			childCancel()
-			<-done
+			if !waitChannelStopped(done, channelStopTimeout) {
+				slog.Warn("channel did not stop before timeout", append(logCtx, "timeout", channelStopTimeout)...)
+			}
 			// Best-effort release on graceful shutdown so a peer can
 			// take over within seconds instead of waiting for TTL.
 			if err := leaser.Release(context.Background(), chName, accountID, holderID); err != nil {
@@ -140,11 +144,25 @@ func runWithLease(ctx context.Context, ch Channel, leaser Leaser, holderID strin
 			// the full TTL. Either way stop the adapter and re-loop.
 			slog.Warn("channel lease lost, stopping adapter", logCtx...)
 			childCancel()
-			<-done
+			if !waitChannelStopped(done, channelStopTimeout) {
+				slog.Warn("channel did not stop before timeout", append(logCtx, "timeout", channelStopTimeout)...)
+				return
+			}
 			if !sleepOrDone(ctx, leaseRetryInterval) {
 				return
 			}
 		}
+	}
+}
+
+func waitChannelStopped(done <-chan struct{}, timeout time.Duration) bool {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
 	}
 }
 

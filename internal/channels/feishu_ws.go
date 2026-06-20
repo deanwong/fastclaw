@@ -22,14 +22,7 @@ import (
 // for inbound events because the long-conn protocol is protobuf-
 // framed and not worth hand-rolling (see feishu.go top-of-file note).
 func (l *Feishu) startLongConn(ctx context.Context) error {
-	// NewEventDispatcher's first two args (verificationToken,
-	// encryptKey) are HTTP-mode concerns — the WS transport carries
-	// no signature/encryption, so empty strings are correct.
-	d := dispatcher.NewEventDispatcher("", "").
-		OnP2MessageReceiveV1(func(_ context.Context, ev *larkim.P2MessageReceiveV1) error {
-			l.dispatchInbound(sdkEventToInternal(ev))
-			return nil
-		})
+	d := l.newLongConnEventDispatcher()
 
 	cli := larkws.NewClient(l.appID, l.appSecret,
 		larkws.WithEventHandler(d),
@@ -38,6 +31,20 @@ func (l *Feishu) startLongConn(ctx context.Context) error {
 	slog.Info("feishu long-connection starting", "account", l.accountID)
 	// SDK's Start blocks; it watches ctx and returns on cancel.
 	return cli.Start(ctx)
+}
+
+func (l *Feishu) newLongConnEventDispatcher() *dispatcher.EventDispatcher {
+	// NewEventDispatcher's first two args (verificationToken,
+	// encryptKey) are HTTP-mode concerns — the WS transport carries
+	// no signature/encryption, so empty strings are correct.
+	return dispatcher.NewEventDispatcher("", "").
+		OnP2MessageReceiveV1(func(_ context.Context, ev *larkim.P2MessageReceiveV1) error {
+			l.dispatchInbound(sdkEventToInternal(ev))
+			return nil
+		}).
+		OnP2MessageReadV1(func(_ context.Context, _ *larkim.P2MessageReadV1) error {
+			return nil
+		})
 }
 
 // sdkEventToInternal converts a larkim.P2MessageReceiveV1 into the

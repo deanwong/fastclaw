@@ -1,6 +1,7 @@
 package channels
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -56,6 +57,44 @@ func TestFeishuWebhookPreservesMentions(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for inbound message")
+	}
+}
+
+func TestFeishuLongConnIgnoresMessageReadEvent(t *testing.T) {
+	mb := bus.New()
+	ch, err := NewFeishu("cli_test", "secret", "verify-token", "", true, "cli_test", mb)
+	if err != nil {
+		t.Fatalf("NewFeishu: %v", err)
+	}
+
+	event := map[string]any{
+		"schema": "2.0",
+		"header": map[string]any{
+			"event_id":   "ev_read_1",
+			"event_type": "im.message.message_read_v1",
+			"app_id":     "cli_test",
+		},
+		"event": map[string]any{
+			"reader": map[string]any{
+				"reader_id": map[string]any{"open_id": "ou_reader"},
+				"read_time": "1792426207000",
+			},
+			"message_id_list": []string{"om_1"},
+		},
+	}
+	body, err := json.Marshal(event)
+	if err != nil {
+		t.Fatalf("marshal event: %v", err)
+	}
+
+	if _, err := ch.newLongConnEventDispatcher().Do(context.Background(), body); err != nil {
+		t.Fatalf("message_read event should be ignored: %v", err)
+	}
+
+	select {
+	case got := <-mb.Inbound:
+		t.Fatalf("message_read produced inbound message: %#v", got)
+	default:
 	}
 }
 
