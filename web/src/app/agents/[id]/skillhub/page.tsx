@@ -45,6 +45,7 @@ export default function AgentSkillHubPage() {
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [installScope, setInstallScope] = useState<SkillInstallScope>("agent");
   const [canInstallGlobal, setCanInstallGlobal] = useState(false);
+  const [showInstalledOnly, setShowInstalledOnly] = useState(false);
 
   const installedNames = useMemo(
     () => new Set(installedSkills.map((skill) => skill.name)),
@@ -117,6 +118,17 @@ export default function AgentSkillHubPage() {
 
   const hasQuery = query.trim().length > 0;
 
+  const displayResults: SkillSearchResult[] = showInstalledOnly
+    ? installedSkills.map((skill) => ({
+        id: skill.name,
+        skillId: skill.name,
+        name: skill.name,
+        source: skill.scope || "local",
+        installs: 0,
+        description: skill.description,
+      }))
+    : results;
+
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-5 p-6">
       <div className="flex flex-col gap-4">
@@ -180,11 +192,11 @@ export default function AgentSkillHubPage() {
         </div>
       )}
 
-      {searching ? (
+      {searching && !showInstalledOnly ? (
         <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-border bg-card px-6 text-center">
           <DotSpinner className="h-10 w-10 text-muted-foreground/50" />
         </div>
-      ) : results.length === 0 ? (
+      ) : displayResults.length === 0 ? (
         <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-border bg-card px-6 text-center">
           <Search className="mb-3 h-9 w-9 text-muted-foreground/40" />
           <p className="text-sm font-medium">
@@ -195,14 +207,23 @@ export default function AgentSkillHubPage() {
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
             <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-              {hasQuery ? t("skillHub.results") : t("skillHub.featured")}
+              {showInstalledOnly ? t("skillHub.installed") : hasQuery ? t("skillHub.results") : t("skillHub.featured")}
             </p>
-            <p className="text-xs text-muted-foreground">
-              {installedSkills.length} {t("skillHub.availableToAgent")}
-            </p>
+            <button
+              type="button"
+              onClick={() => setShowInstalledOnly((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-all ring-1 ring-inset ${
+                showInstalledOnly
+                  ? "bg-primary/10 text-primary ring-primary/20"
+                  : "bg-muted/30 text-muted-foreground ring-border/50 hover:bg-muted/60 hover:text-foreground"
+              }`}
+            >
+              {showInstalledOnly && <Check className="-ml-0.5 h-3.5 w-3.5" />}
+              {t("skillHub.availableToAgent", { count: installedSkills.length.toString() })}
+            </button>
           </div>
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {results.map((skill) => {
+            {displayResults.map((skill) => {
               const alreadyInstalled = installedNames.has(skill.skillId) || installedNames.has(skill.name);
               const busy = installingId === skill.id;
               return (

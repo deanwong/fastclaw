@@ -314,7 +314,7 @@ export const en = {
     targetUserDescription: "Available to any of your agents.",
     targetGlobal: "Global",
     targetGlobalDescription: "Available to every user and agent. Admin only.",
-    availableToAgent: "Available to this agent",
+    availableToAgent: "{count} skills available to this agent",
     installedSkills: "Installed skills",
     installedSkillsDescription: "Manage personal skills and administrator-managed global skills.",
     personalSkills: "My skills",

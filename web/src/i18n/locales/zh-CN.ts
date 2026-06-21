@@ -316,7 +316,7 @@ export const zhCN: Messages = {
     targetUserDescription: "你名下的所有智能体可用。",
     targetGlobal: "全局",
     targetGlobalDescription: "所有用户和智能体都可使用，仅管理员可安装。",
-    availableToAgent: "此智能体可用",
+    availableToAgent: "此智能体共 {count} 个可用技能",
     installedSkills: "已安装技能",
     installedSkillsDescription: "管理个人技能，以及管理员维护的全局技能。",
     personalSkills: "我的技能",
