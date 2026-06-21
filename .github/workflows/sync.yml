@@ -14,10 +14,11 @@ jobs:
         src: github/Illumination-ai
         src_token: ${{ secrets.GH_TOKEN }}
         dst: gitee/askdean
-        static_list: "fastclaw"
         dst_key: ${{ secrets.GITEE_PRIVATE_KEY }}
         dst_token: ${{ secrets.GITEE_TOKEN }}
         src_account_type: org
         dst_account_type: user
         debug: true
         force_update: true
+        clone_style: "ssh"
+        static_list: "fastclaw"
