@@ -79,6 +79,27 @@ func TestResolverChainHardFailsOnMatchedError(t *testing.T) {
 	}
 }
 
+func TestResolvedWorkcodeLogRateLimit(t *testing.T) {
+	resolvedWorkcodeLogMu.Lock()
+	resolvedWorkcodeLogTimes = map[string]time.Time{}
+	resolvedWorkcodeLogMu.Unlock()
+
+	now := time.Date(2026, 6, 21, 12, 0, 0, 0, time.UTC)
+	key := resolvedWorkcodeLogKey("W001")
+	if !shouldLogResolvedWorkcode(key, now) {
+		t.Fatal("first resolved workcode log should pass")
+	}
+	if shouldLogResolvedWorkcode(resolvedWorkcodeLogKey(" W001 "), now.Add(time.Minute)) {
+		t.Fatal("duplicate resolved workcode log inside window should be suppressed")
+	}
+	if !shouldLogResolvedWorkcode(resolvedWorkcodeLogKey("W002"), now.Add(time.Minute)) {
+		t.Fatal("different workcode should not be suppressed")
+	}
+	if !shouldLogResolvedWorkcode(key, now.Add(resolvedWorkcodeLogEvery)) {
+		t.Fatal("resolved workcode log after window should pass")
+	}
+}
+
 func TestReadGatewayConfig(t *testing.T) {
 	db, err := store.NewDBStore("sqlite", "file::memory:?cache=shared")
 	if err != nil {

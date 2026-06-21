@@ -11,6 +11,8 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/scope"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
@@ -25,13 +27,16 @@ const (
 	DefaultGatewaySecretKey  = ""
 	gatewayHeaderNonceSize   = 12
 	gatewayHeaderTagSizeBits = 128
+	resolvedWorkcodeLogEvery = 1 * time.Minute
 	StatusActive             = users.StatusActive
 )
 
 var (
-	ErrUserNotFound  = errors.New("enterpriseauth: user not found")
-	ErrUserDisabled  = errors.New("enterpriseauth: user disabled")
-	ErrInvalidConfig = errors.New("enterpriseauth: invalid resolver configuration")
+	ErrUserNotFound          = errors.New("enterpriseauth: user not found")
+	ErrUserDisabled          = errors.New("enterpriseauth: user disabled")
+	ErrInvalidConfig         = errors.New("enterpriseauth: invalid resolver configuration")
+	resolvedWorkcodeLogMu    sync.Mutex
+	resolvedWorkcodeLogTimes = map[string]time.Time{}
 )
 
 // GatewayConfig is the system-scope setting stored under
@@ -205,7 +210,7 @@ func (r *PlainHeaderResolver) Resolve(req *http.Request) (string, bool, error) {
 	if workcode == "" {
 		return "", true, fmt.Errorf("enterpriseauth: empty %s header", r.headerName)
 	}
-	slog.Info("enterprise auth workcode resolved", resolverLogAttrs(req, r.headerName, workcode)...)
+	logResolvedWorkcode(req, r.headerName, workcode)
 	return workcode, true, nil
 }
 
@@ -243,8 +248,36 @@ func (r *EncryptedHeaderResolver) Resolve(req *http.Request) (string, bool, erro
 	if err != nil {
 		return "", true, err
 	}
-	slog.Info("enterprise auth workcode resolved", resolverLogAttrs(req, r.headerName, workcode)...)
+	logResolvedWorkcode(req, r.headerName, workcode)
 	return workcode, true, nil
+}
+
+func logResolvedWorkcode(req *http.Request, headerName, workcode string) {
+	key := resolvedWorkcodeLogKey(workcode)
+	if !shouldLogResolvedWorkcode(key, time.Now()) {
+		return
+	}
+	slog.Info("enterprise auth workcode resolved", resolverLogAttrs(req, headerName, workcode)...)
+}
+
+func shouldLogResolvedWorkcode(key string, now time.Time) bool {
+	resolvedWorkcodeLogMu.Lock()
+	defer resolvedWorkcodeLogMu.Unlock()
+
+	if last, ok := resolvedWorkcodeLogTimes[key]; ok && now.Sub(last) < resolvedWorkcodeLogEvery {
+		return false
+	}
+	resolvedWorkcodeLogTimes[key] = now
+	for k, t := range resolvedWorkcodeLogTimes {
+		if now.Sub(t) >= resolvedWorkcodeLogEvery {
+			delete(resolvedWorkcodeLogTimes, k)
+		}
+	}
+	return true
+}
+
+func resolvedWorkcodeLogKey(workcode string) string {
+	return strings.TrimSpace(workcode)
 }
 
 func resolverLogAttrs(req *http.Request, headerName, workcode string) []any {
