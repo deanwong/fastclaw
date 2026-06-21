@@ -432,7 +432,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 				webStreamed = true
 			}
 		}
-		ctx, weComStream := beginWeComStream(ctx, chanMgr, task)
+		ctx, imStreams := beginIMStreams(ctx, chanMgr, task)
 
 		reply := ag.HandleMessage(ctx, task.Message)
 		close(typingDone)
@@ -450,12 +450,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		// by filename so we don't double-send anything
 		// splitMediaFromReply already resolved.
 		items = appendRecentWorkspaceMedia(ctx, g.workspace.Store, task.AgentID, task.Message.ProjectID, task.Message.ChatID, turnStart, items)
-		if weComStream != nil {
-			if len(items) > 0 {
-				text = appendWeComAttachmentNotice(text, len(items))
-				slog.Info("wecom outbound media omitted in v1", "agent", task.AgentID, "chat", task.Message.ChatID, "count", len(items))
-			}
-			weComStream.Finish(ctx, text)
+		if finishIMStream(ctx, imStreams, text, items) {
 			return reply, nil
 		}
 		// Web-streamed turns already delivered the reply via the hub.
