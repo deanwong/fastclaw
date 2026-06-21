@@ -152,6 +152,63 @@ func TestFeishuRejectsFilesOverLimit(t *testing.T) {
 	}
 }
 
+func TestFeishuSendMediaItemsContinuesAfterFailure(t *testing.T) {
+	ch, err := NewFeishu("cli_test", "secret", "verify-token", "", false, "cli_test", bus.New())
+	if err != nil {
+		t.Fatalf("NewFeishu: %v", err)
+	}
+	ch.accessTok = "tenant-token"
+	ch.accessTokExp = time.Now().Add(time.Hour)
+
+	var sentTypes []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/images":
+			_, _ = w.Write([]byte(`{"code":0,"msg":"success","data":{"image_key":"img_key_1"}}`))
+		case "/files":
+			_, _ = w.Write([]byte(`{"code":0,"msg":"success","data":{"file_key":"file_key_1"}}`))
+		case "/messages":
+			sentTypes = append(sentTypes, assertMediaMessage(t, r))
+			_, _ = w.Write([]byte(`{"code":0,"msg":"success","data":{}}`))
+		default:
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+
+	oldImageURL := feishuImageUploadURL
+	oldFileURL := feishuFileUploadURL
+	oldSendURL := feishuMessageSendURL
+	feishuImageUploadURL = srv.URL + "/images"
+	feishuFileUploadURL = srv.URL + "/files"
+	feishuMessageSendURL = func() string {
+		return srv.URL + "/messages"
+	}
+	defer func() {
+		feishuImageUploadURL = oldImageURL
+		feishuFileUploadURL = oldFileURL
+		feishuMessageSendURL = oldSendURL
+	}()
+
+	err = ch.SendMessage(bus.OutboundMessage{
+		ChatID: "oc_1",
+		MediaItems: []bus.MediaItem{
+			{Filename: "photo.png", ContentType: "image/png", Bytes: []byte("png data")},
+			{Filename: "huge.bin", ContentType: "application/octet-stream", Bytes: make([]byte, feishuMaxOutboundFileBytes+1)},
+			{Filename: "report.pdf", ContentType: "application/pdf", Bytes: []byte("%PDF data")},
+		},
+	})
+	if err == nil {
+		t.Fatal("SendMessage succeeded, want aggregate error")
+	}
+	if !strings.Contains(err.Error(), "huge.bin") {
+		t.Fatalf("error = %v, want failed filename", err)
+	}
+	if len(sentTypes) != 2 || sentTypes[0] != "image" || sentTypes[1] != "file" {
+		t.Fatalf("sentTypes = %#v, want remaining attachments sent", sentTypes)
+	}
+}
+
 func assertMultipartImage(t *testing.T, r *http.Request) {
 	t.Helper()
 	if !strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data;") {

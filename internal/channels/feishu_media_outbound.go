@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"path/filepath"
@@ -21,12 +22,16 @@ var (
 )
 
 func (l *Feishu) sendMediaItems(ctx context.Context, tok, chatID string, items []bus.MediaItem) error {
+	var errs []error
 	for i, item := range items {
 		if err := l.sendMediaItem(ctx, tok, chatID, item); err != nil {
-			return fmt.Errorf("feishu send media item %d (%s): %w", i, item.Filename, err)
+			itemErr := fmt.Errorf("feishu send media item %d (%s): %w", i, item.Filename, err)
+			slog.Warn("feishu media item send failed", "chat", chatID, "index", i, "filename", item.Filename, "error", err)
+			errs = append(errs, itemErr)
+			continue
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (l *Feishu) sendMediaItem(ctx context.Context, tok, chatID string, item bus.MediaItem) error {

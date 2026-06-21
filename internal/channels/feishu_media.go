@@ -18,7 +18,7 @@ import (
 const (
 	feishuMaxInboundImageBytes  = 25 * 1024 * 1024
 	feishuMaxOutboundImageBytes = 10 * 1024 * 1024
-	feishuMaxOutboundFileBytes  = 30 * 1024 * 1024
+	feishuMaxOutboundFileBytes  = 25 * 1024 * 1024
 )
 
 var (

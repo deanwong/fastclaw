@@ -799,7 +799,7 @@ var markdownMediaRefRegex = regexp.MustCompile(`(!?)\[([^\]]*)\]\(([^)]+)\)`)
 //   - data:image/...;base64,…   → decode bytes inline, strip from text
 //   - ![alt](/workspace/foo)    → fetch via workspace.Store, strip from text
 //   - [label](test.md)          → fetch as file attachment, strip from text
-//   - http:// or https://       → converted to normal link / left in place
+//   - protocol links            → converted to normal link / left in place
 //
 // Broken data URLs are stripped so a 200KB fabricated blob never lands as raw
 // chat text. Missing local image/file refs are kept as normal links so users
@@ -822,9 +822,7 @@ func splitMediaFromReply(ctx context.Context, ws workspace.Store, agentID, proje
 		label := reply[m[4]:m[5]]
 		path := reply[m[6]:m[7]]
 
-		// Remote URLs: keep the markdown ref intact so the IM client
-		// can render its own preview. Don't strip, don't fetch.
-		if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
+		if markdownRefHasExternalScheme(path) || !shouldResolveMarkdownMediaRef(isImage, path) {
 			out.WriteString(reply[cursor:m[0]])
 			if isImage {
 				out.WriteString(markdownImageAsLink(label, path))
@@ -837,6 +835,7 @@ func splitMediaFromReply(ctx context.Context, ws workspace.Store, agentID, proje
 
 		var bytes []byte
 		var filename string
+		attached := false
 
 		if strings.HasPrefix(path, "data:") {
 			b, name, err := decodeDataURL(path)
@@ -888,13 +887,12 @@ func splitMediaFromReply(ctx context.Context, ws workspace.Store, agentID, proje
 					ContentType: mime.TypeByExtension(filepath.Ext(filename)),
 					Bytes:       bytes,
 				})
+				attached = true
 			}
 		}
 
-		// Strip the `![alt](src)` either way — leaving an unresolvable
-		// ref in the chat body just shows raw markdown / a base64 blob.
 		out.WriteString(reply[cursor:m[0]])
-		if len(bytes) == 0 && path != "" && !strings.HasPrefix(path, "data:") {
+		if !attached && path != "" && !strings.HasPrefix(path, "data:") {
 			if isImage {
 				out.WriteString(markdownImageAsLink(label, path))
 			} else {
@@ -911,6 +909,25 @@ func splitMediaFromReply(ctx context.Context, ws workspace.Store, agentID, proje
 	}
 	out.WriteString(reply[cursor:])
 	return strings.TrimSpace(out.String()), items
+}
+
+func shouldResolveMarkdownMediaRef(isImage bool, path string) bool {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return false
+	}
+	if strings.HasPrefix(strings.ToLower(path), "data:") {
+		return isImage
+	}
+	if isImage {
+		return true
+	}
+	return isExplicitAttachmentExt(path)
+}
+
+func markdownRefHasExternalScheme(path string) bool {
+	u, err := url.Parse(strings.TrimSpace(path))
+	return err == nil && u.Scheme != "" && !strings.EqualFold(u.Scheme, "data")
 }
 
 func markdownImageAsLink(alt, src string) string {
@@ -1020,11 +1037,10 @@ func decodeBase64Tolerant(s string) ([]byte, error) {
 }
 
 // maxAttachmentBytes caps per-file outbound attachments before channel
-// adapters run. Feishu can upload images up to 10MB and files up to 30MB;
-// images above 10MB are intentionally allowed through so the Feishu adapter
-// can downgrade them to file messages. Files past this are skipped + logged
-// rather than silently dropped.
-const maxAttachmentBytes = 30 * 1024 * 1024
+// adapters run. Keep this conservative so large uploads do not block IM
+// turns for too long; Feishu images above 10MB can still downgrade to files
+// when they are below this cap.
+const maxAttachmentBytes = 25 * 1024 * 1024
 
 // appendRecentWorkspaceMedia lists the session's workspace and attaches
 // every shippable file modified at or after `turnStart`. This is the
@@ -1035,9 +1051,9 @@ const maxAttachmentBytes = 30 * 1024 * 1024
 //
 // Filter rules:
 //   - extension is in the deliverable allowlist (see isShippableExt):
-//     images / video / audio / common document containers. Notably
-//     includes common text/data deliverables so Feishu can send them as
-//     files after the streamed card finishes.
+//     images / video / audio / common document containers. Text scratchpads
+//     are intentionally excluded from automatic fallback; they can still be
+//     sent when the final reply explicitly links to them.
 //   - ModTime >= turnStart - 1s (back-buffer for stores with second-
 //     granularity mtimes — better to over-send than drop a borderline
 //     file).
@@ -1151,11 +1167,20 @@ func isShippableExt(p string) bool {
 	// Document containers — finished deliverables, not scratchpads.
 	case ".pdf", ".docx", ".xlsx", ".pptx", ".zip":
 		return true
-	// Text/data deliverables.
-	case ".md", ".txt", ".csv", ".json", ".jsonl":
-		return true
 	}
 	return false
+}
+
+func isExplicitAttachmentExt(p string) bool {
+	if isShippableExt(p) {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(p)) {
+	case ".md", ".txt", ".csv", ".json", ".jsonl":
+		return true
+	default:
+		return false
+	}
 }
 
 // mimeExt picks a filename extension from a MIME type — minimal table

@@ -149,7 +149,8 @@ func (l *Feishu) SendMessage(msg bus.OutboundMessage) error {
 	if msg.Text == "" && len(msg.MediaItems) == 0 {
 		return nil
 	}
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), feishuSendTimeout)
+	defer cancel()
 	tok, err := l.tenantAccessToken(ctx)
 	if err != nil {
 		return fmt.Errorf("feishu token: %w", err)

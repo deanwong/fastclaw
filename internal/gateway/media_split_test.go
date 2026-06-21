@@ -121,10 +121,28 @@ func TestSplitMediaFromReplyAttachesMarkdownFileLink(t *testing.T) {
 	}
 }
 
-func TestIsShippableExtIncludesTextDeliverables(t *testing.T) {
+func TestSplitMediaFromReplyIgnoresProtocolLinks(t *testing.T) {
+	ws := mediaMemoryStore{files: map[string][]byte{"team@example.com": []byte("secret")}}
+	text, items := splitMediaFromReply(context.Background(), ws, "agent", "", "session",
+		"联系：[team](mailto:team@example.com)")
+	if len(items) != 0 {
+		t.Fatalf("items = %d, want 0", len(items))
+	}
+	if !strings.Contains(text, "[team](mailto:team@example.com)") {
+		t.Fatalf("text = %q, want mailto link preserved", text)
+	}
+}
+
+func TestExplicitAttachmentExtIncludesTextDeliverables(t *testing.T) {
 	for _, path := range []string{"test.md", "notes.txt", "data.csv", "result.json", "events.jsonl"} {
-		if !isShippableExt(path) {
-			t.Fatalf("%s should be shippable", path)
+		if !isExplicitAttachmentExt(path) {
+			t.Fatalf("%s should be explicit attachment", path)
 		}
+	}
+}
+
+func TestWorkspaceFallbackDoesNotAutoShipMarkdownScratchpads(t *testing.T) {
+	if isShippableExt("todo.md") {
+		t.Fatal("todo.md should not be auto-shipped by workspace fallback")
 	}
 }

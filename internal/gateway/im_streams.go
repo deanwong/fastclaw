@@ -44,11 +44,13 @@ func finishIMStream(ctx context.Context, streams imStreamTurns, text string, ite
 	}
 	if streams.feishu != nil {
 		if err := streams.feishu.Finish(ctx, text); err != nil {
-			return false
+			slog.Warn("feishu card stream finish failed; skipping plain-text fallback",
+				"agent", streams.agentID, "chat", streams.chatID, "attachments", len(items), "error", err)
+			return true
 		}
 		slog.Info("feishu card stream finished", "agent", streams.agentID, "chat", streams.chatID, "attachments", len(items))
 		if len(items) > 0 {
-			sendStreamAttachments(streams, items)
+			go sendStreamAttachments(streams, items)
 		}
 		return true
 	}
