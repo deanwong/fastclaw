@@ -12,6 +12,7 @@ jobs:
       uses: Yikun/hub-mirror-action@master
       with:
         src: github/Illumination-ai
+        src_token: ${{ secrets.GH_TOKEN }}
         dst: gitee/askdean
         static_list: "fastclaw"
         dst_key: ${{ secrets.GITEE_PRIVATE_KEY }}
