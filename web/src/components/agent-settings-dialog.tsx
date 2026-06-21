@@ -69,6 +69,8 @@ const USER_TABS: Array<{ id: AgentSettingsTab; label: string; icon: TabIcon }> =
   { id: "general", label: "agentSettings.general", icon: Palette },
 ];
 
+export const CLOSE_AGENT_SETTINGS_EVENT = "fastclaw:close-agent-settings";
+
 // Tabbed configuration panel. Hosts both the per-agent pages
 // (Customize / Models / Skills / Channels / Scheduler) and the
 // per-user pages (Account / General / Runtime[admin-only]) so a
@@ -158,6 +160,12 @@ export function AgentSettingsDialog({
       setTab("general");
     }
   }, [showAccountSettings, tab]);
+
+  React.useEffect(() => {
+    const close = () => onOpenChange(false);
+    window.addEventListener(CLOSE_AGENT_SETTINGS_EVENT, close);
+    return () => window.removeEventListener(CLOSE_AGENT_SETTINGS_EVENT, close);
+  }, [onOpenChange]);
 
   const allowedTabs = React.useMemo(() => new Set<AgentSettingsTab>([
     ...agentTabs.map((t) => t.id),
