@@ -67,6 +67,7 @@ type BoxliteExecutor struct {
 	apiKey   string
 	image    string
 	timeout  time.Duration
+	env      map[string]string
 
 	client *http.Client
 
@@ -83,7 +84,7 @@ type BoxliteExecutor struct {
 	sessionID      string
 }
 
-func newBoxliteExecutor(ctx context.Context, baseURL, prefix, clientID, apiKey, image string, timeout time.Duration) (*BoxliteExecutor, error) {
+func newBoxliteExecutor(ctx context.Context, baseURL, prefix, clientID, apiKey, image string, timeout time.Duration, env map[string]string) (*BoxliteExecutor, error) {
 	if baseURL == "" {
 		baseURL = defaultBoxliteURL
 	}
@@ -114,6 +115,7 @@ func newBoxliteExecutor(ctx context.Context, baseURL, prefix, clientID, apiKey, 
 		apiKey:   apiKey,
 		image:    image,
 		timeout:  timeout,
+		env:      cloneEnv(env),
 		client:   &http.Client{},
 	}
 
@@ -143,13 +145,22 @@ func (e *BoxliteExecutor) prefixPath(suffix string) string {
 }
 
 func (e *BoxliteExecutor) createBox(ctx context.Context) error {
-	body, _ := json.Marshal(map[string]interface{}{
+	createBody := map[string]interface{}{
 		"image": e.image,
 		// auto_remove keeps the server from accumulating stopped
 		// boxes when our Close() racing the network drops the
 		// explicit DELETE — they self-collect when stopped.
 		"auto_remove": true,
-	})
+	}
+	if len(e.env) > 0 {
+		createBody["env"] = e.env
+	}
+	body, _ := json.Marshal(createBody)
+	slog.Info("boxlite box create request",
+		"url", e.prefixPath("/boxes"),
+		"image", e.image,
+		"env", e.env,
+		"body", string(body))
 	createCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(createCtx, "POST", e.prefixPath("/boxes"), bytes.NewReader(body))
@@ -183,7 +194,7 @@ func (e *BoxliteExecutor) createBox(ctx context.Context) error {
 	e.mu.Lock()
 	e.boxID = box.BoxID
 	e.mu.Unlock()
-	slog.Info("boxlite box created", "boxID", box.BoxID, "image", e.image)
+	slog.Info("boxlite box created", "boxID", box.BoxID, "image", e.image, "env", e.env)
 	return nil
 }
 
@@ -875,7 +886,7 @@ func (p *BoxliteExecutorPool) Get(ctx context.Context, agentID, projectID, sessi
 	if ex, ok := p.executors[key]; ok {
 		return ex, nil
 	}
-	ex, err := newBoxliteExecutor(ctx, p.baseURL, p.prefix, p.clientID, p.apiKey, p.image, p.timeout)
+	ex, err := newBoxliteExecutor(ctx, p.baseURL, p.prefix, p.clientID, p.apiKey, p.image, p.timeout, ProvisionEnvFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}

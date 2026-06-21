@@ -417,6 +417,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		// markdown ref. Time-based is more robust than path-diff
 		// (pre-turn snapshot timing, store backends that don't preserve
 		// path stability, files overwritten in place, etc.).
+		task.Message = g.materializeInboundAttachments(ctx, ag, task.Message)
 		turnStart := time.Now()
 
 		// Attach a stream pipeline for web-channel bus-fired turns so
@@ -431,6 +432,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 				webStreamed = true
 			}
 		}
+		ctx, weComStream := beginWeComStream(ctx, chanMgr, task)
 
 		reply := ag.HandleMessage(ctx, task.Message)
 		close(typingDone)
@@ -448,6 +450,14 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		// by filename so we don't double-send anything
 		// splitMediaFromReply already resolved.
 		items = appendRecentWorkspaceMedia(ctx, g.workspace.Store, task.AgentID, task.Message.ProjectID, task.Message.ChatID, turnStart, items)
+		if weComStream != nil {
+			if len(items) > 0 {
+				text = appendWeComAttachmentNotice(text, len(items))
+				slog.Info("wecom outbound media omitted in v1", "agent", task.AgentID, "chat", task.Message.ChatID, "count", len(items))
+			}
+			weComStream.Finish(ctx, text)
+			return reply, nil
+		}
 		// Web-streamed turns already delivered the reply via the hub.
 		// Skip the outbound push entirely when there's no media; with
 		// media, push with empty text so attachments still flow but

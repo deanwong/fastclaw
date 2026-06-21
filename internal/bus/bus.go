@@ -38,11 +38,11 @@ type InboundMessage struct {
 	// jobs, web chat, sub-agent spawns) — bypasses binding lookup +
 	// default-agent fallback in routeDM. Empty for IM-channel messages
 	// where the gateway has to figure out the agent from bindings.
-	AgentID      string
-	MessageID    string   // unique message identifier within the chat
-	Text         string   // message text
-	PeerKind     string   // "group" or "dm"
-	SenderName   string   // display name of the sender
+	AgentID    string
+	MessageID  string // unique message identifier within the chat
+	Text       string // message text
+	PeerKind   string // "group" or "dm"
+	SenderName string // display name of the sender
 	// SenderAvatarURL is the platform-side avatar URL for the message
 	// sender, when the channel can provide one (Discord serves
 	// `cdn.discordapp.com/avatars/<user_id>/<hash>.png`; Telegram/Slack
@@ -51,11 +51,12 @@ type InboundMessage struct {
 	// never sees it — so the web chat panel can render an avatar +
 	// nickname header on each IM-routed user bubble.
 	SenderAvatarURL string
-	Mentions     []string // @usernames mentioned in the message
-	IsBotMessage bool     // true if the message was sent by a bot
-	PhotoURL     string   // URL of attached photo (if any) — single-image legacy field
-	PhotoURLs    []string // URLs of attached photos. Independent of PhotoURL so old single-image callers (Telegram bridge etc.) keep working untouched; new web-chat path uses this for multi-image attachments.
-	ReplyToMsgID string   // message ID being replied to
+	Mentions        []string // @usernames mentioned in the message
+	IsBotMessage    bool     // true if the message was sent by a bot
+	PhotoURL        string   // URL of attached photo (if any) — single-image legacy field
+	PhotoURLs       []string // URLs of attached photos. Independent of PhotoURL so old single-image callers (Telegram bridge etc.) keep working untouched; new web-chat path uses this for multi-image attachments.
+	Attachments     []MediaItem
+	ReplyToMsgID    string // message ID being replied to
 	// Params is a freeform structured-parameter blob supplied by the
 	// calling client (typically a third-party app via the chat
 	// completions API's `params` field). The agent loop renders it as
@@ -70,6 +71,10 @@ type InboundMessage struct {
 	// agent-loop side to decide whether the turn should fire downstream
 	// reactions that are only valid for genuine user input.
 	Source string
+	// ChannelData carries adapter-specific metadata that must survive the
+	// gateway/agent turn boundary without being shown to the model. For
+	// example, WeCom long-connection replies need the callback req_id.
+	ChannelData map[string]string
 }
 
 // OutboundButton represents a button in an inline keyboard.
@@ -112,6 +117,10 @@ type OutboundMessage struct {
 	// default) — see internal/agent/loop.go. Harmless on non-WeChat
 	// channels: they ignore the field.
 	AllowSplit bool
+	// ChannelData carries adapter-specific metadata for outbound delivery.
+	// It is intentionally separate from Text/ChatID so generic callers do
+	// not need to understand a channel's wire protocol.
+	ChannelData map[string]string
 }
 
 // MessageBus is an async message queue backed by Go channels.

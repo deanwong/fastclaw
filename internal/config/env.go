@@ -44,14 +44,19 @@ type EnvStorage struct {
 }
 
 type EnvSandbox struct {
-	Enabled         bool   // FASTCLAW_SANDBOX_ENABLED
-	Backend         string // FASTCLAW_SANDBOX_BACKEND  — "docker", "e2b", or "boxlite"
-	Image           string // FASTCLAW_SANDBOX_IMAGE
-	E2BKey          string // E2B_API_KEY
-	BoxliteURL      string // FASTCLAW_SANDBOX_BOXLITE_URL — full base URL e.g. https://api.boxlite.ai/v1
-	BoxliteClientID string // FASTCLAW_SANDBOX_BOXLITE_CLIENT_ID — default "default"
-	BoxliteKey      string // BOXLITE_API_KEY — apikey sent as Authorization: Bearer
-	BoxlitePrefix   string // FASTCLAW_SANDBOX_BOXLITE_PREFIX — workspace prefix, default "default"
+	Enabled              bool   // FASTCLAW_SANDBOX_ENABLED
+	Backend              string // FASTCLAW_SANDBOX_BACKEND  — "docker", "e2b", or "boxlite"
+	Image                string // FASTCLAW_SANDBOX_IMAGE
+	E2BKey               string // E2B_API_KEY
+	BoxliteURL           string // FASTCLAW_SANDBOX_BOXLITE_URL — full base URL e.g. https://api.boxlite.ai/v1
+	BoxliteClientID      string // FASTCLAW_SANDBOX_BOXLITE_CLIENT_ID — default "default"
+	BoxliteKey           string // BOXLITE_API_KEY — apikey sent as Authorization: Bearer
+	BoxlitePrefix        string // FASTCLAW_SANDBOX_BOXLITE_PREFIX — workspace prefix, default "default"
+	UnitTokenEnabled     bool   // FASTCLAW_SANDBOX_UNIT_TOKEN_ENABLED
+	UnitTokenEndpoint    string // FASTCLAW_SANDBOX_UNIT_TOKEN_ENDPOINT
+	UnitTokenPermission  string // FASTCLAW_SANDBOX_UNIT_TOKEN_PERMISSION_SET_ID
+	UnitTokenScenarioKey string // FASTCLAW_SANDBOX_UNIT_TOKEN_SCENARIO_KEY
+	UnitTokenEnvKey      string // FASTCLAW_SANDBOX_UNIT_TOKEN_ENV_KEY
 }
 
 type EnvLLM struct {
@@ -152,6 +157,21 @@ func LoadEnv() *EnvConfig {
 	}
 	if v := os.Getenv("FASTCLAW_SANDBOX_BOXLITE_PREFIX"); v != "" {
 		cfg.Sandbox.BoxlitePrefix = v
+	}
+	if v := os.Getenv("FASTCLAW_SANDBOX_UNIT_TOKEN_ENABLED"); v != "" {
+		cfg.Sandbox.UnitTokenEnabled = v == "true" || v == "1"
+	}
+	if v := os.Getenv("FASTCLAW_SANDBOX_UNIT_TOKEN_ENDPOINT"); v != "" {
+		cfg.Sandbox.UnitTokenEndpoint = v
+	}
+	if v := os.Getenv("FASTCLAW_SANDBOX_UNIT_TOKEN_PERMISSION_SET_ID"); v != "" {
+		cfg.Sandbox.UnitTokenPermission = v
+	}
+	if v := os.Getenv("FASTCLAW_SANDBOX_UNIT_TOKEN_SCENARIO_KEY"); v != "" {
+		cfg.Sandbox.UnitTokenScenarioKey = v
+	}
+	if v := os.Getenv("FASTCLAW_SANDBOX_UNIT_TOKEN_ENV_KEY"); v != "" {
+		cfg.Sandbox.UnitTokenEnvKey = v
 	}
 
 	if v := os.Getenv("FASTCLAW_MAAS_API_BASE"); v != "" {
@@ -393,6 +413,7 @@ func ScrubBootSecrets() {
 		"FASTCLAW_OBJECT_STORE_ALIYUN_INTERNAL",
 		"BOXLITE_API_KEY",
 		"E2B_API_KEY",
+		"FASTCLAW_SANDBOX_UNIT_TOKEN_SCENARIO_KEY",
 	}
 	for _, k := range keys {
 		_ = os.Unsetenv(k)
@@ -443,6 +464,21 @@ func (e *EnvConfig) ApplyToConfig(cfg *Config) {
 		}
 		if e.Sandbox.BoxlitePrefix != "" {
 			cfg.Sandbox.BoxlitePrefix = e.Sandbox.BoxlitePrefix
+		}
+		if e.Sandbox.UnitTokenEnabled {
+			cfg.Sandbox.UnitToken.Enabled = true
+		}
+		if e.Sandbox.UnitTokenEndpoint != "" {
+			cfg.Sandbox.UnitToken.Endpoint = e.Sandbox.UnitTokenEndpoint
+		}
+		if e.Sandbox.UnitTokenPermission != "" {
+			cfg.Sandbox.UnitToken.PermissionSetID = e.Sandbox.UnitTokenPermission
+		}
+		if e.Sandbox.UnitTokenScenarioKey != "" {
+			cfg.Sandbox.UnitToken.ScenarioKey = e.Sandbox.UnitTokenScenarioKey
+		}
+		if e.Sandbox.UnitTokenEnvKey != "" {
+			cfg.Sandbox.UnitToken.EnvKey = e.Sandbox.UnitTokenEnvKey
 		}
 	}
 	applyObjectStoreEnv(cfg)

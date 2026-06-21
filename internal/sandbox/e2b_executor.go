@@ -41,6 +41,7 @@ type E2BExecutor struct {
 	client      *http.Client
 	template    string        // remembered for recreate() so the new sandbox uses the same template
 	timeout     time.Duration // remembered for recreate()
+	env         map[string]string
 	// hydrate sources — set by the pool after creation so recreate()
 	// can rebuild /skills + /workspace without reaching back into the
 	// pool. Workspace store is optional; skill dirs may be empty.
@@ -52,7 +53,7 @@ type E2BExecutor struct {
 	sessionID      string
 }
 
-func newE2BExecutor(ctx context.Context, apiKey, template string, timeout time.Duration) (*E2BExecutor, error) {
+func newE2BExecutor(ctx context.Context, apiKey, template string, timeout time.Duration, env map[string]string) (*E2BExecutor, error) {
 	if template == "" {
 		template = "base"
 	}
@@ -74,10 +75,20 @@ func newE2BExecutor(ctx context.Context, apiKey, template string, timeout time.D
 	// is missing` when the field was renamed to snake_case. The
 	// snake_case form shows up in some SDK source code but the
 	// production REST API rejects it.
-	body, _ := json.Marshal(map[string]interface{}{
+	createBody := map[string]interface{}{
 		"templateID": template,
 		"timeout":    int(timeout.Seconds()),
-	})
+	}
+	if len(env) > 0 {
+		createBody["envs"] = env
+	}
+	body, _ := json.Marshal(createBody)
+	slog.Info("e2b sandbox create request",
+		"url", e2bBaseURL+"/sandboxes",
+		"template", template,
+		"timeout", timeout.String(),
+		"env", env,
+		"body", string(body))
 	// Bound the create-sandbox call to 60s — the call itself usually
 	// completes in 1–2s; if it's hanging past that there's a control-
 	// plane problem and we'd rather surface a clear timeout than wait
@@ -110,7 +121,10 @@ func newE2BExecutor(ctx context.Context, apiKey, template string, timeout time.D
 		return nil, fmt.Errorf("e2b parse response: %w", err)
 	}
 
-	slog.Info("e2b sandbox created", "sandboxID", result.SandboxID, "template", template)
+	slog.Info("e2b sandbox created",
+		"sandboxID", result.SandboxID,
+		"template", template,
+		"env", env)
 
 	return &E2BExecutor{
 		apiKey:      apiKey,
@@ -119,6 +133,7 @@ func newE2BExecutor(ctx context.Context, apiKey, template string, timeout time.D
 		client:      client,
 		template:    template,
 		timeout:     timeout,
+		env:         cloneEnv(env),
 	}, nil
 }
 
@@ -133,7 +148,7 @@ func (e *E2BExecutor) envdURL() string {
 // /skills/<name>/ and /workspace/ stay populated across recreations.
 func (e *E2BExecutor) recreate(ctx context.Context) error {
 	slog.Info("e2b sandbox expired, recreating", "oldSandboxID", e.sandboxID)
-	newEx, err := newE2BExecutor(ctx, e.apiKey, e.template, e.timeout)
+	newEx, err := newE2BExecutor(ctx, e.apiKey, e.template, e.timeout, e.env)
 	if err != nil {
 		return err
 	}
@@ -882,7 +897,7 @@ func (p *E2BExecutorPool) Get(ctx context.Context, agentID, projectID, sessionID
 	if ex, ok := p.executors[key]; ok {
 		return ex, nil
 	}
-	ex, err := newE2BExecutor(ctx, p.apiKey, p.template, p.timeout)
+	ex, err := newE2BExecutor(ctx, p.apiKey, p.template, p.timeout, ProvisionEnvFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}

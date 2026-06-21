@@ -39,13 +39,13 @@ const SplitMessageMarker = "<|split|>"
 //
 // Output shape:
 //
-//   2-column tables  → "header1: header2" line, then one
-//                      "cell1: cell2" line per row. This is the most
-//                      common shape LLMs emit (label / value lists)
-//                      and reads cleanly as plain text.
-//   3+ column tables → cells joined with " · " (middle dot) per row,
-//                      no separator. Loses alignment but stays on one
-//                      line per row and scans as tabular at a glance.
+//	2-column tables  → "header1: header2" line, then one
+//	                   "cell1: cell2" line per row. This is the most
+//	                   common shape LLMs emit (label / value lists)
+//	                   and reads cleanly as plain text.
+//	3+ column tables → cells joined with " · " (middle dot) per row,
+//	                   no separator. Loses alignment but stays on one
+//	                   line per row and scans as tabular at a glance.
 //
 // Cells are trimmed; the GFM escape `\|` round-trips back to a literal
 // `|` inside a cell. The separator row is dropped in every shape.
@@ -241,4 +241,12 @@ type Channel interface {
 	SendMessage(msg bus.OutboundMessage) error
 	// SendTyping sends a typing indicator to the specified chat.
 	SendTyping(chatID string) error
+}
+
+// StreamingReplyChannel is an optional capability for channels whose
+// upstream protocol supports updating one in-flight reply. Gateway code can
+// type-assert this without coupling to a concrete adapter.
+type StreamingReplyChannel interface {
+	Channel
+	SendStreamReply(ctx context.Context, reqID, streamID, chatID, text string, finish bool) error
 }

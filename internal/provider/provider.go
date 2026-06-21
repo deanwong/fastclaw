@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -33,6 +34,20 @@ func newLLMHTTPClient() *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.ResponseHeaderTimeout = 60 * time.Second
 	return &http.Client{Transport: tr}
+}
+
+// APIError preserves the HTTP status separately from the provider response
+// body so callers can make policy decisions without parsing Error().
+type APIError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *APIError) Error() string {
+	if e == nil {
+		return "API error"
+	}
+	return fmt.Sprintf("API error %d: %s", e.StatusCode, e.Body)
 }
 
 // Origin tags a Message that was produced by the runtime rather than a

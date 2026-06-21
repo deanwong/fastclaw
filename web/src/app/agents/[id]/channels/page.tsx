@@ -51,6 +51,7 @@ import { appPath } from "@/lib/base-path";
 import { useAgentIdFromURL } from "@/hooks/use-agent-id";
 import { useAgentName } from "@/hooks/use-agent-name";
 import { useLocale } from "@/i18n";
+import { ConnectWeComDialog } from "./connect-wecom-dialog";
 
 // Channels page: per-agent IM bot bindings. One card per channel type
 // in the catalog — connected types show bot info + Disconnect, others
@@ -91,6 +92,12 @@ const CATALOG: { type: string; label: string; description: string; available: bo
     available: true,
   },
   {
+    type: "wecom",
+    label: "WeCom",
+    description: "Connect a WeCom intelligent robot via the official long connection.",
+    available: true,
+  },
+  {
     type: "feishu",
     label: "Feishu",
     description: "Connect a Feishu custom-app bot via webhook (App ID + App Secret).",
@@ -112,6 +119,7 @@ export default function AgentChannelsPage() {
   const [slackOpen, setSlackOpen] = useState(false);
   const [lineOpen, setLineOpen] = useState(false);
   const [wechatOpen, setWechatOpen] = useState(false);
+  const [wecomOpen, setWecomOpen] = useState(false);
   const [feishuOpen, setFeishuOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<AgentChannel | null>(null);
 
@@ -199,6 +207,7 @@ export default function AgentChannelsPage() {
                   else if (entry.type === "slack") setSlackOpen(true);
                   else if (entry.type === "line") setLineOpen(true);
                   else if (entry.type === "wechat") setWechatOpen(true);
+                  else if (entry.type === "wecom") setWecomOpen(true);
                   else if (entry.type === "feishu") setFeishuOpen(true);
                 }}
               />
@@ -238,6 +247,13 @@ export default function AgentChannelsPage() {
       <ConnectWeChatDialog
         open={wechatOpen}
         onOpenChange={setWechatOpen}
+        agentId={agentId}
+        onConnected={refresh}
+      />
+
+      <ConnectWeComDialog
+        open={wecomOpen}
+        onOpenChange={setWecomOpen}
         agentId={agentId}
         onConnected={refresh}
       />
@@ -393,13 +409,15 @@ function ChannelIcon({ type }: { type: string }) {
     line: appPath("/channels/line.png"),
     feishu: appPath("/channels/feishu.png"),
     wechat: appPath("/channels/wechat.svg"),
+    // TODO: replace with a dedicated WeCom asset when one is added.
+    wecom: appPath("/channels/wechat.svg"),
   };
   if (asset[type]) {
     // WeChat's artwork is non-square (50×40) — object-contain letterboxes
     // it inside the 16×16 box, leaving a visible gap on top/bottom. Scale
     // up just this one so it reads at the same visual weight as the
     // square brand icons next to it.
-    const extra = type === "wechat" ? "scale-150" : "";
+    const extra = type === "wechat" || type === "wecom" ? "scale-150" : "";
     return (
       <img
         src={asset[type]}

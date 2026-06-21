@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -256,6 +257,12 @@ func (s *DockerSandbox) Create() error {
 
 	args = append(args, s.image, "tail", "-f", "/dev/null")
 
+	slog.Info("docker sandbox create requested",
+		"image", s.image,
+		"workspace", s.workspace,
+		"workdir", s.workdir,
+		"env", s.env,
+		"command", "docker "+strings.Join(args, " "))
 	cmd := exec.Command("docker", args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -272,6 +279,12 @@ func (s *DockerSandbox) Create() error {
 	if out, err := startCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("docker start: %s: %w", strings.TrimSpace(string(out)), err)
 	}
+	slog.Info("docker sandbox started",
+		"containerID", s.containerID,
+		"image", s.image,
+		"workspace", s.workspace,
+		"workdir", s.workdir,
+		"env", s.env)
 
 	return nil
 }

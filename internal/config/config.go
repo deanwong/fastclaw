@@ -172,6 +172,17 @@ type TaskQueueCfg struct {
 	TaskTimeoutSec int `json:"taskTimeoutSec,omitempty"`
 }
 
+// UnitTokenCfg controls optional per-chatter token injection into fresh
+// sandbox environments. Workcode is resolved from the active chatter and sent
+// as X-External-User-Id by the caller.
+type UnitTokenCfg struct {
+	Enabled         bool   `json:"enabled,omitempty"`
+	Endpoint        string `json:"endpoint,omitempty"`
+	PermissionSetID string `json:"permissionSetId,omitempty"`
+	ScenarioKey     string `json:"scenarioKey,omitempty"`
+	EnvKey          string `json:"envKey,omitempty"`
+}
+
 // SandboxCfg holds sandbox configuration for an agent.
 //
 // Image is the legacy single-slot image/template/snapshot — read-only
@@ -199,12 +210,13 @@ type SandboxCfg struct {
 	// ClientID is retained for back-compat with older config rows but
 	// no longer wired to anything. Prefix defaults to "default" when
 	// empty so the minimum config is just (URL, Key).
-	BoxliteURL      string `json:"boxliteUrl,omitempty"`
-	BoxliteClientID string `json:"boxliteClientId,omitempty"`
-	BoxliteKey      string `json:"boxliteKey,omitempty"`
-	BoxlitePrefix   string `json:"boxlitePrefix,omitempty"`
-	Network         string `json:"network,omitempty"`
-	IdleTTLSec      int    `json:"idleTTLSec,omitempty"`
+	BoxliteURL      string       `json:"boxliteUrl,omitempty"`
+	BoxliteClientID string       `json:"boxliteClientId,omitempty"`
+	BoxliteKey      string       `json:"boxliteKey,omitempty"`
+	BoxlitePrefix   string       `json:"boxlitePrefix,omitempty"`
+	Network         string       `json:"network,omitempty"`
+	IdleTTLSec      int          `json:"idleTTLSec,omitempty"`
+	UnitToken       UnitTokenCfg `json:"unitToken,omitempty"`
 }
 
 // GatewayAuth is now a thin shell — the authoritative auth state lives in

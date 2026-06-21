@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -120,11 +121,11 @@ type Agent struct {
 	// so concurrent sessions of the same agent get isolated containers
 	// + isolated /workspace mounts.
 	sandboxPool sandbox.ExecutorPool
-	// webSearchEnterpriseIdentityResolver lazily resolves the current
-	// chatter's enterprise identity when a provider needs it. Stored on Agent so the
-	// resolver can be wired during manager construction before gateway later
-	// registers the provider-backed web_search chain.
-	webSearchEnterpriseIdentityResolver tools.EnterpriseIdentityResolver
+	// enterpriseIdentityResolver lazily resolves the current chatter's
+	// enterprise identity when a boundary needs it. The result is cached
+	// on TurnState, so one request/turn only reads external_identities once.
+	enterpriseIdentityResolver tools.EnterpriseIdentityResolver
+	unitTokenClient            *unitTokenClient
 
 	// goalStore is the /goal feature's per-Agent state. Wired by
 	// WireGoals; nil on agents whose Manager didn't provide a data
@@ -174,28 +175,37 @@ func (a *Agent) SetSandboxPool(p sandbox.ExecutorPool) {
 
 // bindSession wires per-turn session state into the tool registry: the
 // session-scoped sandbox executor (when a pool is configured), the
-// sessionID workspace.Store calls use to namespace artifacts, and the
-// (channel, chatID) bus address so deferred-work tools (create_cron_job)
-// can stamp it onto persisted rows for later replay. Called at the top
-// of HandleMessage / HandleMessageStream before any tool runs.
+// workspaceSessionID workspace.Store calls use to namespace artifacts,
+// and the (channel, chatID) bus address so deferred-work tools
+// (create_cron_job) can stamp it onto persisted rows for later replay.
+// Called at the top of HandleMessage / HandleMessageStream before any
+// tool runs.
 //
 // Mutating the shared registry across concurrent chats would race, but
 // the current invariant is one chat-in-flight per agent — the gateway
 // serializes per-agent turns. Documenting it here in case that changes.
-func (a *Agent) bindSession(ctx context.Context, ts *tools.TurnState, channel, sessionID, projectID string) *tools.TurnState {
+func (a *Agent) bindSession(ctx context.Context, ts *tools.TurnState, channel, chatID, workspaceSessionID, projectID string) *tools.TurnState {
 	if ts == nil {
 		ts = a.registry.NewTurnState()
 	}
-	ts.SessionID = sessionID
+	ts.SessionID = workspaceSessionID
 	ts.ProjectID = projectID
 	ts.MessageChannel = channel
-	ts.MessageChatID = sessionID
-	ts.WorkingDir = a.scopeWorkingDir(ctx, projectID, sessionID)
+	ts.MessageChatID = chatID
+	ts.WorkingDir = a.scopeWorkingDir(ctx, projectID, workspaceSessionID)
 	if a.sandboxPool == nil {
 		return ts
 	}
+	ctx = tools.WithTurnState(ctx, ts)
+	if ctxWithUnitToken, err := a.withUnitTokenEnv(ctx); err != nil {
+		slog.Error("sandbox unit token unavailable; exec will refuse host fallback",
+			"agent", a.name, "session", workspaceSessionID, "error", err)
+		return ts
+	} else {
+		ctx = ctxWithUnitToken
+	}
 	ctx = sandbox.WithDisabledSkills(ctx, ts.DisabledSkills)
-	ex, err := a.sandboxPool.Get(ctx, a.name, projectID, sessionID)
+	ex, err := a.sandboxPool.Get(ctx, a.name, projectID, workspaceSessionID)
 	if err != nil {
 		// Error level (not warn) — when sandbox is required and we
 		// can't bind, the next exec call will refuse with the
@@ -203,11 +213,41 @@ func (a *Agent) bindSession(ctx context.Context, ts *tools.TurnState, channel, s
 		// upstream cause (docker daemon down, image pull failed, …) is
 		// captured next to the user-facing error.
 		slog.Error("sandbox executor unavailable; exec will refuse host fallback",
-			"agent", a.name, "session", sessionID, "error", err)
+			"agent", a.name, "session", workspaceSessionID, "error", err)
 		return ts
 	}
 	ts.Executor = ex
 	return ts
+}
+
+func (a *Agent) withUnitTokenEnv(ctx context.Context) (context.Context, error) {
+	if a.unitTokenClient == nil {
+		return ctx, nil
+	}
+	identity, err := tools.EnsureChatterEnterpriseIdentity(ctx, a.enterpriseIdentityResolver)
+	if err != nil {
+		return ctx, fmt.Errorf("resolve enterprise identity for unit token: %w", err)
+	}
+	if !identity.Found {
+		slog.Info("skip unit token injection: enterprise workcode not found")
+		return ctx, nil
+	}
+	token, err := a.unitTokenClient.Token(ctx, identity.ExternalID)
+	if err != nil {
+		return ctx, err
+	}
+	if token == "" {
+		return ctx, nil
+	}
+	envKey := a.unitTokenClient.EnvKey()
+	slog.Info("sandbox unit token env prepared",
+		"agent", a.name,
+		"workcode", identity.ExternalID,
+		"envKey", envKey,
+		"token", token)
+	return sandbox.WithProvisionEnv(ctx, map[string]string{
+		envKey: token,
+	}), nil
 }
 
 func requestIDForMessage(msg bus.InboundMessage) string {
@@ -980,15 +1020,15 @@ func buildUserMessage(msg bus.InboundMessage) provider.Message {
 // provider chain (primary + fallbacks). Pass nil to skip — the tool won't
 // appear in the agent's tool list, so the model can't try to call it.
 func (a *Agent) RegisterWebSearchChain(chain *toolproviders.Chain) {
-	if a.webSearchEnterpriseIdentityResolver != nil {
-		tools.RegisterWebSearchChainWithEnterpriseIdentityResolver(a.registry, chain, a.webSearchEnterpriseIdentityResolver)
+	if a.enterpriseIdentityResolver != nil {
+		tools.RegisterWebSearchChainWithEnterpriseIdentityResolver(a.registry, chain, a.enterpriseIdentityResolver)
 		return
 	}
 	tools.RegisterWebSearchChain(a.registry, chain)
 }
 
 func (a *Agent) RegisterWebSearchChainWithWorkcodeResolver(resolve tools.WorkcodeResolver) {
-	a.webSearchEnterpriseIdentityResolver = func(ctx context.Context, userID string) (tools.EnterpriseIdentityContext, error) {
+	a.enterpriseIdentityResolver = func(ctx context.Context, userID string) (tools.EnterpriseIdentityContext, error) {
 		if resolve == nil {
 			return tools.EnterpriseIdentityContext{}, nil
 		}
@@ -1002,7 +1042,7 @@ func (a *Agent) RegisterWebSearchChainWithWorkcodeResolver(resolve tools.Workcod
 }
 
 func (a *Agent) RegisterWebSearchChainWithEnterpriseIdentityResolver(resolve tools.EnterpriseIdentityResolver) {
-	a.webSearchEnterpriseIdentityResolver = resolve
+	a.enterpriseIdentityResolver = resolve
 }
 
 // RegisterImageGenChain exposes the image_gen tool to this agent.
@@ -1739,7 +1779,7 @@ func (a *Agent) handlePlanMode(ctx context.Context, msg bus.InboundMessage) stri
 	}
 
 	systemPrompt := a.ctxBuilder.
-		WithWorkspace(a.scopeWorkingDir(ctx, msg.ProjectID, msg.ChatID)).
+		WithWorkspace(a.scopeWorkingDir(ctx, msg.ProjectID, sess.SessionKey())).
 		BuildSystemPromptAs(chatterUID, a.memory.WithUserID(chatterUID))
 	a.logSystemPromptFingerprint(msg.Channel, msg.ChatID, chatterUID, systemPrompt)
 	// Tool catalog injection: plan mode passes tools=nil to the LLM so
@@ -1986,7 +2026,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	turnState.SkillDirs = skillDirs
 	turnState.DisabledSkills = disabledSkills
 	turnState.SkillsSummary = skillsSummary
-	turnState = a.bindSession(ctx, turnState, msg.Channel, msg.ChatID, msg.ProjectID)
+	turnState = a.bindSession(ctx, turnState, msg.Channel, msg.ChatID, sess.SessionKey(), msg.ProjectID)
 	ctx = tools.WithTurnState(ctx, turnState)
 
 	// Steering: mark a turn in-flight so messages arriving mid-run are
@@ -2846,7 +2886,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	turnState.SkillDirs = skillDirs
 	turnState.DisabledSkills = disabledSkills
 	turnState.SkillsSummary = skillsSummary
-	turnState = a.bindSession(ctx, turnState, msg.Channel, msg.ChatID, msg.ProjectID)
+	turnState = a.bindSession(ctx, turnState, msg.Channel, msg.ChatID, sess.SessionKey(), msg.ProjectID)
 	ctx = tools.WithTurnState(ctx, turnState)
 
 	// Same orphan-tool_use safety net as HandleMessage. The streaming path
@@ -3399,6 +3439,9 @@ func terminationForModelError(ctx context.Context, err error, fallbackContent st
 	if isTurnContextTimeout(ctx, err) {
 		return TurnTerminationReasonContextTimeout, contextTimeoutTerminationContent(), contextTimeoutTerminationMessage()
 	}
+	if isUnsupportedImageInputError(err) {
+		return TurnTerminationReasonLLMError, unsupportedImageInputTerminationContent(), err.Error()
+	}
 	return TurnTerminationReasonLLMError, fallbackContent, err.Error()
 }
 
@@ -3417,12 +3460,48 @@ func isTurnContextTimeout(ctx context.Context, err error) bool {
 	return errors.Is(context.Cause(ctx), context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded)
 }
 
+func isUnsupportedImageInputError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr *provider.APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest {
+		return false
+	}
+	msg := strings.ToLower(apiErr.Body + "\n" + err.Error())
+	hasImageParam := strings.Contains(msg, "image_url") ||
+		strings.Contains(msg, "image input") ||
+		strings.Contains(msg, "vision") ||
+		strings.Contains(msg, "multimodal") ||
+		strings.Contains(msg, "multi-modal")
+	if !hasImageParam {
+		return false
+	}
+	for _, marker := range []string{
+		"do not support",
+		"does not support",
+		"doesn't support",
+		"not support",
+		"not supported",
+		"unsupported",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func contextTimeoutTerminationContent() string {
 	return "Server timeout."
 }
 
 func contextTimeoutTerminationMessage() string {
 	return "The turn timed out before the agent finished."
+}
+
+func unsupportedImageInputTerminationContent() string {
+	return "Model do not support image input."
 }
 
 func panicTerminationContent() string {

@@ -32,7 +32,7 @@ func TestE2BProbeWorkspacePerms(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	ex, err := newE2BExecutor(ctx, apiKey, template, 5*time.Minute)
+	ex, err := newE2BExecutor(ctx, apiKey, template, 5*time.Minute, nil)
 	if err != nil {
 		t.Fatalf("create sandbox: %v", err)
 	}

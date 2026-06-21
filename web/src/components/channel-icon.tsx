@@ -10,6 +10,8 @@ const ASSETS: Record<string, string> = {
   line: "/channels/line.png",
   feishu: "/channels/feishu.png",
   wechat: "/channels/wechat.svg",
+  // TODO: replace with a dedicated WeCom asset when one is added.
+  wecom: "/channels/wechat.svg",
 };
 
 // ChannelIcon renders the per-channel brand mark next to a chat title.
@@ -31,7 +33,7 @@ export function ChannelIcon({
 }) {
   const src = channel ? ASSETS[channel] : undefined;
   if (!src) return null;
-  const extra = channel === "wechat" ? "scale-150" : "";
+  const extra = channel === "wechat" || channel === "wecom" ? "scale-150" : "";
   return (
     // eslint-disable-next-line @next/next/no-img-element
     <img
@@ -49,6 +51,8 @@ export function channelLabel(channel?: string): string {
       return "Telegram";
     case "wechat":
       return "WeChat";
+    case "wecom":
+      return "WeCom";
     case "line":
       return "LINE";
     case "discord":

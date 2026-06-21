@@ -99,6 +99,40 @@ func TestTurnStateIsolatedPerContext(t *testing.T) {
 	}
 }
 
+func TestEnsureChatterEnterpriseIdentityCachesOnTurnState(t *testing.T) {
+	turn := &TurnState{ChatterUserID: "u-1"}
+	ctx := WithTurnState(context.Background(), turn)
+	calls := 0
+	resolve := func(ctx context.Context, userID string) (EnterpriseIdentityContext, error) {
+		calls++
+		if userID != "u-1" {
+			t.Fatalf("userID = %q", userID)
+		}
+		return EnterpriseIdentityContext{
+			Found:      true,
+			Provider:   "corp_gateway",
+			ExternalID: " W12345 ",
+		}, nil
+	}
+	first, err := EnsureChatterEnterpriseIdentity(ctx, resolve)
+	if err != nil {
+		t.Fatalf("first ensure: %v", err)
+	}
+	second, err := EnsureChatterEnterpriseIdentity(ctx, resolve)
+	if err != nil {
+		t.Fatalf("second ensure: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("resolve calls = %d, want 1", calls)
+	}
+	if !first.Resolved || !first.Found || first.ExternalID != "W12345" {
+		t.Fatalf("first identity = %#v", first)
+	}
+	if second != first {
+		t.Fatalf("second identity = %#v, want %#v", second, first)
+	}
+}
+
 func TestTurnFailureCacheIsolatedPerContext(t *testing.T) {
 	r := NewRegistry("", "")
 	ctxA := WithTurnState(context.Background(), r.NewTurnState())

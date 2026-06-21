@@ -8,6 +8,10 @@ import (
 
 func TestLoadDotEnvFileLoadsUnsetVarsOnly(t *testing.T) {
 	t.Setenv("FASTCLAW_STORAGE_TYPE", "postgres")
+	unsetEnvForTest(t, "FASTCLAW_PORT")
+	unsetEnvForTest(t, "FASTCLAW_BASE_PATH")
+	unsetEnvForTest(t, "FASTCLAW_LOG_LEVEL")
+	unsetEnvForTest(t, "FASTCLAW_STORAGE_DSN")
 
 	dir := t.TempDir()
 	envPath := filepath.Join(dir, ".env")
@@ -42,6 +46,47 @@ func TestLoadDotEnvFileLoadsUnsetVarsOnly(t *testing.T) {
 	wantDSN := "postgres://demo:demo@127.0.0.1:5432/fastclaw?sslmode=disable"
 	if got := os.Getenv("FASTCLAW_STORAGE_DSN"); got != wantDSN {
 		t.Fatalf("FASTCLAW_STORAGE_DSN = %q, want %q", got, wantDSN)
+	}
+}
+
+func unsetEnvForTest(t *testing.T, key string) {
+	t.Helper()
+	if old, ok := os.LookupEnv(key); ok {
+		t.Cleanup(func() { _ = os.Setenv(key, old) })
+	} else {
+		t.Cleanup(func() { _ = os.Unsetenv(key) })
+	}
+	_ = os.Unsetenv(key)
+}
+
+func TestLoadEnvAppliesSandboxUnitToken(t *testing.T) {
+	t.Setenv("FASTCLAW_SANDBOX_BACKEND", "docker")
+	t.Setenv("FASTCLAW_SANDBOX_UNIT_TOKEN_ENABLED", "true")
+	t.Setenv("FASTCLAW_SANDBOX_UNIT_TOKEN_ENDPOINT", "http://10.102.105.64:8002/unittoken")
+	t.Setenv("FASTCLAW_SANDBOX_UNIT_TOKEN_PERMISSION_SET_ID", "153")
+	t.Setenv("FASTCLAW_SANDBOX_UNIT_TOKEN_SCENARIO_KEY", "sk-123abc")
+	t.Setenv("FASTCLAW_SANDBOX_UNIT_TOKEN_ENV_KEY", "AGENTOS_UNIT_TOKEN")
+
+	cfg := &Config{}
+	LoadEnv().ApplyToConfig(cfg)
+
+	if !cfg.Sandbox.Enabled {
+		t.Fatal("sandbox should be enabled by backend env")
+	}
+	if !cfg.Sandbox.UnitToken.Enabled {
+		t.Fatal("unit token should be enabled")
+	}
+	if got := cfg.Sandbox.UnitToken.Endpoint; got != "http://10.102.105.64:8002/unittoken" {
+		t.Fatalf("endpoint = %q", got)
+	}
+	if got := cfg.Sandbox.UnitToken.PermissionSetID; got != "153" {
+		t.Fatalf("permissionSetId = %q", got)
+	}
+	if got := cfg.Sandbox.UnitToken.ScenarioKey; got != "sk-123abc" {
+		t.Fatalf("scenarioKey = %q", got)
+	}
+	if got := cfg.Sandbox.UnitToken.EnvKey; got != "AGENTOS_UNIT_TOKEN" {
+		t.Fatalf("envKey = %q", got)
 	}
 }
 

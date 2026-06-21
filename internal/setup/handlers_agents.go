@@ -910,20 +910,10 @@ func (s *Server) resolveSystemFileTarget(w http.ResponseWriter, r *http.Request,
 // calls pass a concrete session/project scope so the materialized tree
 // follows the project/session view rules.
 
-// workspaceSessionScope translates the URL `?sessionId=` token into
-// the session scope key used by workspace APIs. The URL token is the
-// session_key (so the dashboard can address any session uniformly),
-// but runtime session-scoped workspace files are keyed by chat_id
-// instead — that's what the agent runtime passed at write time.
-//
-// Returns the chat_id when the session_key resolves under the caller's
-// (user_id, agent_id). Returns "" when the lookup fails — including
-// the case where the session belongs to a DIFFERENT user — so callers
-// don't accidentally widen scope into another user's files. Pre-fix
-// behavior was to fall back to the raw URL token; on a public agent
-// that let a non-owner caller pass a known chat_id of the owner and
-// read its files because the resulting scope widened into that chat's
-// workspace view.
+// workspaceSessionScope validates the URL `?sessionId=` token and returns the
+// canonical session_key used by workspace APIs. The lookup is still required:
+// it proves the session belongs to the caller's (user_id, agent_id) before the
+// token is allowed to scope workspace reads or writes.
 func (s *Server) workspaceSessionScope(ctx context.Context, agentID, urlToken string) string {
 	tok := strings.TrimSpace(urlToken)
 	if tok == "" || s.dataStore == nil {
@@ -933,27 +923,25 @@ func (s *Server) workspaceSessionScope(ctx context.Context, agentID, urlToken st
 	if uid == "" {
 		return ""
 	}
-	_, _, chatID, err := s.dataStore.LookupSessionTriple(ctx, uid, agentID, tok)
-	if err != nil || chatID == "" {
+	if _, _, _, err := s.dataStore.LookupSessionTriple(ctx, uid, agentID, tok); err != nil {
 		return ""
 	}
-	return chatID
+	return tok
 }
 
 func (s *Server) workspaceSessionScopeForOwnerDraft(ctx context.Context, r *http.Request, agentID, urlToken string) string {
-	if chatID := s.workspaceSessionScope(ctx, agentID, urlToken); chatID != "" {
-		return chatID
+	if sessionID := s.workspaceSessionScope(ctx, agentID, urlToken); sessionID != "" {
+		return sessionID
 	}
 	tok := strings.TrimSpace(urlToken)
 	if tok == "" || !s.callerOwnsAgent(r, agentID) {
 		return ""
 	}
 	// Brand-new web chats can upload and browse attachments before their
-	// session row exists. Agent.recoverWebTriple uses the raw token as chat_id
-	// in that case, so workspace HTTP handlers must use the same session scope
-	// or the first turn materializes an empty /workspace. Keep this owner-only:
-	// public-agent callers must not be able to read arbitrary chat_id scopes by
-	// guessing a token.
+	// session row exists. The raw URL token is the future session_key, so keep
+	// the workspace scope stable before and after SaveSession. Keep this
+	// owner-only: public-agent callers must not be able to read arbitrary
+	// session scopes by guessing a token.
 	return tok
 }
 
@@ -962,8 +950,8 @@ func (s *Server) workspaceSessionScopeForOwnerDraft(ctx context.Context, r *http
 // may upload only when they can read the agent and provide a session token,
 // with a raw-token fallback for a brand-new web chat before SaveSession exists.
 func (s *Server) workspaceSessionScopeForUpload(ctx context.Context, r *http.Request, agentID, urlToken string) string {
-	if chatID := s.workspaceSessionScope(ctx, agentID, urlToken); chatID != "" {
-		return chatID
+	if sessionID := s.workspaceSessionScope(ctx, agentID, urlToken); sessionID != "" {
+		return sessionID
 	}
 	tok := strings.TrimSpace(urlToken)
 	if tok == "" {
@@ -1106,14 +1094,14 @@ func (s *Server) workspaceViewForRequest(r *http.Request, agentID string) (works
 		return workspace.ViewRef{}, fmt.Errorf("session scope required")
 	}
 	if rawSession != "" {
-		chatID := s.workspaceSessionScopeForOwnerDraft(r.Context(), r, agentID, rawSession)
-		if chatID == "" {
+		sessionID := s.workspaceSessionScopeForOwnerDraft(r.Context(), r, agentID, rawSession)
+		if sessionID == "" {
 			return workspace.ViewRef{}, fmt.Errorf("invalid session scope")
 		}
 		if pid := s.resolveSessionProject(r.Context(), r, agentID, rawSession); pid != "" {
-			return workspace.ViewRef{Kind: workspace.ViewKindProjectTree, AgentID: agentID, ProjectID: pid, SessionID: chatID}, nil
+			return workspace.ViewRef{Kind: workspace.ViewKindProjectTree, AgentID: agentID, ProjectID: pid, SessionID: sessionID}, nil
 		}
-		return workspace.ViewRef{Kind: workspace.ViewKindSession, AgentID: agentID, SessionID: chatID}, nil
+		return workspace.ViewRef{Kind: workspace.ViewKindSession, AgentID: agentID, SessionID: sessionID}, nil
 	}
 	if rawProject != "" {
 		return workspace.ViewRef{Kind: workspace.ViewKindProjectTree, AgentID: agentID, ProjectID: rawProject}, nil
@@ -1639,7 +1627,7 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 // concept of "the operator's local filesystem" and the chatter
 // doesn't own the daemon, so exposing this would be a privilege
 // leak. Reads sessionId / projectId from the query string, mirrors
-// fileScopeForRequest's resolution (session_key → chat_id, project
+// fileScopeForRequest's resolution (session_key validation, project
 // lookup) so the revealed dir matches what the chat-side Workspace
 // panel is showing.
 //
@@ -1671,16 +1659,16 @@ func (s *Server) handleAgentWorkspaceReveal(w http.ResponseWriter, r *http.Reque
 	rawSession := r.URL.Query().Get("sessionId")
 	rawProject := r.URL.Query().Get("projectId")
 
-	// Resolve to the same (project, chatID) the chat-side panel is
+	// Resolve to the same (project, session_key) the chat-side panel is
 	// scoped to. Empty rawSession + non-empty projectId means project
 	// landing — reveal the project root. Empty both means agent root
 	// (admin browser); we still allow it because requireAgentReadable
 	// has already gated access.
-	chatID := ""
+	sessionID := ""
 	projectID := rawProject
 	if rawSession != "" {
-		chatID = s.workspaceSessionScopeForOwnerDraft(r.Context(), r, id, rawSession)
-		if chatID == "" {
+		sessionID = s.workspaceSessionScopeForOwnerDraft(r.Context(), r, id, rawSession)
+		if sessionID == "" {
 			jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "invalid session scope"})
 			return
 		}
@@ -1689,7 +1677,7 @@ func (s *Server) handleAgentWorkspaceReveal(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	dir, ok := scoper.LocalScopeDir(id, projectID, chatID)
+	dir, ok := scoper.LocalScopeDir(id, projectID, sessionID)
 	if !ok || dir == "" {
 		jsonResponse(w, http.StatusServiceUnavailable, map[string]any{"error": "workspace store did not return a host path"})
 		return
