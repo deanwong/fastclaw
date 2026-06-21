@@ -41,9 +41,11 @@ function isActive(pathname: string, href: string) {
 export function NavMain({
   label,
   items,
+  size = "default",
 }: {
   label?: string;
   items: NavItem[];
+  size?: "default" | "sm" | "lg";
 }) {
   const nextPathname = routePath(usePathname());
   const router = useRouter();
@@ -72,7 +74,7 @@ export function NavMain({
   return (
     <SidebarGroup>
       {label && <SidebarGroupLabel>{label}</SidebarGroupLabel>}
-      <SidebarMenu>
+      <SidebarMenu className={size === "lg" ? "gap-1" : undefined}>
         {items.map((item) => {
           const active =
             item.active ?? (item.url ? isActive(currentPath, item.url) : false);
@@ -95,8 +97,14 @@ export function NavMain({
           return (
             <SidebarMenuItem key={item.url ?? item.title}>
               <SidebarMenuButton
+                size={size}
                 isActive={active}
                 tooltip={item.title}
+                className={
+                  size === "lg"
+                    ? "h-10 gap-2.5 px-2.5 text-sm [&_svg]:size-[18px]"
+                    : undefined
+                }
                 onClick={handleClick}
                 onMouseEnter={() => {
                   if (item.url) router.prefetch(item.url);

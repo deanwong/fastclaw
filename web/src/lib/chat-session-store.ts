@@ -58,6 +58,8 @@ export interface SessionRenderState {
    * cursor (subscribeSince) has been set correctly.
    */
   loadedSessionId: string | null;
+  /** Non-null when loading persisted history for this session failed. */
+  historyError: string | null;
   todoItems: TodoItem[];
   todoVisible: boolean;
   subagentProgress: SubagentProgressState | null;
@@ -94,6 +96,7 @@ function makeDefaultRender(): SessionRenderState {
     messages: [],
     sending: false,
     loadedSessionId: null,
+    historyError: null,
     todoItems: [],
     todoVisible: false,
     subagentProgress: null,

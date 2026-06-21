@@ -57,6 +57,7 @@ export function useChatStream({
     messages,
     sending,
     loadedSessionId,
+    historyError,
     todoItems,
     todoVisible,
     subagentProgress,
@@ -126,6 +127,7 @@ export function useChatStream({
     // we intentionally leave the progress state intact.
     chatSessionStore.patchSession(sid, {
       loadedSessionId: null,
+      historyError: null,
       // Only wipe progress state when nothing is actively running.
       // If the user switches away and back mid-stream we must keep the
       // todo panel, subagent indicator, and streamed messages visible.
@@ -162,7 +164,7 @@ export function useChatStream({
         // staring at old history (possibly with a previous "(stopped)" entry).
         // Just open the SSE gate so it reconnects with the correct cursor.
         if (chatSessionStore.getSession(sid).sending) {
-          chatSessionStore.patchSession(sid, { loadedSessionId: sid });
+          chatSessionStore.patchSession(sid, { loadedSessionId: sid, historyError: null });
           return;
         }
 
@@ -170,6 +172,7 @@ export function useChatStream({
           chatSessionStore.patchSession(sid, {
             messages: [],
             loadedSessionId: sid,
+            historyError: null,
           });
           return;
         }
@@ -185,6 +188,7 @@ export function useChatStream({
         chatSessionStore.patchSession(sid, {
           messages: built,
           loadedSessionId: sid,
+          historyError: null,
         });
         stickToBottomRef.current = true;
         setTimeout(() => scrollToBottom(), 0);
@@ -200,6 +204,7 @@ export function useChatStream({
         chatSessionStore.patchSession(sid, {
           messages: [],
           loadedSessionId: sid,
+          historyError: "Failed to load this chat history. Refresh the page or try again.",
         });
         // History fetch failed — open the SSE anyway so live events
         // still flow, but use seq=0 instead of -1 so we don't trigger a
@@ -525,6 +530,7 @@ export function useChatStream({
     messages,
     sending,
     loadedSessionId,
+    historyError,
     todoItems,
     todoVisible,
     subagentProgress,

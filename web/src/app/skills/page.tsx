@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Button } from "@/components/ui/button";
+import Link from "next/link";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
   AlertDialog,
@@ -16,23 +17,21 @@ import {
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Sparkles, Trash2, Download, Search, Loader2, Check, Settings, Upload, Files, Info } from "lucide-react";
+import { Sparkles, Trash2, Download, Loader2, Check, Settings, Upload, Files, Info } from "lucide-react";
 import {
   getSkills,
+  getUserSkills,
   deleteSkill,
-  searchSkills,
-  installSkill,
+  deleteUserSkill,
   uploadSkill,
   getConfig,
+  getMe,
   type SkillInfo,
-  type InstallSkillRequest,
-  type SkillSearchResult,
+  type SkillInstallScope,
 } from "@/lib/api";
 import { ConfigureSkillDialog, type SkillEntryView } from "@/components/configure-skill-dialog";
 import { useLocale } from "@/i18n";
@@ -41,9 +40,9 @@ export default function SkillsPage() {
   const { t } = useLocale();
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [loading, setLoading] = useState(true);
-  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
-  const [installOpen, setInstallOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<SkillInfo | null>(null);
   const [configureTarget, setConfigureTarget] = useState<SkillInfo | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
   // Per-skill saved entries (apiKey/env values come back masked from
   // GET /api/config — the dialog renders them as placeholders so the
   // user can tell something is configured, and POST preserves any field
@@ -63,11 +62,17 @@ export default function SkillsPage() {
   const fetchSkills = () => {
     setLoading(true);
     Promise.all([
+      getUserSkills().catch(() => [] as SkillInfo[]),
       getSkills().catch(() => [] as SkillInfo[]),
       getConfig().catch(() => null),
+      getMe().catch(() => null),
     ])
-      .then(([list, cfg]) => {
-        setSkills(list);
+      .then(([userList, globalList, cfg, me]) => {
+        setIsAdmin(me?.user?.role === "super_admin");
+        setSkills([
+          ...(userList || []).map((skill) => ({ ...skill, scope: "user" as const })),
+          ...(globalList || []).map((skill) => ({ ...skill, scope: "global" as const })),
+        ]);
         const entries =
           (cfg?.skills as { entries?: Record<string, SkillEntryView> } | undefined)?.entries || {};
         setSkillEntries(entries);
@@ -86,7 +91,11 @@ export default function SkillsPage() {
 
   const handleDelete = async () => {
     if (!deleteTarget) return;
-    await deleteSkill(deleteTarget);
+    if (deleteTarget.scope === "global") {
+      await deleteSkill(deleteTarget.name);
+    } else {
+      await deleteUserSkill(deleteTarget.name);
+    }
     setDeleteTarget(null);
     fetchSkills();
   };
@@ -121,9 +130,8 @@ export default function SkillsPage() {
     setUploading(true);
     setUploadError(null);
     try {
-      // No agentId here → backend installs to the global skills dir.
-      // The connect handler enforces admin auth for global installs.
-      const resp = await uploadSkill(uploadFile);
+      const scope: SkillInstallScope = isAdmin ? "global" : "user";
+      const resp = await uploadSkill(uploadFile, undefined, undefined, scope);
       if (!resp.ok) {
         setUploadError(resp.error || "upload failed");
         return;
@@ -153,10 +161,10 @@ export default function SkillsPage() {
             <Upload className="h-4 w-4 mr-2" />
             {t("skills.uploadSkills")}
           </Button>
-          <Button onClick={() => setInstallOpen(true)}>
+          <Link href="/skillhub/" className={buttonVariants()}>
             <Download className="h-4 w-4 mr-2" />
             {t("skills.installSkill")}
-          </Button>
+          </Link>
         </div>
       </div>
 
@@ -192,12 +200,12 @@ export default function SkillsPage() {
                   </div>
                   <div>
                     <p className="text-sm font-medium">{skill.name}</p>
-                    <Badge
-                      variant="outline"
-                      className="mt-1 text-[10px]"
-                    >
-                      {skill.type || "skill"}
-                    </Badge>
+                    <div className="mt-1 flex flex-wrap items-center gap-1">
+                      <ScopeBadge scope={skill.scope} />
+                      <Badge variant="outline" className="text-[10px]">
+                        {skill.type || "skill"}
+                      </Badge>
+                    </div>
                   </div>
                 </div>
                 <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
@@ -210,14 +218,16 @@ export default function SkillsPage() {
                   >
                     <Settings className="h-3.5 w-3.5" />
                   </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                    onClick={() => setDeleteTarget(skill.name)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
+                  {skill.scope !== "global" || isAdmin ? (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                      onClick={() => setDeleteTarget(skill)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  ) : null}
                 </div>
               </div>
               <p className="text-sm text-muted-foreground line-clamp-2">
@@ -353,7 +363,11 @@ export default function SkillsPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>Remove Skill</AlertDialogTitle>
             <AlertDialogDescription>
-              Remove <strong>{deleteTarget}</strong> from installed skills?
+              Remove <strong>{deleteTarget?.name}</strong> from{" "}
+              {deleteTarget?.scope === "global"
+                ? t("agent.skills.scopeGlobal")
+                : t("agent.skills.scopeUser")}{" "}
+              installed skills?
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -367,16 +381,6 @@ export default function SkillsPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-
-      <InstallSkillDialog
-        open={installOpen}
-        onOpenChange={setInstallOpen}
-        onInstalled={() => {
-          setInstallOpen(false);
-          fetchSkills();
-        }}
-        installedNames={new Set(skills.map((s) => s.name))}
-      />
 
       <ConfigureSkillDialog
         skill={configureTarget}
@@ -397,197 +401,24 @@ function isSkillEntryConfigured(entry?: SkillEntryView) {
   return Object.values(entry.env || {}).some((value) => value.trim() !== "");
 }
 
-function InstallSkillDialog({
-  open,
-  onOpenChange,
-  onInstalled,
-  installedNames,
-}: {
-  open: boolean;
-  onOpenChange: (v: boolean) => void;
-  onInstalled: () => void;
-  installedNames: Set<string>;
-}) {
-  const [query, setQuery] = useState("");
-  const [results, setResults] = useState<SkillSearchResult[]>([]);
-  const [searching, setSearching] = useState(false);
-  const [installingId, setInstallingId] = useState<string | null>(null);
-  const [installError, setInstallError] = useState<string | null>(null);
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    if (!open) {
-      setQuery("");
-      setResults([]);
-      setInstallError(null);
-    }
-  }, [open]);
-
-  useEffect(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    if (!open) return;
-    if (!query.trim()) {
-      setResults([]);
-      setSearching(false);
-      return;
-    }
-    setSearching(true);
-    debounceRef.current = setTimeout(() => {
-      searchSkills(query)
-        .then((r) => setResults(r))
-        .catch(() => setResults([]))
-        .finally(() => setSearching(false));
-    }, 300);
-    return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-    };
-  }, [query, open]);
-
-  // Show at most 20 results; the API returns up to 100, most are low-signal.
-  const visible = useMemo(() => results.slice(0, 20), [results]);
-
-  const handleInstall = async (r: SkillSearchResult) => {
-    setInstallError(null);
-    setInstallingId(r.id);
-    try {
-      const resp = await installSkill(buildInstallRequest(r));
-      if (!resp.ok) {
-        setInstallError(resp.error || "install failed");
-        return;
-      }
-      onInstalled();
-    } catch (e) {
-      setInstallError(e instanceof Error ? e.message : "install failed");
-    } finally {
-      setInstallingId(null);
-    }
-  };
-
+function ScopeBadge({ scope }: { scope?: SkillInfo["scope"] }) {
+  const { t } = useLocale();
+  if (!scope) return null;
+  const label =
+    scope === "global"
+      ? t("agent.skills.scopeGlobal")
+      : scope === "user"
+        ? t("agent.skills.scopeUser")
+        : t("agent.skills.scopeAgent");
+  const tone =
+    scope === "global"
+      ? "border-zinc-500/40 text-zinc-400"
+      : scope === "user"
+        ? "border-blue-500/40 text-blue-400"
+        : "border-violet-500/40 text-violet-400";
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>Install Skill</DialogTitle>
-          <DialogDescription>
-            Search the configured skill registry. Installs land in{" "}
-            <code className="font-mono text-xs">~/.fastclaw/skills/</code> and
-            become available to every agent.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground/70" />
-          <Input
-            autoFocus
-            placeholder="pdf, translation, web scraping…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            className="pl-9"
-          />
-        </div>
-
-        <div className="min-h-[240px] max-h-[420px] overflow-y-auto -mx-1 px-1">
-          {!query.trim() ? (
-            <div className="flex flex-col items-center justify-center py-12 text-center">
-              <Sparkles className="h-8 w-8 text-muted-foreground/40 mb-3" />
-              <p className="text-sm text-muted-foreground">
-                Start typing to search the skill registry
-              </p>
-            </div>
-          ) : searching ? (
-            <div className="space-y-2 py-2">
-              {[1, 2, 3].map((i) => (
-                <Skeleton key={i} className="h-14" />
-              ))}
-            </div>
-          ) : visible.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-10 text-center">
-              <p className="text-sm text-muted-foreground mb-1">
-                No skills found for{" "}
-                <strong className="text-foreground">{query}</strong>
-              </p>
-              <p className="text-xs text-muted-foreground/70 max-w-sm">
-                Ask one of your agents to build a custom skill with the{" "}
-                <code className="font-mono">skill-creator</code> skill — it
-                will scaffold and iterate a new skill for you.
-              </p>
-            </div>
-          ) : (
-            <>
-              <p className="text-[10px] uppercase tracking-wider text-muted-foreground/70 mb-1.5 px-1">
-                Results from skill registry
-              </p>
-              <div className="space-y-1.5 py-1">
-                {visible.map((r) => {
-                  const already = installedNames.has(r.skillId);
-                  const busy = installingId === r.id;
-                  return (
-                    <div
-                      key={r.id}
-                      className="flex items-center gap-3 rounded-md border border-border bg-card p-3 hover:bg-muted/40 transition-colors"
-                    >
-                      <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 shrink-0">
-                        <Sparkles className="h-4 w-4 text-primary" />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <p className="text-sm font-medium truncate">
-                            {r.name || r.skillId}
-                          </p>
-                          {r.installs > 0 && (
-                            <span className="text-[10px] text-muted-foreground">
-                              {r.installs.toLocaleString()} downloads
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-muted-foreground truncate">
-                          {r.description || r.name || r.source}
-                        </p>
-                      </div>
-                      <Button
-                        size="sm"
-                        variant={already ? "outline" : "default"}
-                        disabled={already || busy}
-                        onClick={() => handleInstall(r)}
-                      >
-                        {already ? (
-                          <><Check className="h-3.5 w-3.5 mr-1.5" /> Installed</>
-                        ) : busy ? (
-                          <><Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> Installing…</>
-                        ) : (
-                          "Install"
-                        )}
-                      </Button>
-                    </div>
-                  );
-                })}
-              </div>
-            </>
-          )}
-        </div>
-
-        {installError && (
-          <p className="text-xs text-destructive break-all">
-            {installError}
-          </p>
-        )}
-      </DialogContent>
-    </Dialog>
+    <Badge variant="outline" className={`text-[10px] ${tone}`}>
+      {label}
+    </Badge>
   );
-}
-
-function buildInstallRequest(r: SkillSearchResult): InstallSkillRequest {
-  if (r.source === "skillhub") {
-    return { source: "skillhub", name: r.id, version: r.version };
-  }
-  if (r.source && r.skillId) {
-    return {
-      source: "skills.sh",
-      name: r.id || r.skillId,
-      skillId: r.skillId,
-      repo: r.source,
-      version: r.version,
-    };
-  }
-  return { source: "auto", name: r.skillId || r.id, version: r.version };
 }

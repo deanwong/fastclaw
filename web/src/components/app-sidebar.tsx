@@ -53,7 +53,7 @@ import { routePath } from "@/lib/base-path";
 // the sidebar showing the platform nav for /agents/<id>/project/...
 function extractAgentId(pathname: string): string | null {
   const match = pathname.match(
-    /^\/agents\/([^/]+)\/(chat|customize|skills|models|sessions|channels|chats|scheduler|project)/,
+    /^\/agents\/([^/]+)\/(chat|customize|skills|skillhub|models|sessions|channels|chats|scheduler|project)/,
   );
   return match ? match[1] : null;
 }
@@ -88,15 +88,18 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
 
   const USER_AGENT_GROUP: NavItem[] = [
     { title: t("nav.agents"), url: "/agents/", icon: BotIcon },
+    { title: t("nav.skillHub"), url: "/skillhub/", icon: SparklesIcon },
+    { title: t("nav.skills"), url: "/skills/", icon: SparklesIcon },
     { title: t("nav.models"), url: "/models/", icon: BrainIcon },
     { title: t("nav.groups"), url: "/groups/", icon: UsersRoundIcon },
   ];
 
   const ADMIN_AGENT_GROUP: NavItem[] = [
     { title: t("nav.agents"), url: "/agents/", icon: BotIcon },
+    { title: t("nav.skillHub"), url: "/skillhub/", icon: SparklesIcon },
+    { title: t("nav.skills"), url: "/skills/", icon: SparklesIcon },
     { title: t("nav.models"), url: "/models/", icon: BrainIcon },
     { title: t("nav.groups"), url: "/groups/", icon: UsersRoundIcon },
-    { title: t("nav.skills"), url: "/skills/", icon: SparklesIcon },
     { title: t("nav.tools"), url: "/tools/", icon: WrenchIcon },
   ];
 
@@ -113,7 +116,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
 
   const AGENT_NAV_ITEMS: NavItem[] = [
     {
-      title: t("nav.newChat"),
+      title: t("nav.newTask"),
       url: `/agents/${activeAgentId}/chat/`,
       icon: PlusIcon,
       active: (() => {
@@ -121,6 +124,11 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
         const onNewChatRoute = currentPath === base || currentPath === `${base}/`;
         return onNewChatRoute && !hasOpenSession;
       })(),
+    },
+    {
+      title: t("nav.skillHub"),
+      url: `/agents/${activeAgentId}/skillhub/`,
+      icon: SparklesIcon,
     },
   ];
   const [status, setStatus] = React.useState<StatusResponse | null>(null);
@@ -317,8 +325,8 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
       <SidebarContent>
         {activeAgentId ? (
           <NavMain
-            label={t("nav.agentGroup")}
             items={AGENT_NAV_ITEMS}
+            size="lg"
           />
         ) : (
           <>

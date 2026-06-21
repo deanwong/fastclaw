@@ -151,6 +151,10 @@ export interface ChatMessageListProps {
   heroTitle: string;
   /** Whether to show the empty-state hero (no messages yet) */
   isEmpty: boolean;
+  /** Existing session history is loading; do not show the new-chat empty state. */
+  isLoading?: boolean;
+  /** Existing session history failed to load. */
+  error?: string | null;
   stickToBottomRef: RefObject<boolean>;
   onCopy: (msg: ChatMessage) => void;
   onRetry: (msg: ChatMessage) => void;
@@ -176,6 +180,8 @@ export const ChatMessageList = memo(function ChatMessageList({
   formatTime,
   heroTitle,
   isEmpty,
+  isLoading = false,
+  error = null,
   stickToBottomRef,
   onCopy,
   onRetry,
@@ -327,6 +333,30 @@ export const ChatMessageList = memo(function ChatMessageList({
       projectId,
     ],
   );
+
+  if (isLoading) {
+    return (
+      <div className="flex h-full items-center justify-center px-4">
+        <div className="w-full max-w-3xl space-y-4" aria-hidden="true">
+          <div className="h-4 w-28 rounded bg-muted" />
+          <div className="h-20 w-3/4 rounded-lg bg-muted/60" />
+          <div className="ml-auto h-14 w-2/3 rounded-lg bg-muted/40" />
+          <div className="h-24 w-4/5 rounded-lg bg-muted/60" />
+        </div>
+        <span className="sr-only">Loading chat history</span>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="flex h-full items-center justify-center px-4">
+        <div className="max-w-md rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          {error}
+        </div>
+      </div>
+    );
+  }
 
   if (isEmpty) {
     // Empty state: show centered hero title, no list.

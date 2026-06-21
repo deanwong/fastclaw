@@ -22,6 +22,7 @@ import (
 
 var (
 	installFromSkillHub = skills.InstallFromSkillHub
+	skillHubDetail      = skills.SkillHubDetail
 	installFromGitHub   = skills.InstallFromGitHubRepo
 	installFromClawHub  = skills.InstallFromClawHub
 	searchSkillsSh      = skills.SearchSkillsSh
@@ -36,13 +37,16 @@ var (
 //	  "name":    "<skill slug / folder name>",
 //	  "skillId": "<skills.sh folder id>" (optional, internet registry mode only),
 //	  "repo":    "owner/repo"  (github; also skills.sh source when skillId is set),
+//	  "scope":   "agent" | "user" | "global" (optional; defaults to
+//	                           "agent" when agent is set, otherwise "global"
+//	                           for backward compatibility),
 //	  "agent":  "<agent-id>"  (optional; if set, install into the agent's own
-//	                           skills dir and hot-reload it; otherwise install
-//	                           globally — admin only)
+//	                           skills dir and hot-reload it)
 //	}
 //
-// Global installs (no `agent`) require the local/admin user — cloud users
-// cannot modify shared skills through this endpoint.
+// Global installs require the local/admin user — cloud users cannot modify
+// shared skills through this endpoint. User installs land in the caller's
+// per-user skill bucket.
 func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Source  string `json:"source"`
@@ -50,6 +54,7 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 		Skill   string `json:"skill"` // legacy alias for "name"
 		SkillID string `json:"skillId"`
 		Repo    string `json:"repo"`
+		Scope   string `json:"scope"`
 		Agent   string `json:"agent"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -64,15 +69,11 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.authorizeSkillInstallTarget(w, r, req.Agent) {
+	target, ok := s.resolveSkillInstallTarget(w, r, req.Scope, req.Agent)
+	if !ok {
 		return
 	}
-	targetDir, err := resolveInstallTarget(r, req.Agent)
-	if err != nil {
-		jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	stageDir, cleanup, err := createSkillStageDir(targetDir)
+	stageDir, cleanup, err := createSkillStageDir(target.dir)
 	if err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -87,7 +88,7 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	result, err := runInstall(r.Context(), req.Source, req.Name, req.SkillID, req.Repo, workcode, targetDir)
+	result, err := runInstall(r.Context(), req.Source, req.Name, req.SkillID, req.Repo, workcode, stageDir)
 	if err != nil {
 		slog.Warn("skill install failed",
 			"source", req.Source, "name", req.Name, "skillId", req.SkillID,
@@ -96,7 +97,7 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	committed, err := commitStagedSkill(targetDir, result.Name, stageDir)
+	committed, err := commitStagedSkill(target.dir, result.Name, stageDir)
 	if err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -106,11 +107,7 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 	// after the local swap succeeds. If publish fails, restore the old local
 	// tree before returning so the agent does not observe a half-upgrade.
 	if s.workspaceStore != nil && result != nil && result.Name != "" {
-		owner := req.Agent
-		if owner == "" {
-			owner = skills.GlobalSkillOwner
-		}
-		if _, uerr := skills.PublishSkillBundle(r.Context(), s.workspaceStore, owner, result.Name, targetDir, skills.BundleSource{Type: result.Source, Version: result.Version}); uerr != nil {
+		if _, uerr := skills.PublishSkillBundle(r.Context(), s.workspaceStore, target.owner, result.Name, target.dir, skills.BundleSource{Type: result.Source, Version: result.Version}); uerr != nil {
 			errMsg := "publish skill bundle: " + uerr.Error()
 			if rerr := committed.Rollback(); rerr != nil {
 				errMsg += "; local rollback failed: " + rerr.Error()
@@ -124,75 +121,143 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 	}
 	result.InstalledAt = committed.FinalDir
 
-	if req.Agent != "" {
-		if ag := s.resolveAgent(r, req.Agent); ag != nil {
+	if target.scope == skillInstallScopeAgent {
+		if ag := s.resolveAgent(r, target.agentID); ag != nil {
 			ag.ReloadWorkspaceFiles()
 		}
 	}
 
 	slog.Info("skill installed",
 		"source", result.Source, "name", result.Name,
-		"version", result.Version, "path", result.InstalledAt, "agent", req.Agent)
+		"version", result.Version, "path", result.InstalledAt,
+		"scope", target.scope, "agent", target.agentID, "user", target.userID)
 	jsonResponse(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"source":      result.Source,
 		"name":        result.Name,
 		"version":     result.Version,
 		"installedAt": result.InstalledAt,
+		"scope":       target.scope,
 		"files":       result.FilesWritten,
 	})
 }
 
-// authorizeSkillInstallTarget enforces the mutation and target-scope rules
-// shared by registry installs and zip uploads.
-func (s *Server) authorizeSkillInstallTarget(w http.ResponseWriter, r *http.Request, agentID string) bool {
+const (
+	skillInstallScopeAgent  = "agent"
+	skillInstallScopeUser   = "user"
+	skillInstallScopeGlobal = "global"
+)
+
+type setupSkillInstallTarget struct {
+	scope   string
+	dir     string
+	owner   string
+	agentID string
+	userID  string
+}
+
+// resolveSkillInstallTarget enforces the mutation and target-scope rules
+// shared by registry installs and zip uploads, then returns the local disk
+// directory and workspace-store owner namespace for the requested scope.
+func (s *Server) resolveSkillInstallTarget(w http.ResponseWriter, r *http.Request, requestedScope, agentID string) (setupSkillInstallTarget, bool) {
 	if !s.requireWritable(w, r) {
-		return false
+		return setupSkillInstallTarget{}, false
 	}
-	if agentID != "" {
-		// Owner-only — Identity.CanAccessAgent is a deferred-true for
-		// session callers, so without an explicit owner check anyone
-		// could push a skill into anyone else's agent home dir.
-		return s.requireAgentOwner(w, r, agentID) != nil
+
+	scope, err := normalizeSkillInstallScope(requestedScope, agentID)
+	if err != nil {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return setupSkillInstallTarget{}, false
 	}
+
 	ident, ok := auth.FromContext(r.Context())
 	if !ok {
 		jsonResponse(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "unauthorized"})
-		return false
+		return setupSkillInstallTarget{}, false
 	}
-	if !ident.CanAdminPlatform() {
-		jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": "platform admin required"})
-		return false
-	}
-	return true
-}
 
-// resolveInstallTarget picks the target directory for an install. Authorization
-// happens before this helper is called: agent installs are owner-only; global
-// installs are platform-admin-only.
-func resolveInstallTarget(r *http.Request, agentID string) (string, error) {
-	if agentID != "" {
+	switch scope {
+	case skillInstallScopeAgent:
+		// Owner-only — Identity.CanAccessAgent is a deferred-true for
+		// session callers, so without an explicit owner check anyone
+		// could push a skill into anyone else's agent home dir.
+		if s.requireAgentOwner(w, r, agentID) == nil {
+			return setupSkillInstallTarget{}, false
+		}
 		// agents.id is globally unique, so the home dir doesn't need a
 		// user namespace — owner check happens upstream of this call.
 		homePath, err := config.AgentHomeDir(agentID)
 		if err != nil {
-			return "", fmt.Errorf("resolve agent home: %w", err)
+			jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": fmt.Sprintf("resolve agent home: %v", err)})
+			return setupSkillInstallTarget{}, false
 		}
 		dir := filepath.Join(homePath, "skills")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return "", fmt.Errorf("create agent skills dir: %w", err)
+			jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": fmt.Sprintf("create agent skills dir: %v", err)})
+			return setupSkillInstallTarget{}, false
 		}
-		return dir, nil
+		return setupSkillInstallTarget{scope: scope, dir: dir, owner: agentID, agentID: agentID}, true
+
+	case skillInstallScopeUser:
+		uid := ident.EffectiveUserID()
+		if uid == "" {
+			jsonResponse(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "unauthorized"})
+			return setupSkillInstallTarget{}, false
+		}
+		home, err := config.HomeDir()
+		if err != nil {
+			jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return setupSkillInstallTarget{}, false
+		}
+		dir := filepath.Join(home, "users", uid, "skills")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return setupSkillInstallTarget{}, false
+		}
+		return setupSkillInstallTarget{scope: scope, dir: dir, owner: skills.UserSkillOwner(uid), userID: uid}, true
+
+	case skillInstallScopeGlobal:
+		if !ident.CanAdminPlatform() {
+			jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": "platform admin required"})
+			return setupSkillInstallTarget{}, false
+		}
+		home, err := config.HomeDir()
+		if err != nil {
+			jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return setupSkillInstallTarget{}, false
+		}
+		dir := filepath.Join(home, "skills")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return setupSkillInstallTarget{}, false
+		}
+		return setupSkillInstallTarget{scope: scope, dir: dir, owner: skills.GlobalSkillOwner}, true
+
+	default:
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid skill install scope"})
+		return setupSkillInstallTarget{}, false
 	}
-	home, err := config.HomeDir()
-	if err != nil {
-		return "", err
+}
+
+func normalizeSkillInstallScope(requestedScope, agentID string) (string, error) {
+	scope := strings.TrimSpace(strings.ToLower(requestedScope))
+	if scope == "" {
+		if strings.TrimSpace(agentID) != "" {
+			return skillInstallScopeAgent, nil
+		}
+		return skillInstallScopeGlobal, nil
 	}
-	dir := filepath.Join(home, "skills")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
+	switch scope {
+	case skillInstallScopeAgent:
+		if strings.TrimSpace(agentID) == "" {
+			return "", fmt.Errorf("agent scope requires agent")
+		}
+		return scope, nil
+	case skillInstallScopeUser, skillInstallScopeGlobal:
+		return scope, nil
+	default:
+		return "", fmt.Errorf("invalid skill install scope %q", requestedScope)
 	}
-	return dir, nil
 }
 
 // runInstall dispatches to the configured skill registry.
@@ -286,9 +351,10 @@ func (s *Server) skillHubWorkcodeForUser(ctx context.Context, userID string) (st
 
 // handleUploadSkill installs a skill from a user-supplied .zip file.
 // Multipart POST: field `file` is the zip; optional `name` form field
-// overrides the inferred skill folder name. Optional `?agent=<id>` query
-// param scopes the install to one agent's home (same auth + target rules
-// as handleInstallSkill).
+// overrides the inferred skill folder name. Optional `?scope=agent|user|global`
+// and `?agent=<id>` query params choose the same auth + target rules as
+// handleInstallSkill. Omitting both remains a global upload for backward
+// compatibility.
 //
 // Layout assumptions:
 //   - Zip with a single common top-level directory (e.g. `my-skill/...`):
@@ -305,7 +371,9 @@ func (s *Server) skillHubWorkcodeForUser(ctx context.Context, userID string) (st
 func (s *Server) handleUploadSkill(w http.ResponseWriter, r *http.Request) {
 	const maxUploadSize = 64 << 20 // 64 MiB
 	agentID := r.URL.Query().Get("agent")
-	if !s.authorizeSkillInstallTarget(w, r, agentID) {
+	scope := r.URL.Query().Get("scope")
+	target, ok := s.resolveSkillInstallTarget(w, r, scope, agentID)
+	if !ok {
 		return
 	}
 
@@ -325,12 +393,7 @@ func (s *Server) handleUploadSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	targetDir, err := resolveInstallTarget(r, agentID)
-	if err != nil {
-		jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	stageDir, cleanup, err := createSkillStageDir(targetDir)
+	stageDir, cleanup, err := createSkillStageDir(target.dir)
 	if err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -486,18 +549,14 @@ func (s *Server) handleUploadSkill(w http.ResponseWriter, r *http.Request) {
 		files = append(files, clean)
 	}
 
-	committed, err := commitStagedSkill(targetDir, skillName, stageDir)
+	committed, err := commitStagedSkill(target.dir, skillName, stageDir)
 	if err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 
 	if s.workspaceStore != nil {
-		owner := agentID
-		if owner == "" {
-			owner = skills.GlobalSkillOwner
-		}
-		if _, uerr := skills.PublishSkillBundle(r.Context(), s.workspaceStore, owner, skillName, targetDir, skills.BundleSource{Type: "upload"}); uerr != nil {
+		if _, uerr := skills.PublishSkillBundle(r.Context(), s.workspaceStore, target.owner, skillName, target.dir, skills.BundleSource{Type: "upload"}); uerr != nil {
 			errMsg := "publish skill bundle: " + uerr.Error()
 			if rerr := committed.Rollback(); rerr != nil {
 				errMsg += "; local rollback failed: " + rerr.Error()
@@ -509,19 +568,21 @@ func (s *Server) handleUploadSkill(w http.ResponseWriter, r *http.Request) {
 	if err := committed.Finalize(); err != nil {
 		slog.Warn("remove previous skill backup failed", "skill", skillName, "path", committed.backupDir, "error", err)
 	}
-	if agentID != "" {
-		if ag := s.resolveAgent(r, agentID); ag != nil {
+	if target.scope == skillInstallScopeAgent {
+		if ag := s.resolveAgent(r, target.agentID); ag != nil {
 			ag.ReloadWorkspaceFiles()
 		}
 	}
 
 	slog.Info("skill uploaded",
-		"name", skillName, "agent", agentID, "files", len(files), "path", committed.FinalDir)
+		"name", skillName, "scope", target.scope, "agent", target.agentID,
+		"user", target.userID, "files", len(files), "path", committed.FinalDir)
 	jsonResponse(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"source":      "upload",
 		"name":        skillName,
 		"installedAt": committed.FinalDir,
+		"scope":       target.scope,
 		"files":       files,
 	})
 }
@@ -781,4 +842,107 @@ func (s *Server) handleSearchSkills(w http.ResponseWriter, r *http.Request) {
 	default:
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "unsupported source; use auto or skillssh"})
 	}
+}
+
+// handleSkillDetail returns one registry record by id/name. SkillHub has a
+// native detail endpoint; skills.sh does not, so in internet mode we search
+// and pick the exact matching result.
+// GET /api/skills/detail?source=auto&id=...&skillId=...&name=...&version=...
+func (s *Server) handleSkillDetail(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	source := q.Get("source")
+	if source == "" {
+		source = "auto"
+	}
+	id := firstNonEmptyString(q.Get("id"), q.Get("name"), q.Get("skillId"))
+	version := q.Get("version")
+	if id == "" {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "id, name, or skillId required"})
+		return
+	}
+
+	if skills.UseSkillHubRegistry() {
+		switch source {
+		case "skillhub", "auto", "":
+		default:
+			jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "unsupported source; use skillhub"})
+			return
+		}
+		workcode, err := s.skillHubWorkcodeForRequest(r)
+		if err != nil {
+			jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		detail, err := skillHubDetail(r.Context(), id, version, workcode)
+		if err != nil {
+			slog.Warn("skillhub detail failed", "id", id, "version", version, "error", err)
+			jsonResponse(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		jsonResponse(w, http.StatusOK, map[string]any{"ok": true, "source": "skillhub", "skill": detail})
+		return
+	}
+
+	switch source {
+	case "auto", "skillssh", "skills.sh", "":
+		query := firstNonEmptyString(q.Get("skillId"), q.Get("name"), q.Get("id"))
+		results, err := searchSkillsSh(query)
+		if err != nil {
+			slog.Warn("skills.sh detail search failed", "query", query, "error", err)
+			jsonResponse(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		pick := pickSkillsShDetail(results, q.Get("id"), q.Get("skillId"), q.Get("name"), q.Get("repo"))
+		if pick == nil {
+			jsonResponse(w, http.StatusNotFound, map[string]any{"ok": false, "error": "skill not found"})
+			return
+		}
+		detail := skills.SkillHubResult{
+			ID:       pick.ID,
+			SkillID:  pick.SkillID,
+			Name:     pick.Name,
+			Source:   pick.Source,
+			Installs: pick.Installs,
+		}
+		jsonResponse(w, http.StatusOK, map[string]any{"ok": true, "source": "skillssh", "skill": detail})
+	default:
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "unsupported source; use auto or skillssh"})
+	}
+}
+
+func pickSkillsShDetail(results []skills.SkillsShResult, id, skillID, name, repo string) *skills.SkillsShResult {
+	if len(results) == 0 {
+		return nil
+	}
+	id = strings.TrimSpace(id)
+	skillID = strings.TrimSpace(skillID)
+	name = strings.TrimSpace(name)
+	repo = strings.TrimSpace(repo)
+	for i := range results {
+		r := &results[i]
+		if id != "" && r.ID == id {
+			return r
+		}
+		if skillID != "" && r.SkillID == skillID {
+			if repo == "" || r.Source == repo {
+				return r
+			}
+		}
+		if name != "" && strings.EqualFold(r.Name, name) {
+			if repo == "" || r.Source == repo {
+				return r
+			}
+		}
+	}
+	query := firstNonEmptyString(skillID, name, id)
+	return skills.PickSkillsShExact(results, query)
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }

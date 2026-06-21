@@ -20,7 +20,6 @@ interface AuthGuardProps {
 // requires super_admin and that gate lives inside the create handler).
 const ADMIN_PATH_PREFIXES = [
   "/admin/",
-  "/skills",
   "/providers",
   "/channels",
   "/channels-config",
