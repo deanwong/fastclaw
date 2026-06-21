@@ -38,8 +38,8 @@ func (l *Feishu) newLongConnEventDispatcher() *dispatcher.EventDispatcher {
 	// encryptKey) are HTTP-mode concerns — the WS transport carries
 	// no signature/encryption, so empty strings are correct.
 	return dispatcher.NewEventDispatcher("", "").
-		OnP2MessageReceiveV1(func(_ context.Context, ev *larkim.P2MessageReceiveV1) error {
-			l.dispatchInbound(sdkEventToInternal(ev))
+		OnP2MessageReceiveV1(func(ctx context.Context, ev *larkim.P2MessageReceiveV1) error {
+			l.dispatchInbound(ctx, sdkEventToInternal(ev))
 			return nil
 		}).
 		OnP2MessageReadV1(func(_ context.Context, _ *larkim.P2MessageReadV1) error {

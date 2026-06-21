@@ -398,7 +398,7 @@ func (l *Feishu) HandleWebhook(body []byte) (responseBody []byte, status int, er
 		if err := json.Unmarshal(env.Event, &ev); err != nil {
 			return nil, http.StatusBadRequest, fmt.Errorf("parse event: %w", err)
 		}
-		l.dispatchInbound(ev)
+		l.dispatchInbound(context.Background(), ev)
 	default:
 		// Unknown event_type — ack with 200 so Feishu doesn't retry, but
 		// log so misconfigured subscriptions are visible.
@@ -407,30 +407,42 @@ func (l *Feishu) HandleWebhook(body []byte) (responseBody []byte, status int, er
 	return []byte(`{"ok":true}`), http.StatusOK, nil
 }
 
-// dispatchInbound translates a Feishu message event into a
-// bus.InboundMessage. Drops self-sent messages (sender_type != "user")
-// and non-text messages. Feishu's `content` is a JSON-encoded string
-// inside the event JSON — `{"text":"hello"}` — which we have to
-// re-decode separately.
-func (l *Feishu) dispatchInbound(ev feishuMessageEvent) {
+// dispatchInbound translates a Feishu message event into a bus.InboundMessage.
+// Feishu's `content` is a JSON-encoded string inside the event JSON —
+// `{"text":"hello"}` for text, `{"image_key":"..."}` for image.
+func (l *Feishu) dispatchInbound(ctx context.Context, ev feishuMessageEvent) {
 	if ev.Sender.SenderType != "user" {
 		return
 	}
-	if ev.Message.MessageType != "text" {
-		// We support only text in V1. Feishu's "post" / "image" / "file"
-		// types each have their own content shape; defer until users ask.
+
+	var text string
+	var attachments []bus.MediaItem
+	switch ev.Message.MessageType {
+	case "text":
+		var content struct {
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal([]byte(ev.Message.Content), &content); err != nil {
+			slog.Debug("feishu content parse failed", "error", err)
+			return
+		}
+		text = content.Text
+	case "image":
+		item, err := l.resolveImageAttachment(ctx, ev)
+		if err != nil {
+			slog.Warn("feishu image message skipped",
+				"account", l.accountID, "message_id", ev.Message.MessageID, "error", err)
+			return
+		}
+		attachments = []bus.MediaItem{item}
+	default:
+		// Feishu's "post" / "file" types each have their own content
+		// shape; defer until users ask.
 		slog.Debug("feishu non-text message skipped",
 			"account", l.accountID, "type", ev.Message.MessageType)
 		return
 	}
-	var content struct {
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal([]byte(ev.Message.Content), &content); err != nil {
-		slog.Debug("feishu content parse failed", "error", err)
-		return
-	}
-	if content.Text == "" {
+	if text == "" && len(attachments) == 0 {
 		return
 	}
 
@@ -450,18 +462,20 @@ func (l *Feishu) dispatchInbound(ev feishuMessageEvent) {
 		"account", l.accountID,
 		"from", ev.Sender.SenderID.OpenID,
 		"chat", ev.Message.ChatID,
-		"len", len(content.Text),
+		"len", len(text),
+		"attachments", len(attachments),
 		"mentions", feishuMentionNames(ev))
 
 	l.bus.Inbound <- bus.InboundMessage{
-		Channel:   "feishu",
-		AccountID: l.accountID,
-		ChatID:    ev.Message.ChatID,
-		UserID:    ev.Sender.SenderID.OpenID,
-		MessageID: msgID,
-		Text:      content.Text,
-		PeerKind:  peerKind,
-		Mentions:  feishuMentionNames(ev),
+		Channel:     "feishu",
+		AccountID:   l.accountID,
+		ChatID:      ev.Message.ChatID,
+		UserID:      ev.Sender.SenderID.OpenID,
+		MessageID:   msgID,
+		Text:        text,
+		PeerKind:    peerKind,
+		Mentions:    feishuMentionNames(ev),
+		Attachments: attachments,
 	}
 }
 

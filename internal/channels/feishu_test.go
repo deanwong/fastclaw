@@ -2,7 +2,10 @@ package channels
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -95,6 +98,110 @@ func TestFeishuLongConnIgnoresMessageReadEvent(t *testing.T) {
 	case got := <-mb.Inbound:
 		t.Fatalf("message_read produced inbound message: %#v", got)
 	default:
+	}
+}
+
+func TestFeishuWebhookImageBuildsAttachment(t *testing.T) {
+	mb := bus.New()
+	ch, err := NewFeishu("cli_test", "secret", "verify-token", "", false, "cli_test", mb)
+	if err != nil {
+		t.Fatalf("NewFeishu: %v", err)
+	}
+	ch.accessTok = "tenant-token"
+	ch.accessTokExp = time.Now().Add(time.Hour)
+
+	imageBytes, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=")
+	if err != nil {
+		t.Fatalf("decode png: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tenant-token" {
+			t.Errorf("Authorization = %q, want bearer token", r.Header.Get("Authorization"))
+			http.Error(w, "bad auth", http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Query().Get("type") != "image" {
+			t.Errorf("type query = %q, want image", r.URL.Query().Get("type"))
+			http.Error(w, "bad type", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Disposition", `attachment; filename="photo.png"`)
+		_, _ = w.Write(imageBytes)
+	}))
+	defer srv.Close()
+
+	oldURL := feishuMessageResourceURL
+	feishuMessageResourceURL = func(messageID, fileKey string) string {
+		if messageID != "om_image_1" {
+			t.Fatalf("messageID = %q, want om_image_1", messageID)
+		}
+		if fileKey != "img_key_1" {
+			t.Fatalf("fileKey = %q, want img_key_1", fileKey)
+		}
+		return srv.URL + "/resource?type=image"
+	}
+	defer func() { feishuMessageResourceURL = oldURL }()
+
+	event := map[string]any{
+		"schema": "2.0",
+		"header": map[string]any{
+			"event_id":   "ev_image_1",
+			"event_type": "im.message.receive_v1",
+			"token":      "verify-token",
+			"app_id":     "cli_test",
+		},
+		"event": map[string]any{
+			"sender": map[string]any{
+				"sender_id":   map[string]any{"open_id": "ou_sender"},
+				"sender_type": "user",
+			},
+			"message": map[string]any{
+				"message_id":   "om_image_1",
+				"chat_id":      "oc_group",
+				"chat_type":    "group",
+				"message_type": "image",
+				"content":      `{"image_key":"img_key_1"}`,
+			},
+		},
+	}
+	body, err := json.Marshal(event)
+	if err != nil {
+		t.Fatalf("marshal event: %v", err)
+	}
+
+	if _, status, err := ch.HandleWebhook(body); err != nil || status != 200 {
+		t.Fatalf("HandleWebhook status=%d err=%v", status, err)
+	}
+
+	select {
+	case got := <-mb.Inbound:
+		if got.Text != "" {
+			t.Fatalf("Text = %q, want empty", got.Text)
+		}
+		if len(got.Attachments) != 1 {
+			t.Fatalf("Attachments = %#v, want one", got.Attachments)
+		}
+		att := got.Attachments[0]
+		if att.Filename != "photo.png" {
+			t.Fatalf("Filename = %q, want photo.png", att.Filename)
+		}
+		if att.ContentType != "image/png" {
+			t.Fatalf("ContentType = %q, want image/png", att.ContentType)
+		}
+		if string(att.Bytes) != string(imageBytes) {
+			t.Fatal("attachment bytes changed")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for inbound image message")
+	}
+}
+
+func TestFeishuImageFallbackExtensionPrefersJPG(t *testing.T) {
+	if got := extensionForContentType("image/jpeg"); got != ".jpg" {
+		t.Fatalf("extensionForContentType(image/jpeg) = %q, want .jpg", got)
+	}
+	if got := fallbackFeishuImageFilename("om/image:1", "img_key_1", "image/jpeg"); got != "feishu-image-om-image-1.jpg" {
+		t.Fatalf("fallbackFeishuImageFilename = %q, want feishu-image-om-image-1.jpg", got)
 	}
 }
 
