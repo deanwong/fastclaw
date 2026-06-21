@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Separator } from "@/components/ui/separator";
+import { DotSpinner } from "@/components/ui/dot-spinner";
 import {
   getStatus,
   adminListChats,
@@ -61,7 +62,7 @@ export default function OverviewPage() {
   if (loading && !status) {
     return (
       <div className="flex h-full items-center justify-center">
-        <div className="h-8 w-8 animate-spin rounded-full border-2 border-muted border-t-primary" />
+        <DotSpinner className="h-10 w-10 text-muted-foreground/50" />
       </div>
     );
   }

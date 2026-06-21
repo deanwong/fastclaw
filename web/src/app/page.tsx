@@ -8,6 +8,7 @@ import { logout } from "@/lib/auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { DotSpinner } from "@/components/ui/dot-spinner";
 import { useLocale } from "@/i18n";
 
 export default function RootPage() {
@@ -66,7 +67,7 @@ export default function RootPage() {
   if (loading && !showLogin) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background">
-        <div className="h-8 w-8 animate-spin rounded-full border-2 border-muted border-t-primary" />
+        <DotSpinner className="h-10 w-10 text-muted-foreground/50" />
       </div>
     );
   }

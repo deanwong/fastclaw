@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useMemo, useCallback, useRef, type RefObject } from "react";
+import { memo, useEffect, useMemo, useCallback, useRef, type RefObject } from "react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { splitDataImages } from "@/components/chat/image-utils";
 import { splitOnMarker, SPLIT_MARKER } from "@/components/chat/utils";
@@ -11,6 +11,7 @@ import {
   type AttachedImage,
 } from "@/components/chat/ChatMessageBubble";
 import type { ChatMessage, FileScope } from "@/types/chat";
+import { DotSpinner } from "@/components/ui/dot-spinner";
 
 // ── Render-item types ─────────────────────────────────────────────────────
 
@@ -192,6 +193,8 @@ export const ChatMessageList = memo(function ChatMessageList({
   onScrollRef,
 }: ChatMessageListProps) {
   const virtuosoRef = useRef<VirtuosoHandle>(null);
+  const lastSessionIdRef = useRef(sessionId);
+  const pendingScrollCleanupRef = useRef<(() => void) | null>(null);
 
   // Expose the Virtuoso handle to the parent so it can scroll-to-bottom
   // imperatively (e.g. on new-chat, keyboard shortcut).
@@ -214,6 +217,59 @@ export const ChatMessageList = memo(function ChatMessageList({
 
   // Sending indicator appended after the last real item
   const allItems = useMemo<RenderItem[]>(() => items, [items]);
+
+  const scrollToBottomNow = useCallback(() => {
+    virtuosoRef.current?.scrollToIndex({
+      index: "LAST",
+      align: "end",
+      behavior: "auto",
+    });
+  }, []);
+
+  const scheduleScrollToBottom = useCallback(
+    (force: boolean) => {
+      if (!force && !stickToBottomRef.current) return () => {};
+      pendingScrollCleanupRef.current?.();
+
+      const frame = requestAnimationFrame(scrollToBottomNow);
+      const timers = [
+        setTimeout(scrollToBottomNow, 0),
+        setTimeout(scrollToBottomNow, 50),
+        setTimeout(scrollToBottomNow, 150),
+        setTimeout(scrollToBottomNow, 300),
+      ];
+
+      const cleanup = () => {
+        cancelAnimationFrame(frame);
+        timers.forEach(clearTimeout);
+        if (pendingScrollCleanupRef.current === cleanup) {
+          pendingScrollCleanupRef.current = null;
+        }
+      };
+      pendingScrollCleanupRef.current = cleanup;
+      return cleanup;
+    },
+    [scrollToBottomNow, stickToBottomRef],
+  );
+
+  useEffect(() => {
+    return () => pendingScrollCleanupRef.current?.();
+  }, []);
+
+  useEffect(() => {
+    if (isLoading || error || isEmpty || allItems.length === 0) return;
+    const sessionChanged = lastSessionIdRef.current !== sessionId;
+    lastSessionIdRef.current = sessionId;
+    return scheduleScrollToBottom(sessionChanged || stickToBottomRef.current);
+  }, [
+    allItems.length,
+    error,
+    isEmpty,
+    isLoading,
+    scheduleScrollToBottom,
+    sessionId,
+    stickToBottomRef,
+  ]);
 
   const itemContent = useCallback(
     (index: number) => {
@@ -337,12 +393,7 @@ export const ChatMessageList = memo(function ChatMessageList({
   if (isLoading) {
     return (
       <div className="flex h-full items-center justify-center px-4">
-        <div className="w-full max-w-3xl space-y-4" aria-hidden="true">
-          <div className="h-4 w-28 rounded bg-muted" />
-          <div className="h-20 w-3/4 rounded-lg bg-muted/60" />
-          <div className="ml-auto h-14 w-2/3 rounded-lg bg-muted/40" />
-          <div className="h-24 w-4/5 rounded-lg bg-muted/60" />
-        </div>
+        <DotSpinner className="h-10 w-10 text-muted-foreground/50" />
         <span className="sr-only">Loading chat history</span>
       </div>
     );
@@ -390,6 +441,9 @@ export const ChatMessageList = memo(function ChatMessageList({
       }}
       atBottomStateChange={(atBottom) => {
         stickToBottomRef.current = atBottom;
+      }}
+      totalListHeightChanged={() => {
+        scheduleScrollToBottom(false);
       }}
       /**
        * Header: indicate the top of the conversation.
