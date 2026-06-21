@@ -12,6 +12,7 @@ jobs:
       with:
         src: github/Illumination-ai
         dst: gitee/askdean
+        white_list: "fastclaw"
         dst_key: ${{ secrets.GITEE_PRIVATE_KEY }}
         dst_token: ${{ secrets.GITEE_TOKEN }}
         src_account_type: org
