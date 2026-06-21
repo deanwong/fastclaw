@@ -21,6 +21,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
+import { DotSpinner } from "@/components/ui/dot-spinner";
 import { Sparkles, Trash2, Download, Loader2, Check, Settings, Upload, Files, Info } from "lucide-react";
 import {
   getSkills,
@@ -169,10 +170,8 @@ export default function SkillsPage() {
       </div>
 
       {loading ? (
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {[1, 2, 3].map((i) => (
-            <Skeleton key={i} className="h-40" />
-          ))}
+        <div className="flex px-12 py-16 items-center justify-center">
+          <DotSpinner className="h-10 w-10 text-muted-foreground/50" />
         </div>
       ) : visibleSkills.length === 0 ? (
         <div className="rounded-lg border border-border bg-card">

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Skeleton } from "@/components/ui/skeleton";
+import { DotSpinner } from "@/components/ui/dot-spinner";
 import {
   Check,
   Download,
@@ -45,6 +45,7 @@ export default function AgentSkillHubPage() {
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [installScope, setInstallScope] = useState<SkillInstallScope>("agent");
   const [canInstallGlobal, setCanInstallGlobal] = useState(false);
+  const [showInstalledOnly, setShowInstalledOnly] = useState(false);
 
   const installedNames = useMemo(
     () => new Set(installedSkills.map((skill) => skill.name)),
@@ -117,6 +118,17 @@ export default function AgentSkillHubPage() {
 
   const hasQuery = query.trim().length > 0;
 
+  const displayResults: SkillSearchResult[] = showInstalledOnly
+    ? installedSkills.map((skill) => ({
+        id: skill.name,
+        skillId: skill.name,
+        name: skill.name,
+        source: skill.scope || "local",
+        installs: 0,
+        description: skill.description,
+      }))
+    : results;
+
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-5 p-6">
       <div className="flex flex-col gap-4">
@@ -180,13 +192,11 @@ export default function AgentSkillHubPage() {
         </div>
       )}
 
-      {searching ? (
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {Array.from({ length: 6 }).map((_, index) => (
-            <Skeleton key={index} className="h-36 rounded-lg" />
-          ))}
+      {searching && !showInstalledOnly ? (
+        <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-border bg-card px-6 text-center">
+          <DotSpinner className="h-10 w-10 text-muted-foreground/50" />
         </div>
-      ) : results.length === 0 ? (
+      ) : displayResults.length === 0 ? (
         <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-border bg-card px-6 text-center">
           <Search className="mb-3 h-9 w-9 text-muted-foreground/40" />
           <p className="text-sm font-medium">
@@ -197,14 +207,23 @@ export default function AgentSkillHubPage() {
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
             <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-              {hasQuery ? t("skillHub.results") : t("skillHub.featured")}
+              {showInstalledOnly ? t("skillHub.installed") : hasQuery ? t("skillHub.results") : t("skillHub.featured")}
             </p>
-            <p className="text-xs text-muted-foreground">
-              {installedSkills.length} {t("skillHub.availableToAgent")}
-            </p>
+            <button
+              type="button"
+              onClick={() => setShowInstalledOnly((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-all ring-1 ring-inset ${
+                showInstalledOnly
+                  ? "bg-primary/10 text-primary ring-primary/20"
+                  : "bg-muted/30 text-muted-foreground ring-border/50 hover:bg-muted/60 hover:text-foreground"
+              }`}
+            >
+              {showInstalledOnly && <Check className="-ml-0.5 h-3.5 w-3.5" />}
+              {t("skillHub.availableToAgent", { count: installedSkills.length.toString() })}
+            </button>
           </div>
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {results.map((skill) => {
+            {displayResults.map((skill) => {
               const alreadyInstalled = installedNames.has(skill.skillId) || installedNames.has(skill.name);
               const busy = installingId === skill.id;
               return (
@@ -331,24 +350,19 @@ function InstallTargetSelector({
   const active = options.find((option) => option.value === value) || options[0];
 
   return (
-    <div className="rounded-lg border border-border bg-muted/20 p-3">
-      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-        <div className="min-w-0">
-          <p className="text-sm font-medium">{t("skillHub.installTarget")}</p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {active.description}
-          </p>
-        </div>
-        <div className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-background p-1 sm:flex">
+    <div className="flex flex-col sm:items-end gap-1.5">
+      <div className="flex items-center gap-3">
+        <span className="text-sm font-medium text-foreground/80">{t("skillHub.installTarget")}</span>
+        <div className="inline-flex items-center rounded-md bg-muted/60 p-0.5">
           {options.map((option) => (
             <button
               key={option.value}
               type="button"
               onClick={() => onChange(option.value)}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`inline-flex items-center justify-center whitespace-nowrap rounded text-xs font-medium transition-colors focus-visible:outline-none h-7 px-3 ${
                 value === option.value
-                  ? "bg-primary text-primary-foreground shadow-sm"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                  ? "bg-background text-foreground"
+                  : "text-muted-foreground hover:text-foreground hover:bg-muted-foreground/10"
               }`}
             >
               {option.label}
@@ -356,6 +370,7 @@ function InstallTargetSelector({
           ))}
         </div>
       </div>
+      <p className="text-xs text-muted-foreground">{active.description}</p>
     </div>
   );
 }

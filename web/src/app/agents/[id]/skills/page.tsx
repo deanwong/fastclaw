@@ -40,6 +40,7 @@ import {
   type SkillInfo,
 } from "@/lib/api";
 import { ConfigureSkillDialog, type SkillEntryView } from "@/components/configure-skill-dialog";
+import { CLOSE_AGENT_SETTINGS_EVENT } from "@/components/agent-settings-dialog";
 import { useAgentIdFromURL } from "@/hooks/use-agent-id";
 import { useAgentName } from "@/hooks/use-agent-name";
 import { useLocale } from "@/i18n";
@@ -169,6 +170,9 @@ export default function AgentSkillsPage() {
           <Link
             href={`/agents/${encodeURIComponent(agentId)}/skillhub/`}
             className={buttonVariants()}
+            onClick={() => {
+              window.dispatchEvent(new Event(CLOSE_AGENT_SETTINGS_EVENT));
+            }}
           >
             <Download className="mr-2 h-4 w-4" />
             {t("skills.installSkill")}

@@ -280,24 +280,19 @@ function InstallTargetSelector({
   const active = options.find((option) => option.value === value) || options[0];
 
   return (
-    <div className="rounded-lg border border-border bg-muted/20 p-3">
-      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-        <div className="min-w-0">
-          <p className="text-sm font-medium">{t("skillHub.installTarget")}</p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {active.description}
-          </p>
-        </div>
-        <div className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-background p-1 sm:flex">
+    <div className="flex flex-col sm:items-end gap-1.5">
+      <div className="flex items-center gap-3">
+        <span className="text-sm font-medium text-foreground/80">{t("skillHub.installTarget")}</span>
+        <div className="inline-flex items-center rounded-md bg-muted/60 p-0.5">
           {options.map((option) => (
             <button
               key={option.value}
               type="button"
               onClick={() => onChange(option.value)}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`inline-flex items-center justify-center whitespace-nowrap rounded text-xs font-medium transition-colors focus-visible:outline-none h-7 px-3 ${
                 value === option.value
-                  ? "bg-primary text-primary-foreground shadow-sm"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                  ? "bg-background text-foreground"
+                  : "text-muted-foreground hover:text-foreground hover:bg-muted-foreground/10"
               }`}
             >
               {option.label}
@@ -305,6 +300,7 @@ function InstallTargetSelector({
           ))}
         </div>
       </div>
+      <p className="text-xs text-muted-foreground">{active.description}</p>
     </div>
   );
 }

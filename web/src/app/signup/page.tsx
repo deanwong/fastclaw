@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { register, getStatus } from "@/lib/api";
+import { DotSpinner } from "@/components/ui/dot-spinner";
 
 export default function SignupPage() {
   const router = useRouter();
@@ -58,7 +59,7 @@ export default function SignupPage() {
   if (open === null) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background">
-        <div className="h-8 w-8 animate-spin rounded-full border-2 border-muted border-t-primary" />
+        <DotSpinner className="h-10 w-10 text-muted-foreground/50" />
       </div>
     );
   }
