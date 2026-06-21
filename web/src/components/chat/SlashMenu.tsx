@@ -29,11 +29,15 @@ export function SlashMenu({
   activeIndex,
   onHover,
   onSelect,
+  onManageSkills,
+  manageHref = "/skillhub/",
 }: {
   items: SlashItem[];
   activeIndex: number;
   onHover: (i: number) => void;
   onSelect: (s: SlashItem) => void;
+  onManageSkills?: () => void;
+  manageHref?: string;
 }) {
   return (
     <div className="absolute bottom-full left-0 right-0 mb-2 rounded-xl border border-border bg-popover shadow-lg overflow-hidden z-20">
@@ -75,13 +79,27 @@ export function SlashMenu({
           );
         })}
       </div>
-      <Link
-        href="/skills/"
-        className="flex items-center gap-2 border-t border-border px-3 py-2 text-xs text-muted-foreground hover:text-foreground hover:bg-muted/30 transition-colors"
-      >
-        <SlidersHorizontal className="h-3.5 w-3.5" />
-        Manage Skills
-      </Link>
+      {onManageSkills ? (
+        <button
+          type="button"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            onManageSkills();
+          }}
+          className="flex w-full items-center gap-2 border-t border-border px-3 py-2 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/30 hover:text-foreground"
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5" />
+          Manage Skills
+        </button>
+      ) : (
+        <Link
+          href={manageHref}
+          className="flex items-center gap-2 border-t border-border px-3 py-2 text-xs text-muted-foreground hover:text-foreground hover:bg-muted/30 transition-colors"
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5" />
+          Manage Skills
+        </Link>
+      )}
     </div>
   );
 }

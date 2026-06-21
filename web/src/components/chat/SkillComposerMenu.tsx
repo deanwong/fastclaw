@@ -41,6 +41,7 @@ export function SkillComposerMenu({
   disabled,
   manageHref,
   addHref,
+  onManageSkills,
 }: {
   skills: SkillInfo[];
   selectedSkills: ComposerSkill[];
@@ -52,6 +53,7 @@ export function SkillComposerMenu({
   disabled?: boolean;
   manageHref: string;
   addHref: string;
+  onManageSkills?: () => void;
 }) {
   const { t } = useLocale();
   const selected = new Set(selectedSkills.map((skill) => skill.name));
@@ -151,14 +153,28 @@ export function SkillComposerMenu({
             {t("chat.skillComposer.addSkills")}
             <ChevronRight className="ml-auto h-4 w-4" />
           </Link>
-          <Link
-            href={manageHref}
-            className="flex items-center gap-2 rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
-            onClick={onClose}
-          >
-            <Settings2 className="h-4 w-4" />
-            {t("chat.skillComposer.manageSkills")}
-          </Link>
+          {onManageSkills ? (
+            <button
+              type="button"
+              className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+              onClick={() => {
+                onClose();
+                onManageSkills();
+              }}
+            >
+              <Settings2 className="h-4 w-4" />
+              {t("chat.skillComposer.manageSkills")}
+            </button>
+          ) : (
+            <Link
+              href={manageHref}
+              className="flex items-center gap-2 rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+              onClick={onClose}
+            >
+              <Settings2 className="h-4 w-4" />
+              {t("chat.skillComposer.manageSkills")}
+            </Link>
+          )}
         </div>
       </div>
     </div>

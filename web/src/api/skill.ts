@@ -43,7 +43,21 @@ export interface SkillSearchResult {
   installs: number;
   version?: string;
   description?: string;
+  descriptionCn?: string;
+  downloadCount?: number;
+  latestVersion?: string;
+  skillName?: string;
+  skillNameCn?: string;
+  displayName?: string;
+  category?: string;
+  secondCategory?: string;
+  tags?: Record<string, string>;
+  owner?: string;
+  ownerName?: string;
+  updatedAt?: string;
 }
+
+export type SkillInstallScope = "agent" | "user" | "global";
 
 export interface InstallSkillRequest {
   name: string;
@@ -51,7 +65,8 @@ export interface InstallSkillRequest {
   skillId?: string;
   version?: string;
   repo?: string;
-  agent?: string; // omit for global install (admin only)
+  scope?: SkillInstallScope;
+  agent?: string; // required for agent scope; omitted for user/global
 }
 
 export interface InstallSkillResponse {
@@ -60,6 +75,7 @@ export interface InstallSkillResponse {
   name?: string;
   version?: string;
   installedAt?: string;
+  scope?: SkillInstallScope;
   files?: number;
   error?: string;
 }
@@ -89,8 +105,20 @@ export async function getSkills(): Promise<SkillInfo[]> {
   return res.json();
 }
 
+export async function getUserSkills(): Promise<SkillInfo[]> {
+  const res = await apiFetch("/api/skills/user");
+  return res.json();
+}
+
 export async function deleteSkill(name: string) {
   const res = await apiFetch(`/api/skills/${name}`, { method: "DELETE" });
+  return res.json();
+}
+
+export async function deleteUserSkill(name: string) {
+  const res = await apiFetch(`/api/skills/user/${encodeURIComponent(name)}`, {
+    method: "DELETE",
+  });
   return res.json();
 }
 
@@ -121,6 +149,21 @@ export async function searchSkills(
   return (data.results || []) as SkillSearchResult[];
 }
 
+export async function getSkillDetail(
+  skill: Partial<SkillSearchResult> & { repo?: string },
+): Promise<SkillSearchResult> {
+  const params = new URLSearchParams();
+  if (skill.source) params.set("source", skill.source);
+  if (skill.id) params.set("id", skill.id);
+  if (skill.skillId) params.set("skillId", skill.skillId);
+  if (skill.name) params.set("name", skill.name);
+  if (skill.version) params.set("version", skill.version);
+  if (skill.repo) params.set("repo", skill.repo);
+  const res = await apiFetch(`/api/skills/detail?${params.toString()}`);
+  const data = await res.json();
+  return (data.skill || data) as SkillSearchResult;
+}
+
 export async function installSkill(
   req: InstallSkillRequest,
 ): Promise<InstallSkillResponse> {
@@ -141,11 +184,15 @@ export async function uploadSkill(
   file: File,
   agentId?: string,
   name?: string,
+  scope?: SkillInstallScope,
 ): Promise<InstallSkillResponse> {
   const fd = new FormData();
   fd.append("file", file, file.name);
   if (name) fd.append("name", name);
-  const qs = agentId ? `?agent=${encodeURIComponent(agentId)}` : "";
+  const params = new URLSearchParams();
+  if (agentId) params.set("agent", agentId);
+  if (scope) params.set("scope", scope);
+  const qs = params.toString() ? `?${params.toString()}` : "";
   const res = await apiFetch(`/api/skills/upload${qs}`, {
     method: "POST",
     body: fd,

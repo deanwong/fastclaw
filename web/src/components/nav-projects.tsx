@@ -134,7 +134,7 @@ export function NavSessions({
         onDragLeave={onChatsDragLeave}
         onDrop={onChatsDrop}
       >
-        <SidebarGroupLabel>{t("nav.chats")}</SidebarGroupLabel>
+        <SidebarGroupLabel>{t("nav.tasks")}</SidebarGroupLabel>
         <SidebarMenu
           className={
             chatsDropActive
@@ -166,7 +166,7 @@ export function NavSessions({
             <SidebarMenuItem>
               <SidebarMenuButton
                 onClick={() => navigateOnce(`/agents/${agentId}/chats`)}
-                tooltip="See all chats"
+                tooltip={t("nav.seeAllTasks")}
                 className="text-muted-foreground"
               >
                 <MoreHorizontal className="size-4" />
@@ -177,7 +177,7 @@ export function NavSessions({
           {sessions.length === 0 && (
             <SidebarMenuItem>
               <div className="px-2 py-1.5 text-xs text-muted-foreground">
-                No chats yet
+                {t("nav.noTasksYet")}
               </div>
             </SidebarMenuItem>
           )}

@@ -45,6 +45,7 @@ import { useAgent } from "@/hooks/useAgent";
 import { useAgentSkills } from "@/hooks/useSkills";
 import { usePageHeader } from "@/components/sidebar";
 import { channelLabel } from "@/components/channel-icon";
+import { AgentSettingsDialog } from "@/components/agent-settings-dialog";
 
 const _timeCache = new Map<number, string>();
 const _TIME_CACHE_MAX = 2000;
@@ -171,6 +172,7 @@ export function ChatScreen() {
   const [skillMenuOpen, setSkillMenuOpen] = useState(false);
   const [skillQuery, setSkillQuery] = useState("");
   const [selectedSkills, setSelectedSkills] = useState<ComposerSkill[]>([]);
+  const [skillSettingsOpen, setSkillSettingsOpen] = useState(false);
   // Lightbox for clicking either an attachment thumbnail (compose box)
   // or an inline image in a sent message bubble. `null` = closed.
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
@@ -346,6 +348,14 @@ export function ChatScreen() {
     if (composerActionDisabled) return;
     fileInputRef.current?.click();
   }, [composerActionDisabled]);
+
+  const openSkillSettings = useCallback(() => {
+    closeSkillMenu();
+    setSlashOpen(false);
+    setSlashQuery("");
+    setSlashIndex(0);
+    setSkillSettingsOpen(true);
+  }, [closeSkillMenu]);
 
   const headerSlot = useMemo(
     () => (
@@ -1251,13 +1261,14 @@ export function ChatScreen() {
                   onToggleSkill={toggleSelectedSkill}
                   onAttachFiles={openFilePicker}
                   onClose={closeSkillMenu}
-                  disabled={composerActionDisabled}
-                  addHref={
-                    selectedAgent ? `/agents/${selectedAgent}/skills/` : "/skills/"
-                  }
+	                  disabled={composerActionDisabled}
+	                  addHref={
+	                    selectedAgent ? `/agents/${selectedAgent}/skillhub/` : "/skillhub/"
+	                  }
                   manageHref={
                     selectedAgent ? `/agents/${selectedAgent}/skills/` : "/skills/"
                   }
+                  onManageSkills={selectedAgent ? openSkillSettings : undefined}
                 />
               </div>
             )}
@@ -1267,6 +1278,10 @@ export function ChatScreen() {
                 activeIndex={slashIndex}
                 onHover={setSlashIndex}
                 onSelect={selectItem}
+                manageHref={
+                  selectedAgent ? `/agents/${selectedAgent}/skills/` : "/skills/"
+                }
+                onManageSkills={selectedAgent ? openSkillSettings : undefined}
               />
             )}
             <div
@@ -1509,6 +1524,13 @@ export function ChatScreen() {
           sessionId={urlSessionId ? sessionId : ""}
           projectId={!urlSessionId && urlProjectId ? urlProjectId : undefined}
           onClose={() => setFilesSheetOpen(false)}
+        />
+      )}
+      {selectedAgent && (
+        <AgentSettingsDialog
+          open={skillSettingsOpen}
+          onOpenChange={setSkillSettingsOpen}
+          defaultTab="skills"
         />
       )}
     </div>

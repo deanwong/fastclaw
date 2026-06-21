@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button } from "@/components/ui/button";
+import Link from "next/link";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
   AlertDialog,
@@ -16,34 +17,27 @@ import {
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Sparkles,
   Trash2,
-  Download,
-  Search,
-  Loader2,
   Check,
   Settings,
-  Upload,
+  Download,
   Files,
   Info,
+  Loader2,
+  Upload,
 } from "lucide-react";
 import {
   getAgentSkills,
   deleteAgentSkill,
-  installSkill,
-  uploadSkill,
-  searchSkills,
   getConfig,
+  uploadSkill,
   type SkillInfo,
-  type InstallSkillRequest,
-  type SkillSearchResult,
 } from "@/lib/api";
 import { ConfigureSkillDialog, type SkillEntryView } from "@/components/configure-skill-dialog";
 import { useAgentIdFromURL } from "@/hooks/use-agent-id";
@@ -57,23 +51,18 @@ export default function AgentSkillsPage() {
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
-  const [installOpen, setInstallOpen] = useState(false);
   const [configureTarget, setConfigureTarget] = useState<SkillInfo | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement>(null);
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
   // Skill env entries are GLOBAL (keyed by skill name), so the same
   // /api/config blob feeds both the global /skills page and this
   // agent-scoped one. Lets the user configure FAL_KEY etc. from
   // whichever entry point they're already on.
   const [skillEntries, setSkillEntries] = useState<Record<string, SkillEntryView>>({});
-  // File input ref + upload state for the local-zip "Upload" button.
-  // The server unzips to <agent>/skills/<name>/ and hot-reloads the
-  // agent so the new skill shows up without a refresh.
-  const uploadInputRef = useRef<HTMLInputElement>(null);
-  const [uploading, setUploading] = useState(false);
-  const [uploadError, setUploadError] = useState<string | null>(null);
-  const [uploadOpen, setUploadOpen] = useState(false);
-  const [uploadFile, setUploadFile] = useState<File | null>(null);
-  const [dragOver, setDragOver] = useState(false);
-
   const fetchSkills = useCallback(() => {
     setLoading(true);
     Promise.all([
@@ -118,33 +107,6 @@ export default function AgentSkillsPage() {
     fetchSkills();
   };
 
-  const handleUploadConfirm = async () => {
-    if (!uploadFile || !agentId) return;
-    setUploading(true);
-    setUploadError(null);
-    try {
-      const resp = await uploadSkill(uploadFile, agentId);
-      if (!resp.ok) {
-        // Backend rejects zips that don't contain SKILL.md at the
-        // skill root — surface the message inside the dialog so the
-        // user can fix the zip and retry without re-opening it.
-        setUploadError(resp.error || "upload failed");
-        return;
-      }
-      // Success — close, reset, refresh the grid.
-      setUploadOpen(false);
-      setUploadFile(null);
-      fetchSkills();
-    } catch (e) {
-      setUploadError(e instanceof Error ? e.message : "upload failed");
-    } finally {
-      setUploading(false);
-      if (uploadInputRef.current) uploadInputRef.current.value = "";
-    }
-  };
-
-  // Drop dialog state when the dialog closes (cancel or success), so the
-  // next open is fresh — no stale file or error from a previous attempt.
   const handleUploadOpenChange = (open: boolean) => {
     setUploadOpen(open);
     if (!open) {
@@ -155,22 +117,39 @@ export default function AgentSkillsPage() {
     }
   };
 
-  // Filter dropped/selected files to a single .zip — the dropzone accepts
-  // multi-drop in the browser, but a skill bundle is one archive so we
-  // take the first .zip and reject the rest with an inline message.
   const acceptDroppedFiles = (files: FileList | null) => {
     if (!files || files.length === 0) return;
     if (files.length > 1) {
-      setUploadError("Please drop only one .zip file at a time.");
+      setUploadError(t("skillHub.dropOneZip"));
       return;
     }
-    const f = files[0];
-    if (!/\.zip$/i.test(f.name)) {
-      setUploadError("File must be a .zip archive.");
+    const file = files[0];
+    if (!/\.zip$/i.test(file.name)) {
+      setUploadError(t("skillHub.zipRequired"));
       return;
     }
-    setUploadFile(f);
+    setUploadFile(file);
     setUploadError(null);
+  };
+
+  const handleUploadConfirm = async () => {
+    if (!uploadFile || !agentId) return;
+    setUploading(true);
+    setUploadError(null);
+    try {
+      const resp = await uploadSkill(uploadFile, agentId, undefined, "agent");
+      if (!resp.ok) {
+        setUploadError(resp.error || t("skillHub.uploadFailed"));
+        return;
+      }
+      handleUploadOpenChange(false);
+      fetchSkills();
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : t("skillHub.uploadFailed"));
+    } finally {
+      setUploading(false);
+      if (uploadInputRef.current) uploadInputRef.current.value = "";
+    }
   };
 
   return (
@@ -179,20 +158,21 @@ export default function AgentSkillsPage() {
         <div>
           <h2 className="text-2xl font-semibold tracking-tight">{t("agent.skills.title")}</h2>
           <p className="text-sm text-muted-foreground mt-1">
-            Every skill <strong>{agentName}</strong> can use — badges
-            mark whether it&apos;s agent-private, user-wide, or global.
-            Install lands in this agent&apos;s private dir.
+            {t("agent.skills.agentPageDescription", { agent: agentName })}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           <Button variant="outline" onClick={() => setUploadOpen(true)}>
-            <Upload className="h-4 w-4 mr-2" />
-            {t("agent.skills.uploadSkills")}
+            <Upload className="mr-2 h-4 w-4" />
+            {t("skillHub.uploadSkill")}
           </Button>
-          <Button variant="outline" onClick={() => setInstallOpen(true)}>
-            <Download className="h-4 w-4 mr-2" />
-            {t("agent.skills.installSkill")}
-          </Button>
+          <Link
+            href={`/agents/${encodeURIComponent(agentId)}/skillhub/`}
+            className={buttonVariants()}
+          >
+            <Download className="mr-2 h-4 w-4" />
+            {t("skills.installSkill")}
+          </Link>
         </div>
       </div>
 
@@ -214,10 +194,6 @@ export default function AgentSkillsPage() {
             <p className="text-xs text-muted-foreground/60 mb-4 max-w-sm text-center">
               {t("agent.skills.noAgentSkillsDesc")}
             </p>
-            <Button variant="outline" size="sm" onClick={() => setInstallOpen(true)}>
-              <Download className="h-4 w-4 mr-2" />
-              {t("agent.skills.installSkill")}
-            </Button>
           </div>
         </div>
       ) : (
@@ -237,7 +213,7 @@ export default function AgentSkillsPage() {
                     <div className="mt-1 flex flex-wrap items-center gap-1">
                       <ScopeBadge scope={skill.scope} />
                       <Badge variant="outline" className="text-[10px]">
-                        {skill.type || "skill"}
+                        {skill.type || t("agent.skills.typeFallback")}
                       </Badge>
                     </div>
                   </div>
@@ -248,7 +224,7 @@ export default function AgentSkillsPage() {
                     size="icon"
                     className="h-7 w-7 text-muted-foreground hover:text-foreground"
                     onClick={() => setConfigureTarget(skill)}
-                    title="Configure env / API keys"
+                    title={t("agent.skills.configureTooltip")}
                   >
                     <Settings className="h-3.5 w-3.5" />
                   </Button>
@@ -264,7 +240,7 @@ export default function AgentSkillsPage() {
                       size="icon"
                       className="h-7 w-7 text-muted-foreground hover:text-destructive"
                       onClick={() => setDeleteTarget(skill.name)}
-                      title="Remove from this agent"
+                      title={t("agent.skills.removeTooltip")}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
@@ -285,39 +261,66 @@ export default function AgentSkillsPage() {
         </div>
       )}
 
+      <AlertDialog open={!!deleteTarget} onOpenChange={() => setDeleteTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("agent.skills.removeTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("agent.skills.removeDescription", {
+                skill: deleteTarget || "",
+                agent: agentName,
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={handleDelete}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {t("agents.remove")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <ConfigureSkillDialog
+        skill={configureTarget}
+        agentId={agentId}
+        existing={configureTarget ? skillEntries[configureTarget.name] : undefined}
+        onClose={() => setConfigureTarget(null)}
+        onSaved={() => {
+          setConfigureTarget(null);
+          fetchSkills();
+        }}
+      />
+
       <Dialog open={uploadOpen} onOpenChange={handleUploadOpenChange}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{t("agent.skills.uploadTitle")}</DialogTitle>
           </DialogHeader>
 
-          {/* Hidden input — both the drop zone click and the "click to upload"
-              text trigger it. accept= filters the OS picker to .zip; we still
-              re-validate in JS for drops since accept doesn't apply there. */}
           <input
             ref={uploadInputRef}
             type="file"
             accept=".zip,application/zip,application/x-zip-compressed"
             className="hidden"
-            onChange={(e) => acceptDroppedFiles(e.target.files)}
+            onChange={(event) => acceptDroppedFiles(event.target.files)}
           />
 
-          {/* Drop zone. Keeps a constant footprint (32rem-ish content,
-              ~12rem tall) so the dialog doesn't jump when a file is
-              picked — empty state shows the icon + prompt, populated
-              state shows the chosen filename inline. */}
           <button
             type="button"
             onClick={() => uploadInputRef.current?.click()}
-            onDragOver={(e) => {
-              e.preventDefault();
+            onDragOver={(event) => {
+              event.preventDefault();
               setDragOver(true);
             }}
             onDragLeave={() => setDragOver(false)}
-            onDrop={(e) => {
-              e.preventDefault();
+            onDrop={(event) => {
+              event.preventDefault();
               setDragOver(false);
-              acceptDroppedFiles(e.dataTransfer.files);
+              acceptDroppedFiles(event.dataTransfer.files);
             }}
             className={`flex h-48 w-full flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed bg-muted/20 px-6 py-8 text-center transition-colors hover:bg-muted/40 ${
               dragOver ? "border-primary bg-primary/5" : "border-border"
@@ -331,9 +334,9 @@ export default function AgentSkillsPage() {
             />
             {uploadFile ? (
               <div className="space-y-1">
-                <p className="text-sm font-medium break-all">{uploadFile.name}</p>
+                <p className="break-all text-sm font-medium">{uploadFile.name}</p>
                 <p className="text-xs text-muted-foreground">
-                  {(uploadFile.size / 1024).toFixed(1)} KB · click to choose a different file
+                  {(uploadFile.size / 1024).toFixed(1)} KB
                 </p>
               </div>
             ) : (
@@ -348,17 +351,11 @@ export default function AgentSkillsPage() {
             <ul className="space-y-1.5 text-sm text-muted-foreground">
               <li className="flex gap-2">
                 <span className="text-muted-foreground/60">•</span>
-                <span>
-                  <code className="text-foreground">.zip</code> file that includes a{" "}
-                  <code className="text-foreground">SKILL.md</code> at the root level
-                </span>
+                <span>{t("skillHub.skillZipRequirement")}</span>
               </li>
               <li className="flex gap-2">
                 <span className="text-muted-foreground/60">•</span>
-                <span>
-                  <code className="text-foreground">SKILL.md</code> contains a skill name
-                  and description formatted in YAML
-                </span>
+                <span>{t("skillHub.skillManifestRequirement")}</span>
               </li>
             </ul>
           </div>
@@ -371,12 +368,12 @@ export default function AgentSkillsPage() {
               rel="noreferrer"
               className="underline hover:text-foreground"
             >
-              Read more about creating skills
+              {t("skillHub.readMoreCreatingSkills")}
             </a>
           </div>
 
           {uploadError && (
-            <p className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive break-words">
+            <p className="break-words rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
               {uploadError}
             </p>
           )}
@@ -395,7 +392,7 @@ export default function AgentSkillsPage() {
             >
               {uploading ? (
                 <>
-                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                   {t("agent.skills.uploading")}
                 </>
               ) : (
@@ -405,50 +402,6 @@ export default function AgentSkillsPage() {
           </div>
         </DialogContent>
       </Dialog>
-
-      <AlertDialog open={!!deleteTarget} onOpenChange={() => setDeleteTarget(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("agent.skills.removeTitle")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              Remove <strong>{deleteTarget}</strong> from{" "}
-              <strong>{agentName}</strong>? Other agents are unaffected.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleDelete}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              {t("agents.remove")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      <InstallSkillDialog
-        agentId={agentId}
-        agentName={agentName}
-        open={installOpen}
-        onOpenChange={setInstallOpen}
-        onInstalled={() => {
-          setInstallOpen(false);
-          fetchSkills();
-        }}
-        installedNames={new Set(skills.map((s) => s.name))}
-      />
-
-      <ConfigureSkillDialog
-        skill={configureTarget}
-        agentId={agentId}
-        existing={configureTarget ? skillEntries[configureTarget.name] : undefined}
-        onClose={() => setConfigureTarget(null)}
-        onSaved={() => {
-          setConfigureTarget(null);
-          fetchSkills();
-        }}
-      />
     </div>
   );
 }
@@ -466,9 +419,14 @@ function isSkillEntryConfigured(entry?: SkillEntryView) {
 // agent (violet) reads as "mine to manage", user (amber) as "yours but
 // shared", global (zinc) as "platform-managed, hands-off".
 function ScopeBadge({ scope }: { scope?: SkillInfo["scope"] }) {
+  const { t } = useLocale();
   if (!scope) return null;
   const label =
-    scope === "agent" ? "agent" : scope === "user" ? "user" : "global";
+    scope === "agent"
+      ? t("agent.skills.scopeAgent")
+      : scope === "user"
+        ? t("agent.skills.scopeUser")
+        : t("agent.skills.scopeGlobal");
   const tone =
     scope === "agent"
       ? "border-violet-500/40 text-violet-400"
@@ -480,200 +438,4 @@ function ScopeBadge({ scope }: { scope?: SkillInfo["scope"] }) {
       {label}
     </Badge>
   );
-}
-
-function InstallSkillDialog({
-  agentId,
-  agentName,
-  open,
-  onOpenChange,
-  onInstalled,
-  installedNames,
-}: {
-  agentId: string;
-  agentName: string;
-  open: boolean;
-  onOpenChange: (v: boolean) => void;
-  onInstalled: () => void;
-  installedNames: Set<string>;
-}) {
-  const [query, setQuery] = useState("");
-  const [results, setResults] = useState<SkillSearchResult[]>([]);
-  const [searching, setSearching] = useState(false);
-  const [installingId, setInstallingId] = useState<string | null>(null);
-  const [installError, setInstallError] = useState<string | null>(null);
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    if (!open) {
-      setQuery("");
-      setResults([]);
-      setInstallError(null);
-    }
-  }, [open]);
-
-  useEffect(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    if (!open) return;
-    if (!query.trim()) {
-      setResults([]);
-      setSearching(false);
-      return;
-    }
-    setSearching(true);
-    debounceRef.current = setTimeout(() => {
-      searchSkills(query)
-        .then((r) => setResults(r))
-        .catch(() => setResults([]))
-        .finally(() => setSearching(false));
-    }, 300);
-    return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-    };
-  }, [query, open]);
-
-  const visible = useMemo(() => results.slice(0, 20), [results]);
-
-  const handleInstall = async (r: SkillSearchResult) => {
-    setInstallError(null);
-    setInstallingId(r.id);
-    try {
-      const resp = await installSkill(buildInstallRequest(r, agentId));
-      if (!resp.ok) {
-        setInstallError(resp.error || "install failed");
-        return;
-      }
-      onInstalled();
-    } catch (e) {
-      setInstallError(e instanceof Error ? e.message : "install failed");
-    } finally {
-      setInstallingId(null);
-    }
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>Install Skill for {agentName}</DialogTitle>
-          <DialogDescription>
-            Search the configured skill registry and install into{" "}
-            <code className="font-mono text-xs">
-              ~/.fastclaw/agents/{agentId}/skills/
-            </code>
-            . Only this agent will see the new skill.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground/70" />
-          <Input
-            autoFocus
-            placeholder="pdf, translation, web scraping…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            className="pl-9"
-          />
-        </div>
-
-        <div className="min-h-[240px] max-h-[420px] overflow-y-auto -mx-1 px-1">
-          {!query.trim() ? (
-            <div className="flex flex-col items-center justify-center py-12 text-center">
-              <Sparkles className="h-8 w-8 text-muted-foreground/40 mb-3" />
-              <p className="text-sm text-muted-foreground">
-                Start typing to search the skill registry
-              </p>
-            </div>
-          ) : searching ? (
-            <div className="space-y-2 py-2">
-              {[1, 2, 3].map((i) => (
-                <Skeleton key={i} className="h-14" />
-              ))}
-            </div>
-          ) : visible.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-10 text-center">
-              <p className="text-sm text-muted-foreground mb-1">
-                No skills found for{" "}
-                <strong className="text-foreground">{query}</strong>
-              </p>
-            </div>
-          ) : (
-            <>
-              <p className="text-[10px] uppercase tracking-wider text-muted-foreground/70 mb-1.5 px-1">
-                Results from skill registry
-              </p>
-              <div className="space-y-1.5 py-1">
-                {visible.map((r) => {
-                  const already = installedNames.has(r.skillId);
-                  const busy = installingId === r.id;
-                  return (
-                    <div
-                      key={r.id}
-                      className="flex items-center gap-3 rounded-md border border-border bg-card p-3 hover:bg-muted/40 transition-colors"
-                    >
-                      <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 shrink-0">
-                        <Sparkles className="h-4 w-4 text-primary" />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <p className="text-sm font-medium truncate">{r.name || r.skillId}</p>
-                          {r.installs > 0 && (
-                            <span className="text-[10px] text-muted-foreground">
-                              {r.installs.toLocaleString()} downloads
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-muted-foreground truncate">
-                          {r.description || r.name || r.source}
-                        </p>
-                      </div>
-                      <Button
-                        size="sm"
-                        variant={already ? "outline" : "default"}
-                        disabled={already || busy}
-                        onClick={() => handleInstall(r)}
-                      >
-                        {already ? (
-                          <>
-                            <Check className="h-3.5 w-3.5 mr-1.5" /> Installed
-                          </>
-                        ) : busy ? (
-                          <>
-                            <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> Installing…
-                          </>
-                        ) : (
-                          "Install"
-                        )}
-                      </Button>
-                    </div>
-                  );
-                })}
-              </div>
-            </>
-          )}
-        </div>
-
-        {installError && (
-          <p className="text-xs text-destructive break-all">{installError}</p>
-        )}
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function buildInstallRequest(r: SkillSearchResult, agentId: string): InstallSkillRequest {
-  if (r.source === "skillhub") {
-    return { source: "skillhub", name: r.id, version: r.version, agent: agentId };
-  }
-  if (r.source && r.skillId) {
-    return {
-      source: "skills.sh",
-      name: r.id || r.skillId,
-      skillId: r.skillId,
-      repo: r.source,
-      version: r.version,
-      agent: agentId,
-    };
-  }
-  return { source: "auto", name: r.skillId || r.id, version: r.version, agent: agentId };
 }

@@ -1,7 +1,9 @@
 package setup
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +18,7 @@ import (
 )
 
 func TestAuthorizeSkillInstallTargetRequiresAdminForGlobalInstalls(t *testing.T) {
+	t.Setenv("FASTCLAW_HOME", t.TempDir())
 	s := NewServer(0)
 
 	tests := []struct {
@@ -69,9 +72,12 @@ func TestAuthorizeSkillInstallTargetRequiresAdminForGlobalInstalls(t *testing.T)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rr := httptest.NewRecorder()
-			ok := s.authorizeSkillInstallTarget(rr, skillInstallRequest(tt.ident), "")
+			target, ok := s.resolveSkillInstallTarget(rr, skillInstallRequest(tt.ident), "global", "")
 			if ok != tt.wantOK {
 				t.Fatalf("ok = %v, want %v", ok, tt.wantOK)
+			}
+			if ok && target.scope != skillInstallScopeGlobal {
+				t.Fatalf("scope = %q, want global", target.scope)
 			}
 			if !tt.wantOK && rr.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d", rr.Code, tt.wantStatus)
@@ -81,6 +87,7 @@ func TestAuthorizeSkillInstallTargetRequiresAdminForGlobalInstalls(t *testing.T)
 }
 
 func TestAuthorizeSkillInstallTargetKeepsAgentInstallsOwnerScoped(t *testing.T) {
+	t.Setenv("FASTCLAW_HOME", t.TempDir())
 	ctx := context.Background()
 	s, st, accts := newSkillInstallAuthServer(t, ctx)
 	owner := createSkillInstallTestUser(t, ctx, accts, "owner", users.RoleUser)
@@ -134,14 +141,136 @@ func TestAuthorizeSkillInstallTargetKeepsAgentInstallsOwnerScoped(t *testing.T) 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rr := httptest.NewRecorder()
-			ok := s.authorizeSkillInstallTarget(rr, skillInstallRequest(tt.ident), "agt_owner")
+			target, ok := s.resolveSkillInstallTarget(rr, skillInstallRequest(tt.ident), "agent", "agt_owner")
 			if ok != tt.wantOK {
 				t.Fatalf("ok = %v, want %v", ok, tt.wantOK)
+			}
+			if ok && (target.scope != skillInstallScopeAgent || target.agentID != "agt_owner") {
+				t.Fatalf("target = %+v, want agent agt_owner", target)
 			}
 			if !tt.wantOK && rr.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d", rr.Code, tt.wantStatus)
 			}
 		})
+	}
+}
+
+func TestResolveSkillInstallTargetAllowsCurrentUserScope(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("FASTCLAW_HOME", home)
+	s := NewServer(0)
+	req := skillInstallRequest(auth.Identity{
+		UserID:     "u_123",
+		Role:       users.RoleUser,
+		AuthMethod: "session",
+	})
+	rr := httptest.NewRecorder()
+
+	target, ok := s.resolveSkillInstallTarget(rr, req, "user", "")
+	if !ok {
+		t.Fatalf("resolveSkillInstallTarget rejected user scope: status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if target.scope != skillInstallScopeUser {
+		t.Fatalf("scope = %q, want user", target.scope)
+	}
+	if target.owner != skills.UserSkillOwner("u_123") {
+		t.Fatalf("owner = %q, want %q", target.owner, skills.UserSkillOwner("u_123"))
+	}
+	wantDir := filepath.Join(home, "users", "u_123", "skills")
+	if target.dir != wantDir {
+		t.Fatalf("dir = %q, want %q", target.dir, wantDir)
+	}
+	if _, err := os.Stat(wantDir); err != nil {
+		t.Fatalf("user skills dir missing: %v", err)
+	}
+}
+
+func TestNormalizeSkillInstallScopeKeepsLegacyDefaults(t *testing.T) {
+	tests := []struct {
+		name    string
+		scope   string
+		agentID string
+		want    string
+		wantErr bool
+	}{
+		{name: "agent id defaults to agent", agentID: "agt_1", want: skillInstallScopeAgent},
+		{name: "empty defaults to global", want: skillInstallScopeGlobal},
+		{name: "explicit user", scope: "user", agentID: "agt_1", want: skillInstallScopeUser},
+		{name: "agent requires id", scope: "agent", wantErr: true},
+		{name: "invalid rejected", scope: "team", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := normalizeSkillInstallScope(tt.scope, tt.agentID)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("normalizeSkillInstallScope succeeded, want error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("normalizeSkillInstallScope: %v", err)
+			}
+			if got != tt.want {
+				t.Fatalf("scope = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestListAndDeleteUserSkills(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("FASTCLAW_HOME", home)
+	s := NewServer(0)
+	uid := "u_user_skills"
+	skillDir := filepath.Join(home, "users", uid, "skills", "demo")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatalf("mkdir skill: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: demo\ndescription: user demo\n---\n"), 0o644); err != nil {
+		t.Fatalf("write skill: %v", err)
+	}
+	ident := auth.Identity{UserID: uid, Role: users.RoleUser, AuthMethod: "session"}
+
+	listReq := skillInstallRequest(ident)
+	listRR := httptest.NewRecorder()
+	s.handleListUserSkills(listRR, listReq)
+	if listRR.Code != http.StatusOK {
+		t.Fatalf("list status = %d body=%s", listRR.Code, listRR.Body.String())
+	}
+	var listed []map[string]any
+	if err := json.Unmarshal(listRR.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if len(listed) != 1 || listed[0]["name"] != "demo" || listed[0]["scope"] != "user" {
+		t.Fatalf("listed = %+v, want demo user skill", listed)
+	}
+
+	deleteReq := httptest.NewRequest(http.MethodDelete, "/api/skills/user/demo", nil)
+	deleteReq.SetPathValue("name", "demo")
+	deleteReq = deleteReq.WithContext(auth.WithIdentity(deleteReq.Context(), ident))
+	deleteRR := httptest.NewRecorder()
+	s.handleDeleteUserSkill(deleteRR, deleteReq)
+	if deleteRR.Code != http.StatusOK {
+		t.Fatalf("delete status = %d body=%s", deleteRR.Code, deleteRR.Body.String())
+	}
+	if _, err := os.Stat(skillDir); !os.IsNotExist(err) {
+		t.Fatalf("skill dir still exists after delete: %v", err)
+	}
+}
+
+func TestPickSkillsShDetailPrefersExactResult(t *testing.T) {
+	results := []skills.SkillsShResult{
+		{ID: "owner/repo/other", SkillID: "other", Name: "Other", Source: "owner/repo", Installs: 50},
+		{ID: "owner/repo/pdf", SkillID: "pdf", Name: "PDF Tools", Source: "owner/repo", Installs: 10},
+	}
+	got := pickSkillsShDetail(results, "owner/repo/pdf", "", "", "")
+	if got == nil || got.SkillID != "pdf" {
+		t.Fatalf("pick by id = %+v, want pdf", got)
+	}
+	got = pickSkillsShDetail(results, "", "pdf", "", "owner/repo")
+	if got == nil || got.ID != "owner/repo/pdf" {
+		t.Fatalf("pick by skillID/repo = %+v, want owner/repo/pdf", got)
 	}
 }
 
@@ -329,6 +458,50 @@ func TestRunInstallInternetModeUsesSelectedSkillsShResult(t *testing.T) {
 	}
 	if calls.auto != 0 || calls.github != 0 || calls.search != 0 || calls.skillsSh != 1 {
 		t.Fatalf("calls = auto:%d github:%d search:%d skillsSh:%d", calls.auto, calls.github, calls.search, calls.skillsSh)
+	}
+}
+
+func TestHandleInstallSkillInstallsRegistryResultThroughStage(t *testing.T) {
+	t.Setenv("FASTCLAW_SKILL_REGISTRY", "internet")
+	t.Setenv("FASTCLAW_HOME", t.TempDir())
+	ctx := context.Background()
+	s, st, accts := newSkillInstallAuthServer(t, ctx)
+	owner := createSkillInstallTestUser(t, ctx, accts, "owner-stage", users.RoleUser)
+	if err := st.SaveAgent(ctx, &store.AgentRecord{
+		ID:     "agt_stage",
+		UserID: owner.ID,
+		Name:   "Stage Agent",
+	}); err != nil {
+		t.Fatalf("SaveAgent: %v", err)
+	}
+	_, restore := stubSetupInternetInstallers(t)
+	defer restore()
+
+	body := bytes.NewBufferString(`{"source":"auto","name":"owner/repo/pdf","skillId":"pdf","repo":"owner/repo","agent":"agt_stage"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/skills/install", body)
+	req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{
+		UserID:     owner.ID,
+		Role:       users.RoleUser,
+		AuthMethod: "session",
+	}))
+	rr := httptest.NewRecorder()
+	s.handleInstallSkill(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		OK          bool   `json:"ok"`
+		Name        string `json:"name"`
+		InstalledAt string `json:"installedAt"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if !resp.OK || resp.Name != "pdf" {
+		t.Fatalf("response = %+v, want installed pdf", resp)
+	}
+	if _, err := os.Stat(filepath.Join(resp.InstalledAt, "SKILL.md")); err != nil {
+		t.Fatalf("installed SKILL.md missing: %v", err)
 	}
 }
 
