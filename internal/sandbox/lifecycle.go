@@ -65,6 +65,7 @@ type sandboxScope struct {
 	projectID      string
 	sessionID      string
 	disabledSkills map[string]bool
+	provisionEnv   map[string]string
 }
 
 // NewLifecyclePool wraps inner with idle tracking. idleTTL=0 disables
@@ -289,6 +290,7 @@ func (p *LifecyclePool) Get(ctx context.Context, agentID, projectID, sessionID s
 		projectID:      projectID,
 		sessionID:      sessionID,
 		disabledSkills: cloneDisabledSkills(disabledSkillsFromContext(ctx)),
+		provisionEnv:   ProvisionEnvFromContext(ctx),
 	}}, nil
 }
 
@@ -338,6 +340,7 @@ func (p *LifecyclePool) getInner(ctx context.Context, sc sandboxScope) (Executor
 	p.mu.Unlock()
 
 	ctx = WithDisabledSkills(ctx, sc.disabledSkills)
+	ctx = WithProvisionEnv(ctx, sc.provisionEnv)
 	ex, err := p.inner.Get(ctx, sc.agentID, sc.projectID, sc.sessionID)
 	if err != nil {
 		return nil, err

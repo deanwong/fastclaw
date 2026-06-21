@@ -242,7 +242,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 
 	// Blob backend for workspace content. Catalog metadata lives in SQL;
 	// this config only selects where authoritative file bytes are stored.
-	osCfg := readObjectStoreCfg(st)
+	osCfg := readObjectStoreCfg(st, env)
 	slog.Info("workspace blob backend", "type", defaultStr(osCfg.Type, "local"))
 
 	// LLM token metering: SQLMeter UPSERTs into token_usage_daily on the
@@ -331,7 +331,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 	// its own) need this — without a system-level pool, the per-user
 	// builder produced nil for those spaces and the agent's exec tool
 	// refused to run with "sandbox required but no executor available".
-	systemSandboxPool := buildSystemSandboxPool(readSystemSandboxCfg(st), wsRuntime)
+	systemSandboxPool := buildSystemSandboxPool(readSystemSandboxCfg(st, env), wsRuntime)
 
 	// Accounts service is used by the inbound routing loop to lazy-mint
 	// per-(channel, IM-sender) app_user rows so each chatter on an IM
@@ -361,7 +361,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		workspace:   wsRuntime,
 		usage:       meter,
 		sandboxPool: systemSandboxPool,
-		users:       newUserSpaceRegistry(mb, st, wsRuntime.Store, meter, systemSandboxPool, pluginMgr),
+		users:       newUserSpaceRegistry(mb, st, wsRuntime.Store, meter, systemSandboxPool, pluginMgr, env),
 		chanMgr:     chanMgr,
 		webChan:     webChan,
 		scheduler:   scheduler,
@@ -672,12 +672,15 @@ func defaultStr(v, fallback string) string {
 
 // readObjectStoreCfg pulls the "objectstore" setting namespace, then
 // layers FASTCLAW_OBJECT_STORE_* env vars on top.
-func readObjectStoreCfg(st store.Store) config.ObjectStoreCfg {
+func readObjectStoreCfg(st store.Store, env *config.EnvConfig) config.ObjectStoreCfg {
 	cfg := &config.Config{}
 	if st != nil {
 		_ = scope.SettingInto(context.Background(), st, NSObjectStore, "", "", &cfg.ObjectStore)
 	}
-	config.LoadEnv().ApplyToConfig(cfg)
+	if env == nil {
+		env = config.LoadEnv()
+	}
+	env.ApplyToConfig(cfg)
 	return cfg.ObjectStore
 }
 
@@ -708,12 +711,15 @@ func readSystemTaskQueue(st store.Store) config.TaskQueueCfg {
 // readSystemSandboxCfg reads the system-scope sandbox setting and
 // merges FASTCLAW_SANDBOX_* env vars on top. Source of truth for the
 // gateway-wide sandbox pool.
-func readSystemSandboxCfg(st store.Store) config.SandboxCfg {
+func readSystemSandboxCfg(st store.Store, env *config.EnvConfig) config.SandboxCfg {
 	cfg := &config.Config{}
 	if st != nil {
 		_ = scope.SettingInto(context.Background(), st, NSSandbox, "", "", &cfg.Sandbox)
 	}
-	config.LoadEnv().ApplyToConfig(cfg)
+	if env == nil {
+		env = config.LoadEnv()
+	}
+	env.ApplyToConfig(cfg)
 	return cfg.Sandbox
 }
 

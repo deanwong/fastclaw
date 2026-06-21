@@ -50,10 +50,11 @@ func (f *fakeExecutor) Close() error {
 // fakePool tracks created/released executors so tests can assert lifecycle
 // events happened in the right order.
 type fakePool struct {
-	creates   int32
-	releases  int32
-	closedAll int32
-	live      map[string]*fakeExecutor
+	creates          int32
+	releases         int32
+	closedAll        int32
+	live             map[string]*fakeExecutor
+	lastProvisionEnv map[string]string
 }
 
 func newFakePool() *fakePool { return &fakePool{live: map[string]*fakeExecutor{}} }
@@ -64,6 +65,7 @@ func (p *fakePool) Get(ctx context.Context, agentID, projectID, sessionID string
 		return ex, nil
 	}
 	atomic.AddInt32(&p.creates, 1)
+	p.lastProvisionEnv = ProvisionEnvFromContext(ctx)
 	ex := &fakeExecutor{agentID: key}
 	p.live[key] = ex
 	return ex, nil
@@ -120,6 +122,31 @@ func TestLifecycle_LazyCreation(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&inner.creates); got != 1 {
 		t.Fatalf("expected still 1 create after second Exec; got %d", got)
+	}
+}
+
+func TestLifecycle_PreservesProvisionEnvUntilLazyCreate(t *testing.T) {
+	inner := newFakePool()
+	lp := NewLifecyclePool(inner, 0, 0)
+	lp.Start()
+	defer lp.CloseAll()
+
+	ctx := WithProvisionEnv(context.Background(), map[string]string{
+		"AGENTOS_UNIT_TOKEN": "jwt-token",
+	})
+	ex, err := lp.Get(ctx, "alice", "", "session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := atomic.LoadInt32(&inner.creates); got != 0 {
+		t.Fatalf("expected lazy Get to avoid create; got %d", got)
+	}
+
+	if _, err := ex.Exec(context.Background(), "echo hi", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got := inner.lastProvisionEnv["AGENTOS_UNIT_TOKEN"]; got != "jwt-token" {
+		t.Fatalf("provision env token = %q", got)
 	}
 }
 

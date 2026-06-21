@@ -608,7 +608,7 @@ func (sp *UserSpace) EnsureAgent(ctx context.Context, st store.Store, mb *bus.Me
 // by the resulting UserSpace. Pass nil when sandbox is disabled at
 // system scope; agents will run with path-only file roots in that
 // case.
-func loadUserSpace(ctx context.Context, userID string, mb *bus.MessageBus, st store.Store, ws workspace.Store, meter usage.Meter, systemSandboxPool sandbox.ExecutorPool, pluginMgr *plugin.Manager, tracer observability.RuntimeTracer, obsCfg observability.Config) (*UserSpace, error) {
+func loadUserSpace(ctx context.Context, userID string, mb *bus.MessageBus, st store.Store, ws workspace.Store, meter usage.Meter, systemSandboxPool sandbox.ExecutorPool, pluginMgr *plugin.Manager, tracer observability.RuntimeTracer, obsCfg observability.Config, env *config.EnvConfig) (*UserSpace, error) {
 	if userID == "" {
 		return nil, fmt.Errorf("loadUserSpace: userID required")
 	}
@@ -619,7 +619,10 @@ func loadUserSpace(ctx context.Context, userID string, mb *bus.MessageBus, st st
 	if err != nil {
 		return nil, fmt.Errorf("assemble config: %w", err)
 	}
-	config.LoadEnv().ApplyToConfig(cfg)
+	if env == nil {
+		env = config.LoadEnv()
+	}
+	env.ApplyToConfig(cfg)
 	config.ApplyDefaults(cfg)
 
 	prov := newProviderFromConfig(cfg)
@@ -921,6 +924,7 @@ type userSpaceRegistry struct {
 	// EnsureAgent to register hook-type plugins onto each agent's
 	// HookRegistry, gated by per-agent plugins.enabled config.
 	pluginMgr *plugin.Manager
+	envCfg    *config.EnvConfig
 	idleTTL   time.Duration
 	// tracer is the shared runtime observability tracer. Passed through
 	// to agent managers so every agent can emit OTel spans.
@@ -933,7 +937,7 @@ type userSpaceEntry struct {
 	lastUsed time.Time
 }
 
-func newUserSpaceRegistry(mb *bus.MessageBus, st store.Store, ws workspace.Store, meter usage.Meter, systemSandboxPool sandbox.ExecutorPool, pluginMgr *plugin.Manager) *userSpaceRegistry {
+func newUserSpaceRegistry(mb *bus.MessageBus, st store.Store, ws workspace.Store, meter usage.Meter, systemSandboxPool sandbox.ExecutorPool, pluginMgr *plugin.Manager, env *config.EnvConfig) *userSpaceRegistry {
 	return &userSpaceRegistry{
 		spaces:            make(map[string]*userSpaceEntry),
 		bus:               mb,
@@ -942,6 +946,7 @@ func newUserSpaceRegistry(mb *bus.MessageBus, st store.Store, ws workspace.Store
 		meter:             meter,
 		systemSandboxPool: systemSandboxPool,
 		pluginMgr:         pluginMgr,
+		envCfg:            env,
 		idleTTL:           30 * time.Minute,
 		tracer:            observability.NewNoopTracer(),
 	}
@@ -970,7 +975,7 @@ func (r *userSpaceRegistry) getOrLoad(ctx context.Context, userID string) (*User
 		e.lastUsed = time.Now()
 		return e.space, nil
 	}
-	sp, err := loadUserSpace(ctx, userID, r.bus, r.store, r.workspace, r.meter, r.systemSandboxPool, r.pluginMgr, r.tracer, r.obsCfg)
+	sp, err := loadUserSpace(ctx, userID, r.bus, r.store, r.workspace, r.meter, r.systemSandboxPool, r.pluginMgr, r.tracer, r.obsCfg, r.envCfg)
 	if err != nil {
 		return nil, err
 	}
