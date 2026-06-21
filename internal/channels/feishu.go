@@ -14,12 +14,15 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
 	"sync"
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
 )
+
+var feishuRemoteImageMarkdownRegex = regexp.MustCompile(`!\[([^\]]*)\]\((https?://[^)]+)\)`)
 
 // Feishu (飞书) bot adapter. Webhook-driven: inbound messages arrive via
 // HTTPS POSTs from Feishu's open platform to the fastclaw webhook route
@@ -47,6 +50,10 @@ const (
 	feishuTokenTimeout     = 10 * time.Second
 	feishuTokenRefreshSkew = 60 * time.Second
 )
+
+var feishuMessageSendURL = func() string {
+	return feishuSendURL + "?receive_id_type=chat_id"
+}
 
 // Feishu implements the Channel interface for Feishu / Feishu custom apps.
 type Feishu struct {
@@ -135,31 +142,28 @@ func (l *Feishu) Send(chatID, text string) error {
 	return l.SendMessage(bus.OutboundMessage{ChatID: chatID, Text: text})
 }
 
-// SendMessage delivers Text + (optionally) MediaItems. Text is always sent
-// as a JSON 2.0 interactive card so Feishu can render standard Markdown
-// directly. Plain text is kept only as an error fallback when the card API
-// fails. MediaItems are deferred — sending images requires uploading to
-// Feishu's CDN first via /im/v1/images, which is a separate dance we don't
-// need until users complain.
+// SendMessage delivers Text + MediaItems. Text is sent as a JSON 2.0
+// interactive card so Feishu can render standard Markdown directly.
+// MediaItems are uploaded to Feishu first, then sent as image/file messages.
 func (l *Feishu) SendMessage(msg bus.OutboundMessage) error {
 	if msg.Text == "" && len(msg.MediaItems) == 0 {
 		return nil
 	}
-	if msg.Text == "" {
-		slog.Debug("feishu send: media-only message dropped (image upload not implemented)",
-			"account", l.accountID, "chat", msg.ChatID)
-		return nil
-	}
-	tok, err := l.tenantAccessToken(context.Background())
+	ctx := context.Background()
+	tok, err := l.tenantAccessToken(ctx)
 	if err != nil {
 		return fmt.Errorf("feishu token: %w", err)
 	}
-	if err := l.sendMarkdownCard(tok, msg.ChatID, msg.Text); err != nil {
-		slog.Warn("feishu card send failed, falling back to plain text",
-			"account", l.accountID, "chat", msg.ChatID, "error", err)
-		return l.sendPlainTextMessage(tok, msg.ChatID, msg.Text)
+	if msg.Text != "" {
+		if err := l.sendMarkdownCard(tok, msg.ChatID, msg.Text); err != nil {
+			slog.Warn("feishu card send failed, falling back to plain text",
+				"account", l.accountID, "chat", msg.ChatID, "error", err)
+			if err := l.sendPlainTextMessage(tok, msg.ChatID, msg.Text); err != nil {
+				return err
+			}
+		}
 	}
-	return nil
+	return l.sendMediaItems(ctx, tok, msg.ChatID, msg.MediaItems)
 }
 
 // sendMarkdownCard sends a JSON 2.0 interactive card with one markdown body.
@@ -183,7 +187,7 @@ func buildFeishuMarkdownCardJSON(text string) ([]byte, error) {
 			"elements": []map[string]any{
 				{
 					"tag":     "markdown",
-					"content": text,
+					"content": sanitizeFeishuMarkdown(text),
 				},
 			},
 		},
@@ -193,6 +197,10 @@ func buildFeishuMarkdownCardJSON(text string) ([]byte, error) {
 		return nil, fmt.Errorf("feishu marshal card: %w", err)
 	}
 	return cardJSON, nil
+}
+
+func sanitizeFeishuMarkdown(text string) string {
+	return feishuRemoteImageMarkdownRegex.ReplaceAllString(text, "[$1]($2)")
 }
 
 // sendPlainTextMessage sends a plain text message. Used only as a fallback
@@ -217,7 +225,7 @@ func (l *Feishu) doSend(tok string, payload map[string]string) error {
 		return fmt.Errorf("feishu marshal: %w", err)
 	}
 	req, err := http.NewRequest(http.MethodPost,
-		feishuSendURL+"?receive_id_type=chat_id",
+		feishuMessageSendURL(),
 		bytes.NewReader(body))
 	if err != nil {
 		return err

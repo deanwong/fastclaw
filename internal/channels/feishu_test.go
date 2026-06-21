@@ -206,7 +206,7 @@ func TestFeishuImageFallbackExtensionPrefersJPG(t *testing.T) {
 }
 
 func TestBuildFeishuMarkdownCardJSON(t *testing.T) {
-	in := "**hello**\n\n| A | B |\n|---|---|\n| 1 | 2 |"
+	in := "**hello**\n\n![remote](https://via.placeholder.com/150)\n\n| A | B |\n|---|---|\n| 1 | 2 |"
 	got, err := buildFeishuMarkdownCardJSON(in)
 	if err != nil {
 		t.Fatalf("buildFeishuMarkdownCardJSON: %v", err)
@@ -239,7 +239,69 @@ func TestBuildFeishuMarkdownCardJSON(t *testing.T) {
 	if element["tag"] != "markdown" {
 		t.Fatalf("element.tag = %v, want markdown", element["tag"])
 	}
-	if element["content"] != in {
-		t.Fatalf("element.content = %q, want %q", element["content"], in)
+	wantContent := "**hello**\n\n[remote](https://via.placeholder.com/150)\n\n| A | B |\n|---|---|\n| 1 | 2 |"
+	if element["content"] != wantContent {
+		t.Fatalf("element.content = %q, want %q", element["content"], wantContent)
+	}
+}
+
+func TestBuildFeishuStreamingMarkdownCardJSON(t *testing.T) {
+	got, err := buildFeishuStreamingMarkdownCardJSON("![remote](https://via.placeholder.com/150)")
+	if err != nil {
+		t.Fatalf("buildFeishuStreamingMarkdownCardJSON: %v", err)
+	}
+
+	var card map[string]any
+	if err := json.Unmarshal(got, &card); err != nil {
+		t.Fatalf("unmarshal card json: %v", err)
+	}
+	config, ok := card["config"].(map[string]any)
+	if !ok {
+		t.Fatalf("config = %#v, want object", card["config"])
+	}
+	if config["streaming_mode"] != true {
+		t.Fatalf("streaming_mode = %v, want true", config["streaming_mode"])
+	}
+	body, ok := card["body"].(map[string]any)
+	if !ok {
+		t.Fatalf("body = %#v, want object", card["body"])
+	}
+	elements, ok := body["elements"].([]any)
+	if !ok || len(elements) != 1 {
+		t.Fatalf("body.elements = %#v, want one element", body["elements"])
+	}
+	element, ok := elements[0].(map[string]any)
+	if !ok {
+		t.Fatalf("element = %#v, want object", elements[0])
+	}
+	if element["tag"] != "markdown" {
+		t.Fatalf("element.tag = %v, want markdown", element["tag"])
+	}
+	if element["element_id"] != feishuStreamElementID {
+		t.Fatalf("element.element_id = %v, want %s", element["element_id"], feishuStreamElementID)
+	}
+	if element["content"] != "[remote](https://via.placeholder.com/150)" {
+		t.Fatalf("element.content = %q, want sanitized remote image", element["content"])
+	}
+}
+
+func TestBuildFeishuCardContentUpdateJSON(t *testing.T) {
+	got, err := buildFeishuCardContentUpdateJSON("hello", 3)
+	if err != nil {
+		t.Fatalf("buildFeishuCardContentUpdateJSON: %v", err)
+	}
+
+	var body map[string]any
+	if err := json.Unmarshal(got, &body); err != nil {
+		t.Fatalf("unmarshal update json: %v", err)
+	}
+	if body["content"] != "hello" {
+		t.Fatalf("content = %v, want hello", body["content"])
+	}
+	if body["sequence"] != float64(3) {
+		t.Fatalf("sequence = %v, want 3", body["sequence"])
+	}
+	if body["uuid"] == "" {
+		t.Fatalf("uuid is empty")
 	}
 }

@@ -419,6 +419,16 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		// path stability, files overwritten in place, etc.).
 		task.Message = g.materializeInboundAttachments(ctx, ag, task.Message)
 		turnStart := time.Now()
+		sess := ag.Sessions().Get(task.Message.Channel, task.Message.AccountID, task.Message.ChatID, task.Message.ProjectID)
+		workspaceSessionKey := task.Message.ChatID
+		if sess != nil {
+			workspaceSessionKey = sess.SessionKey()
+		}
+		slog.Info("workspace media scan scope",
+			"agent", task.AgentID,
+			"chat", task.Message.ChatID,
+			"project", task.Message.ProjectID,
+			"session_key", workspaceSessionKey)
 
 		// Attach a stream pipeline for web-channel bus-fired turns so
 		// events reach the same SSE hub the user-typed path uses. No-op
@@ -427,12 +437,12 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		// still delivers the final reply.
 		webStreamed := false
 		if g.chatEvents != nil && task.Message.Channel == "web" {
-			if sess := ag.Sessions().Get(task.Message.Channel, task.Message.AccountID, task.Message.ChatID, task.Message.ProjectID); sess != nil {
+			if sess != nil {
 				ctx = agent.ContextWithStream(ctx, nil, g.store, g.chatEvents, task.OwnerUserID, task.AgentID, sess.SessionKey())
 				webStreamed = true
 			}
 		}
-		ctx, weComStream := beginWeComStream(ctx, chanMgr, task)
+		ctx, imStreams := beginIMStreams(ctx, chanMgr, task)
 
 		reply := ag.HandleMessage(ctx, task.Message)
 		close(typingDone)
@@ -441,7 +451,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		// workspace.Store, and ship them as MediaItems so IM channels
 		// can upload as photos. The textual placeholders are stripped
 		// from the body so users don't see the raw `![](...)` syntax.
-		text, items := splitMediaFromReply(ctx, g.workspace.Store, task.AgentID, task.Message.ProjectID, task.Message.ChatID, reply)
+		text, items := splitMediaFromReply(ctx, g.workspace.Store, task.AgentID, task.Message.ProjectID, workspaceSessionKey, reply)
 		// Workspace fallback: list the session's files and attach
 		// every image whose mtime falls in this turn's window. Catches
 		// the case where the LLM emits a broken data URL (with
@@ -449,13 +459,8 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		// image-tool already saved the real file to /workspace. Dedupe
 		// by filename so we don't double-send anything
 		// splitMediaFromReply already resolved.
-		items = appendRecentWorkspaceMedia(ctx, g.workspace.Store, task.AgentID, task.Message.ProjectID, task.Message.ChatID, turnStart, items)
-		if weComStream != nil {
-			if len(items) > 0 {
-				text = appendWeComAttachmentNotice(text, len(items))
-				slog.Info("wecom outbound media omitted in v1", "agent", task.AgentID, "chat", task.Message.ChatID, "count", len(items))
-			}
-			weComStream.Finish(ctx, text)
+		items = appendRecentWorkspaceMedia(ctx, g.workspace.Store, task.AgentID, task.Message.ProjectID, workspaceSessionKey, turnStart, items)
+		if finishIMStream(ctx, imStreams, text, items) {
 			return reply, nil
 		}
 		// Web-streamed turns already delivered the reply via the hub.
@@ -783,31 +788,29 @@ func allChannelRows(st store.Store) ([]store.ConfigRecord, error) {
 	return rows, nil
 }
 
-// imgRefRegex matches markdown image references `![alt](path)`. We
-// keep capture groups for both alt and path so the helper below can
-// reuse them when building MediaItems and stripping the marker from
-// the chat body.
-var imgRefRegex = regexp.MustCompile(`!\[([^\]]*)\]\(([^)]+)\)`)
+// markdownMediaRefRegex matches markdown image/file references. We keep
+// capture groups for marker, alt/label, and path so the helper below can
+// build MediaItems and strip only refs whose bytes were attached.
+var markdownMediaRefRegex = regexp.MustCompile(`(!?)\[([^\]]*)\]\(([^)]+)\)`)
 
-// splitMediaFromReply pulls every `![alt](src)` ref out of `reply` and
+// splitMediaFromReply pulls every local markdown media ref out of `reply` and
 // turns it into a MediaItem the IM channel can upload directly:
 //
 //   - data:image/...;base64,…   → decode bytes inline, strip from text
-//   - /workspace/foo or foo     → fetch via workspace.Store, strip from text
-//   - http:// or https://       → left in place (some IMs auto-embed URLs)
+//   - ![alt](/workspace/foo)    → fetch via workspace.Store, strip from text
+//   - [label](test.md)          → fetch as file attachment, strip from text
+//   - http:// or https://       → converted to normal link / left in place
 //
-// Refs whose bytes can't be resolved still get **stripped** from the
-// output (otherwise a 200KB base64 data URL or a broken
-// `![alt](missing)` lands as raw text in the chat — caused the
-// "telegram dumps base64" report). When we strip, alt text is dropped
-// too because the agent's prose around it usually stands on its own.
+// Broken data URLs are stripped so a 200KB fabricated blob never lands as raw
+// chat text. Missing local image/file refs are kept as normal links so users
+// still see what the model referenced when attachment resolution fails.
 //
 // sessionID = msgChatID since the gateway routes one chat per session.
 func splitMediaFromReply(ctx context.Context, ws workspace.Store, agentID, projectID, sessionID, reply string) (string, []bus.MediaItem) {
 	if reply == "" {
 		return reply, nil
 	}
-	matches := imgRefRegex.FindAllStringSubmatchIndex(reply, -1)
+	matches := markdownMediaRefRegex.FindAllStringSubmatchIndex(reply, -1)
 	if len(matches) == 0 {
 		return reply, nil
 	}
@@ -815,11 +818,20 @@ func splitMediaFromReply(ctx context.Context, ws workspace.Store, agentID, proje
 	var out strings.Builder
 	cursor := 0
 	for _, m := range matches {
-		path := reply[m[4]:m[5]]
+		isImage := m[2] >= 0 && reply[m[2]:m[3]] == "!"
+		label := reply[m[4]:m[5]]
+		path := reply[m[6]:m[7]]
 
 		// Remote URLs: keep the markdown ref intact so the IM client
 		// can render its own preview. Don't strip, don't fetch.
 		if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
+			out.WriteString(reply[cursor:m[0]])
+			if isImage {
+				out.WriteString(markdownImageAsLink(label, path))
+			} else {
+				out.WriteString(reply[m[0]:m[1]])
+			}
+			cursor = m[1]
 			continue
 		}
 
@@ -882,6 +894,13 @@ func splitMediaFromReply(ctx context.Context, ws workspace.Store, agentID, proje
 		// Strip the `![alt](src)` either way — leaving an unresolvable
 		// ref in the chat body just shows raw markdown / a base64 blob.
 		out.WriteString(reply[cursor:m[0]])
+		if len(bytes) == 0 && path != "" && !strings.HasPrefix(path, "data:") {
+			if isImage {
+				out.WriteString(markdownImageAsLink(label, path))
+			} else {
+				out.WriteString(reply[m[0]:m[1]])
+			}
+		}
 		cursor = m[1]
 		// Drop the trailing newline after the image ref if one
 		// follows — keeps the body tidy when the LLM put the ref on
@@ -892,6 +911,21 @@ func splitMediaFromReply(ctx context.Context, ws workspace.Store, agentID, proje
 	}
 	out.WriteString(reply[cursor:])
 	return strings.TrimSpace(out.String()), items
+}
+
+func markdownImageAsLink(alt, src string) string {
+	alt = strings.TrimSpace(alt)
+	src = strings.TrimSpace(src)
+	if src == "" {
+		return alt
+	}
+	if alt == "" {
+		alt = filepath.Base(src)
+	}
+	if alt == "." || alt == "/" || alt == "" {
+		alt = "image"
+	}
+	return "[" + alt + "](" + src + ")"
 }
 
 // decodeDataURL parses `data:image/png;base64,...` style URLs into raw
@@ -985,14 +1019,12 @@ func decodeBase64Tolerant(s string) ([]byte, error) {
 	return nil, fmt.Errorf("all base64 encodings failed (%s)", strings.Join(errs, "; "))
 }
 
-// maxAttachmentBytes caps per-file outbound attachments. Sized to fit
-// under the tightest IM platform limit we care about (Discord free tier
-// = 25MB) and well under the WeChat CDN-upload timeout's practical
-// ceiling (90s leaves headroom for ~25MB over typical residential
-// uplinks). Files past this are skipped + logged rather than truncated;
-// the recipient sees no attachment but the chat-side text still goes
-// through.
-const maxAttachmentBytes = 25 * 1024 * 1024
+// maxAttachmentBytes caps per-file outbound attachments before channel
+// adapters run. Feishu can upload images up to 10MB and files up to 30MB;
+// images above 10MB are intentionally allowed through so the Feishu adapter
+// can downgrade them to file messages. Files past this are skipped + logged
+// rather than silently dropped.
+const maxAttachmentBytes = 30 * 1024 * 1024
 
 // appendRecentWorkspaceMedia lists the session's workspace and attaches
 // every shippable file modified at or after `turnStart`. This is the
@@ -1004,9 +1036,8 @@ const maxAttachmentBytes = 25 * 1024 * 1024
 // Filter rules:
 //   - extension is in the deliverable allowlist (see isShippableExt):
 //     images / video / audio / common document containers. Notably
-//     EXCLUDES .md / .txt / .csv / .json / source files — those are
-//     usually agent scratchpads (todo.md, plans, intermediate output)
-//     and auto-shipping them would be noise, not value.
+//     includes common text/data deliverables so Feishu can send them as
+//     files after the streamed card finishes.
 //   - ModTime >= turnStart - 1s (back-buffer for stores with second-
 //     granularity mtimes — better to over-send than drop a borderline
 //     file).
@@ -1119,6 +1150,9 @@ func isShippableExt(p string) bool {
 		return true
 	// Document containers — finished deliverables, not scratchpads.
 	case ".pdf", ".docx", ".xlsx", ".pptx", ".zip":
+		return true
+	// Text/data deliverables.
+	case ".md", ".txt", ".csv", ".json", ".jsonl":
 		return true
 	}
 	return false
