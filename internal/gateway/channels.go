@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
@@ -236,13 +237,20 @@ func registerWeComChannels(chCfg config.ChannelConfig, mb *bus.MessageBus, chanM
 			secret = chCfg.BotToken
 		}
 		botID := accountID
-		wc, err := channels.NewWeCom(botID, secret, acct.BaseURL, accountID, mb)
+		wc, err := channels.NewWeCom(botID, secret, resolveWeComWSURL(acct), accountID, mb)
 		if err != nil {
 			return err
 		}
 		registerSingleton(chanMgr, wc, hot)
 	}
 	return nil
+}
+
+func resolveWeComWSURL(acct config.AccountConfig) string {
+	if wsURL := strings.TrimSpace(acct.BaseURL); wsURL != "" {
+		return wsURL
+	}
+	return strings.TrimSpace(config.LoadEnv().Channels.WeComWSURL)
 }
 
 func registerWeChatChannels(rec store.ConfigRecord, chCfg config.ChannelConfig, mb *bus.MessageBus, chanMgr *channels.Manager, st store.Store, hot bool) error {

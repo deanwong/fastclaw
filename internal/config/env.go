@@ -19,6 +19,7 @@ import (
 // docker-compose, k8s deployment env are the canonical places.
 type EnvConfig struct {
 	Gateway        EnvGateway
+	Channels       EnvChannels
 	EnterpriseAuth EnvEnterpriseAuth
 	Storage        EnvStorage
 	Sandbox        EnvSandbox
@@ -31,6 +32,10 @@ type EnvGateway struct {
 	Port     int    // FASTCLAW_PORT       — default 18953
 	Bind     string // FASTCLAW_BIND       — "loopback" (default) or "all"
 	BasePath string // FASTCLAW_BASE_PATH  — "/" (default) or e.g. "/gru"
+}
+
+type EnvChannels struct {
+	WeComWSURL string // FASTCLAW_WECOM_WS_URL — default wss://openws.work.weixin.qq.com
 }
 
 type EnvEnterpriseAuth struct {
@@ -116,6 +121,9 @@ func LoadEnv() *EnvConfig {
 	}
 	if v := os.Getenv("FASTCLAW_BASE_PATH"); v != "" {
 		cfg.Gateway.BasePath = v
+	}
+	if v := os.Getenv("FASTCLAW_WECOM_WS_URL"); v != "" {
+		cfg.Channels.WeComWSURL = v
 	}
 	if v := os.Getenv("FASTCLAW_ENTERPRISE_GATEWAY_SECRET_KEY"); v != "" {
 		cfg.EnterpriseAuth.GatewaySecretKey = v

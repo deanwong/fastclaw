@@ -90,6 +90,16 @@ func TestLoadEnvAppliesSandboxUnitToken(t *testing.T) {
 	}
 }
 
+func TestLoadEnvReadsWeComWSURL(t *testing.T) {
+	t.Setenv("FASTCLAW_WECOM_WS_URL", "wss://wecom.internal.example.com")
+
+	cfg := LoadEnv()
+
+	if got := cfg.Channels.WeComWSURL; got != "wss://wecom.internal.example.com" {
+		t.Fatalf("WeComWSURL = %q", got)
+	}
+}
+
 func TestParseDotEnvLine(t *testing.T) {
 	tests := []struct {
 		line string
