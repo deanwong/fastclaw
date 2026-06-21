@@ -14,6 +14,9 @@ type imStreamTurns struct {
 	feishu  *feishuCardStreamTurn
 	agentID string
 	chatID  string
+	channel string
+	account string
+	chanMgr *channels.Manager
 }
 
 func beginIMStreams(ctx context.Context, chanMgr *channels.Manager, task *taskqueue.Task) (context.Context, imStreamTurns) {
@@ -24,6 +27,9 @@ func beginIMStreams(ctx context.Context, chanMgr *channels.Manager, task *taskqu
 		feishu:  feishuCardStream,
 		agentID: task.AgentID,
 		chatID:  task.Message.ChatID,
+		channel: task.Message.Channel,
+		account: task.AccountID,
+		chanMgr: chanMgr,
 	}
 }
 
@@ -37,13 +43,49 @@ func finishIMStream(ctx context.Context, streams imStreamTurns, text string, ite
 		return true
 	}
 	if streams.feishu != nil {
-		if len(items) > 0 {
-			slog.Info("feishu card stream outbound media omitted", "agent", streams.agentID, "chat", streams.chatID, "count", len(items))
-		}
 		if err := streams.feishu.Finish(ctx, text); err != nil {
 			return false
+		}
+		slog.Info("feishu card stream finished", "agent", streams.agentID, "chat", streams.chatID, "attachments", len(items))
+		if len(items) > 0 {
+			sendStreamAttachments(streams, items)
 		}
 		return true
 	}
 	return false
+}
+
+func sendStreamAttachments(streams imStreamTurns, items []bus.MediaItem) {
+	if streams.chanMgr == nil {
+		slog.Warn("stream attachments skipped: channel manager unavailable",
+			"agent", streams.agentID, "chat", streams.chatID, "count", len(items))
+		return
+	}
+	ch := streams.chanMgr.Get(streams.channel, streams.account)
+	if ch == nil {
+		slog.Warn("stream attachments skipped: channel unavailable",
+			"agent", streams.agentID, "channel", streams.channel, "account", streams.account, "chat", streams.chatID, "count", len(items))
+		return
+	}
+	msg := bus.OutboundMessage{
+		Channel:    streams.channel,
+		AccountID:  streams.account,
+		AgentID:    streams.agentID,
+		ChatID:     streams.chatID,
+		MediaItems: items,
+	}
+	slog.Info("stream attachments sending", "agent", streams.agentID, "channel", streams.channel, "chat", streams.chatID, "count", len(items))
+	if err := ch.SendMessage(msg); err != nil {
+		slog.Warn("stream attachments send failed", "agent", streams.agentID, "chat", streams.chatID, "error", err)
+		notify := bus.OutboundMessage{
+			Channel:   streams.channel,
+			AccountID: streams.account,
+			AgentID:   streams.agentID,
+			ChatID:    streams.chatID,
+			Text:      "附件发送失败，请查看服务日志。",
+		}
+		if notifyErr := ch.SendMessage(notify); notifyErr != nil {
+			slog.Warn("stream attachments failure notice failed", "agent", streams.agentID, "chat", streams.chatID, "error", notifyErr)
+		}
+	}
 }

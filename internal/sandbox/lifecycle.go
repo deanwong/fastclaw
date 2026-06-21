@@ -244,8 +244,8 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 			deleted := 0
 			for _, obj := range existing {
 				if _, stillPresent := files[obj.Path]; !stillPresent {
-					if p.catalogFileNewerThanHydrate(sc, obj) {
-						slog.Warn("sandbox sync: skipped deleting file newer than sandbox hydrate", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", obj.Path, "mod_time", obj.ModTime)
+					if !p.catalogFileSafeToDelete(sc, obj) {
+						slog.Warn("sandbox sync: skipped deleting file outside sandbox hydrate watermark", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", obj.Path, "mod_time", obj.ModTime)
 						continue
 					}
 					if err := p.workspace.Delete(ctx, sc.agentID, sc.projectID, sc.sessionID, obj.Path); err != nil {
@@ -419,19 +419,19 @@ func (p *LifecyclePool) markHydrated(k string, watermark time.Time) {
 	p.mu.Unlock()
 }
 
-// catalogFileNewerThanHydrate reports whether a catalog object was updated
-// after the sandbox's last successful hydrate. Such a file must not be deleted
-// merely because it is absent from a sandbox snapshot: absence can mean the
-// live sandbox has not seen a recent upload yet, not that the user deleted it.
-func (p *LifecyclePool) catalogFileNewerThanHydrate(sc sandboxScope, obj workspace.ObjectInfo) bool {
-	if obj.ModTime.IsZero() {
-		return false
-	}
+// catalogFileSafeToDelete reports whether a missing sandbox snapshot entry can
+// be treated as a user delete. Only files older than the last hydrate watermark
+// are safe: files written at/after that watermark may have been added through
+// workspace.Store while the live sandbox has not observed them yet.
+func (p *LifecyclePool) catalogFileSafeToDelete(sc sandboxScope, obj workspace.ObjectInfo) bool {
 	k := poolKey(sc.agentID, sc.projectID, sc.sessionID)
 	p.mu.Lock()
 	watermark := p.hydratedAt[k]
 	p.mu.Unlock()
-	return !watermark.IsZero() && obj.ModTime.After(watermark)
+	if obj.ModTime.IsZero() || watermark.IsZero() {
+		return false
+	}
+	return obj.ModTime.Before(watermark)
 }
 
 // lazyExecutor is what Get() hands back. Each tool call routes through

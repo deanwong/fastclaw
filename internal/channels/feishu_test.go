@@ -206,7 +206,7 @@ func TestFeishuImageFallbackExtensionPrefersJPG(t *testing.T) {
 }
 
 func TestBuildFeishuMarkdownCardJSON(t *testing.T) {
-	in := "**hello**\n\n| A | B |\n|---|---|\n| 1 | 2 |"
+	in := "**hello**\n\n![remote](https://via.placeholder.com/150)\n\n| A | B |\n|---|---|\n| 1 | 2 |"
 	got, err := buildFeishuMarkdownCardJSON(in)
 	if err != nil {
 		t.Fatalf("buildFeishuMarkdownCardJSON: %v", err)
@@ -239,13 +239,14 @@ func TestBuildFeishuMarkdownCardJSON(t *testing.T) {
 	if element["tag"] != "markdown" {
 		t.Fatalf("element.tag = %v, want markdown", element["tag"])
 	}
-	if element["content"] != in {
-		t.Fatalf("element.content = %q, want %q", element["content"], in)
+	wantContent := "**hello**\n\n[remote](https://via.placeholder.com/150)\n\n| A | B |\n|---|---|\n| 1 | 2 |"
+	if element["content"] != wantContent {
+		t.Fatalf("element.content = %q, want %q", element["content"], wantContent)
 	}
 }
 
 func TestBuildFeishuStreamingMarkdownCardJSON(t *testing.T) {
-	got, err := buildFeishuStreamingMarkdownCardJSON("")
+	got, err := buildFeishuStreamingMarkdownCardJSON("![remote](https://via.placeholder.com/150)")
 	if err != nil {
 		t.Fatalf("buildFeishuStreamingMarkdownCardJSON: %v", err)
 	}
@@ -278,6 +279,9 @@ func TestBuildFeishuStreamingMarkdownCardJSON(t *testing.T) {
 	}
 	if element["element_id"] != feishuStreamElementID {
 		t.Fatalf("element.element_id = %v, want %s", element["element_id"], feishuStreamElementID)
+	}
+	if element["content"] != "[remote](https://via.placeholder.com/150)" {
+		t.Fatalf("element.content = %q, want sanitized remote image", element["content"])
 	}
 }
 

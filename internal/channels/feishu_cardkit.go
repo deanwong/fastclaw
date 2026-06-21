@@ -15,7 +15,8 @@ import (
 )
 
 const (
-	feishuStreamElementID = "markdown_1"
+	feishuStreamElementID      = "markdown_1"
+	feishuStreamInitialContent = "正在生成..."
 )
 
 var (
@@ -79,7 +80,7 @@ func (s *feishuCardStream) Finish(ctx context.Context, text string) error {
 }
 
 func (s *feishuCardStream) update(ctx context.Context, text string, finish bool) error {
-	text = strings.TrimSpace(strings.ReplaceAll(text, SplitMessageMarker, "\n\n"))
+	text = sanitizeFeishuMarkdown(strings.TrimSpace(strings.ReplaceAll(text, SplitMessageMarker, "\n\n")))
 	if text == "" {
 		if !finish {
 			return nil
@@ -103,7 +104,7 @@ func (s *feishuCardStream) update(ctx context.Context, text string, finish bool)
 }
 
 func (l *Feishu) createStreamingMarkdownCard(ctx context.Context, tok string) (string, error) {
-	cardJSON, err := buildFeishuStreamingMarkdownCardJSON("")
+	cardJSON, err := buildFeishuStreamingMarkdownCardJSON(feishuStreamInitialContent)
 	if err != nil {
 		return "", err
 	}
@@ -150,8 +151,8 @@ func (l *Feishu) sendCardEntity(ctx context.Context, tok, chatID, cardID string)
 	if err != nil {
 		return fmt.Errorf("feishu marshal card send: %w", err)
 	}
-	if _, err := l.doFeishuJSON(ctx, http.MethodPost, feishuSendURL+"?receive_id_type=chat_id", tok, body); err != nil {
-		return fmt.Errorf("feishu send card entity: %w", err)
+	if _, err := l.doFeishuJSON(ctx, http.MethodPost, feishuMessageSendURL(), tok, body); err != nil {
+		return fmt.Errorf("feishu send card entity card_id=%s: %w", cardID, err)
 	}
 	return nil
 }
@@ -197,6 +198,7 @@ func (l *Feishu) doFeishuJSON(ctx context.Context, method, endpoint, tok string,
 }
 
 func buildFeishuStreamingMarkdownCardJSON(content string) ([]byte, error) {
+	content = sanitizeFeishuMarkdown(content)
 	card := map[string]any{
 		"schema": "2.0",
 		"config": map[string]any{

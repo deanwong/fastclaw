@@ -15,12 +15,18 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
 )
 
-const feishuMaxInboundImageBytes = 25 * 1024 * 1024
+const (
+	feishuMaxInboundImageBytes  = 25 * 1024 * 1024
+	feishuMaxOutboundImageBytes = 10 * 1024 * 1024
+	feishuMaxOutboundFileBytes  = 30 * 1024 * 1024
+)
 
-var feishuMessageResourceURL = func(messageID, fileKey string) string {
-	return feishuBaseURL + "/open-apis/im/v1/messages/" +
-		url.PathEscape(messageID) + "/resources/" + url.PathEscape(fileKey) + "?type=image"
-}
+var (
+	feishuMessageResourceURL = func(messageID, fileKey string) string {
+		return feishuBaseURL + "/open-apis/im/v1/messages/" +
+			url.PathEscape(messageID) + "/resources/" + url.PathEscape(fileKey) + "?type=image"
+	}
+)
 
 func (l *Feishu) resolveImageAttachment(ctx context.Context, ev feishuMessageEvent) (bus.MediaItem, error) {
 	var content struct {
