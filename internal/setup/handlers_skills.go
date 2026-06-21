@@ -77,6 +77,10 @@ func (s *Server) handleListUserSkills(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	if !validSkillPathName(name) {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid skill name"})
+		return
+	}
 	homeDir, err := config.HomeDir()
 	if err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
@@ -112,6 +116,10 @@ func (s *Server) handleDeleteUserSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
+	if !validSkillPathName(name) {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid skill name"})
+		return
+	}
 	homeDir, err := config.HomeDir()
 	if err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
@@ -179,8 +187,22 @@ func (s *Server) handleListAgentSkills(w http.ResponseWriter, r *http.Request) {
 	if home != "" {
 		if uid != "" {
 			userSkillsDir = filepath.Join(home, "users", uid, "skills")
+			if s.workspaceStore != nil {
+				if err := skills.HydrateSkillsDown(r.Context(), s.workspaceStore, skills.UserSkillOwner(uid), userSkillsDir); err != nil {
+					slog.Warn("failed to hydrate user skills from workspace store",
+						"user", uid, "error", err)
+				}
+			}
 		}
 		globalSkillsDir = filepath.Join(home, "skills")
+		if s.workspaceStore != nil {
+			if err := skills.HydrateSkillsDown(
+				r.Context(), s.workspaceStore, skills.GlobalSkillOwner, globalSkillsDir,
+				agent.BundledSkillNames()...,
+			); err != nil {
+				slog.Warn("failed to hydrate global skills from workspace store", "error", err)
+			}
+		}
 	}
 
 	// Merge in agent → user → global order so the innermost layer wins
@@ -210,6 +232,19 @@ func (s *Server) handleListAgentSkills(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	jsonResponse(w, http.StatusOK, out)
+}
+
+func validSkillPathName(name string) bool {
+	if name != strings.TrimSpace(name) {
+		return false
+	}
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if filepath.IsAbs(name) || strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	return true
 }
 
 // scanSkillsDir reads every SKILL.md under dir and returns the list of
@@ -282,6 +317,10 @@ func (s *Server) handleDeleteAgentSkill(w http.ResponseWriter, r *http.Request) 
 	}
 	id := r.PathValue("id")
 	name := r.PathValue("name")
+	if !validSkillPathName(name) {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid skill name"})
+		return
+	}
 	// Mutation — owner-only. Identity.CanAccessAgent is a
 	// deferred-true for session callers and would let anyone delete
 	// skills off any agent.

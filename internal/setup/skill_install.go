@@ -883,6 +883,7 @@ func (s *Server) handleSkillDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	source, repo := normalizeSkillDetailSource(source, q.Get("repo"))
 	switch source {
 	case "auto", "skillssh", "skills.sh", "":
 		query := firstNonEmptyString(q.Get("skillId"), q.Get("name"), q.Get("id"))
@@ -892,7 +893,7 @@ func (s *Server) handleSkillDetail(w http.ResponseWriter, r *http.Request) {
 			jsonResponse(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		pick := pickSkillsShDetail(results, q.Get("id"), q.Get("skillId"), q.Get("name"), q.Get("repo"))
+		pick := pickSkillsShDetail(results, q.Get("id"), q.Get("skillId"), q.Get("name"), repo)
 		if pick == nil {
 			jsonResponse(w, http.StatusNotFound, map[string]any{"ok": false, "error": "skill not found"})
 			return
