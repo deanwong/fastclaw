@@ -32,9 +32,36 @@ func viewForIDs(agentID, projectID, sessionID string) ViewRef {
 	}
 }
 
+func viewScopes(view ViewRef) []ScopeRef {
+	switch view.Kind {
+	case ViewKindProjectTree:
+		scopes := []ScopeRef{
+			{Kind: ScopeKindProjectRoot, AgentID: view.AgentID, ProjectID: view.ProjectID},
+		}
+		if view.SessionID != "" {
+			scopes = append(scopes, ScopeRef{
+				Kind:      ScopeKindProjectSession,
+				AgentID:   view.AgentID,
+				ProjectID: view.ProjectID,
+				SessionID: view.SessionID,
+			})
+		}
+		return scopes
+	case ViewKindSession:
+		return []ScopeRef{{Kind: ScopeKindSession, AgentID: view.AgentID, SessionID: view.SessionID}}
+	default:
+		return []ScopeRef{{Kind: ScopeKindAgentRoot, AgentID: view.AgentID}}
+	}
+}
+
 func aggregateScopesFor(scope ScopeRef) []ScopeRef {
 	out := []ScopeRef{{Kind: ScopeKindAgentTree, AgentID: scope.AgentID}}
 	if scope.ProjectID != "" {
+		out = append(out, ScopeRef{
+			Kind:      ScopeKindProjectRoot,
+			AgentID:   scope.AgentID,
+			ProjectID: scope.ProjectID,
+		})
 		out = append(out, ScopeRef{
 			Kind:      ScopeKindProjectTree,
 			AgentID:   scope.AgentID,

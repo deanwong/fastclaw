@@ -146,6 +146,10 @@ func (s *CatalogBackedStore) MaterializeScope(ctx context.Context, agentID, proj
 	return s.materializer.Materialize(ctx, viewForIDs(agentID, projectID, sessionID))
 }
 
+func (s *CatalogBackedStore) CurrentViewRevision(ctx context.Context, agentID, projectID, sessionID string) (ViewRevision, error) {
+	return s.service.CurrentViewRevision(ctx, viewForIDs(agentID, projectID, sessionID))
+}
+
 type WorkspaceRuntime struct {
 	Files        *FileService
 	Store        Store

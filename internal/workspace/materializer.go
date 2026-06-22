@@ -6,10 +6,12 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const (
@@ -57,11 +59,11 @@ func (m *Materializer) Materialize(ctx context.Context, view ViewRef) (string, i
 }
 
 func (m *Materializer) currentRevision(ctx context.Context, view ViewRef) (int64, error) {
-	revision, _, err := m.service.ListView(ctx, view)
+	rev, err := m.service.CurrentViewRevision(ctx, view)
 	if err != nil {
 		return 0, err
 	}
-	return revision, nil
+	return rev.Revision, nil
 }
 
 func (m *Materializer) materializeFromCatalog(ctx context.Context, view ViewRef, root string) error {
@@ -69,45 +71,47 @@ func (m *Materializer) materializeFromCatalog(ctx context.Context, view ViewRef,
 	if err != nil {
 		return err
 	}
-	tmpRoot := root + ".tmp"
-	_ = os.RemoveAll(tmpRoot)
-	if err := os.MkdirAll(tmpRoot, 0o755); err != nil {
+	tmpRoot, err := createMaterializeTempRoot(root)
+	if err != nil {
 		return err
 	}
+	defer os.RemoveAll(tmpRoot)
 	for _, file := range files {
 		rc, err := m.openByRecord(ctx, &file)
 		if err != nil {
-			_ = os.RemoveAll(tmpRoot)
 			return err
 		}
 		target := filepath.Join(tmpRoot, filepath.FromSlash(materializedPathForFile(&file, view)))
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			rc.Close()
-			_ = os.RemoveAll(tmpRoot)
 			return err
 		}
 		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 		if err != nil {
 			rc.Close()
-			_ = os.RemoveAll(tmpRoot)
 			return err
 		}
 		_, copyErr := io.Copy(out, rc)
 		rc.Close()
 		closeErr := out.Close()
 		if copyErr != nil {
-			_ = os.RemoveAll(tmpRoot)
 			return copyErr
 		}
 		if closeErr != nil {
-			_ = os.RemoveAll(tmpRoot)
 			return closeErr
 		}
 	}
-	_ = os.RemoveAll(root)
+	if m.materializedReady(root) {
+		return nil
+	}
+	if err := os.RemoveAll(root); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	_ = os.Remove(materializedReadyPath(root))
 	if err := os.Rename(tmpRoot, root); err != nil {
-		_ = os.RemoveAll(tmpRoot)
+		if m.materializedReady(root) {
+			return nil
+		}
 		return err
 	}
 	return m.markMaterializedReady(root)
@@ -126,16 +130,25 @@ func (m *Materializer) hydrateFromSnapshot(ctx context.Context, view ViewRef, re
 		return err
 	}
 	defer rc.Close()
-	tmpRoot := root + ".tmp"
-	_ = os.RemoveAll(tmpRoot)
-	if err := untarGzipToDir(rc, tmpRoot); err != nil {
-		_ = os.RemoveAll(tmpRoot)
+	tmpRoot, err := createMaterializeTempRoot(root)
+	if err != nil {
 		return err
 	}
-	_ = os.RemoveAll(root)
+	defer os.RemoveAll(tmpRoot)
+	if err := untarGzipToDir(rc, tmpRoot); err != nil {
+		return err
+	}
+	if m.materializedReady(root) {
+		return nil
+	}
+	if err := os.RemoveAll(root); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	_ = os.Remove(materializedReadyPath(root))
 	if err := os.Rename(tmpRoot, root); err != nil {
-		_ = os.RemoveAll(tmpRoot)
+		if m.materializedReady(root) {
+			return nil
+		}
 		return err
 	}
 	return m.markMaterializedReady(root)
@@ -193,13 +206,16 @@ func (m *Materializer) pruneOldArtifacts(ctx context.Context, view ViewRef, keep
 		if i < keep {
 			continue
 		}
+		root := materializedRoot(m.root, view, snap.Revision)
+		if !m.materializedReady(root) {
+			continue
+		}
 		if err := m.service.blobs.DeleteBlob(ctx, snap.StorageKey); err != nil {
 			return err
 		}
 		if err := m.service.catalog.deleteSnapshot(ctx, view, snap.Revision); err != nil {
 			return err
 		}
-		root := materializedRoot(m.root, view, snap.Revision)
 		_ = os.RemoveAll(root)
 		_ = os.Remove(materializedReadyPath(root))
 	}
@@ -326,4 +342,13 @@ func (m *Materializer) openByRecord(ctx context.Context, file *FileRecord) (io.R
 		return nil, err
 	}
 	return m.service.blobs.GetBlob(ctx, blob.StorageKey, blob.BackendVersionID)
+}
+
+func createMaterializeTempRoot(root string) (string, error) {
+	parent := filepath.Dir(root)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return "", err
+	}
+	pattern := fmt.Sprintf("%s.tmp.%s.%d.*", filepath.Base(root), resolvedNodeID(), os.Getpid())
+	return os.MkdirTemp(parent, pattern+time.Now().UTC().Format("20060102150405"))
 }

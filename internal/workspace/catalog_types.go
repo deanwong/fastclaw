@@ -44,6 +44,12 @@ type ViewRef struct {
 	SessionID string
 }
 
+type ViewRevision struct {
+	ViewRef
+	Revision  int64
+	Watermark time.Time
+}
+
 type FileRecord struct {
 	ID            string
 	AgentID       string

@@ -10,6 +10,12 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
+type hydrateResult struct {
+	Total  int
+	Copied int
+	Failed int
+}
+
 // hydrateWorkspace copies every object from the workspace Store (S3 / local
 // FS / whatever) into the sandbox's /workspace directory. Called once per
 // sandbox creation so that when an agent's first `exec` runs, the sandbox
@@ -19,41 +25,52 @@ import (
 // logged and skipped rather than failing the whole hydrate. The typical
 // workspace is a handful of files (MB-range PDFs, audio clips); for larger
 // setups consider paginated / parallel copy, or E2B's snapshot API.
-func hydrateWorkspace(ctx context.Context, ws workspace.Store, ex Executor, agentID, projectID, sessionID, sandboxRoot string) {
+func hydrateWorkspace(ctx context.Context, ws workspace.Store, ex Executor, agentID, projectID, sessionID, sandboxRoot string) hydrateResult {
 	if ws == nil || ex == nil {
-		return
+		return hydrateResult{}
 	}
 	objs, err := ws.List(ctx, agentID, projectID, sessionID)
 	if err != nil {
 		logx.Warn(ctx, "workspace hydrate: list failed", "agent", agentID, "project", projectID, "session", sessionID, "error", err)
-		return
+		return hydrateResult{}
 	}
+	result := hydrateResult{Total: len(objs)}
 	if len(objs) == 0 {
-		return
+		return result
 	}
-	copied := 0
 	for _, obj := range objs {
 		target := path.Join(sandboxRoot, obj.Path)
 		rc, getErr := ws.Get(ctx, agentID, projectID, sessionID, obj.Path)
 		if getErr != nil {
 			logx.Warn(ctx, "workspace hydrate: get failed", "agent", agentID, "project", projectID, "session", sessionID, "path", obj.Path, "error", getErr)
+			result.Failed++
 			continue
 		}
 		content, readErr := io.ReadAll(rc)
 		rc.Close()
 		if readErr != nil {
 			logx.Warn(ctx, "workspace hydrate: read failed", "agent", agentID, "project", projectID, "session", sessionID, "path", obj.Path, "error", readErr)
+			result.Failed++
 			continue
 		}
 		// Executor.WriteFile accepts the full sandbox path; all current
 		// implementations (docker/e2b) handle mkdir implicitly.
 		if _, wErr := ex.WriteFile(ctx, target, string(content)); wErr != nil {
 			logx.Warn(ctx, "workspace hydrate: sandbox write failed", "agent", agentID, "project", projectID, "session", sessionID, "path", target, "error", wErr)
+			result.Failed++
 			continue
 		}
-		copied++
+		result.Copied++
 	}
-	logx.Info(ctx, "workspace hydrated into sandbox", "agent", agentID, "project", projectID, "session", sessionID, "files", copied, "root", sandboxRoot)
+	logx.Info(ctx, "workspace hydrated into sandbox",
+		"agent", agentID,
+		"project", projectID,
+		"session", sessionID,
+		"total", result.Total,
+		"copied", result.Copied,
+		"failed", result.Failed,
+		"root", sandboxRoot)
+	return result
 }
 
 // defaultSandboxRoot is where hydrated files land inside the sandbox. Kept

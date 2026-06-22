@@ -52,6 +52,7 @@ type LifecyclePool struct {
 	// write_file tool calls (which already write through workspace.Store)
 	// to produce files the agent later reads via read_file.
 	workspace workspace.Store
+	runtime   *dockerRuntimeManager
 
 	stopCh chan struct{}
 	done   chan struct{}
@@ -102,6 +103,9 @@ func (p *LifecyclePool) SetWorkspace(ws workspace.Store) {
 	if sw, ok := p.inner.(workspaceAware); ok {
 		sw.SetWorkspace(ws)
 	}
+	if pool, ok := p.inner.(*DockerExecutorPool); ok {
+		p.runtime = pool.runtime
+	}
 }
 
 // workspaceAware is implemented by inner pools that fold workspace
@@ -109,6 +113,10 @@ func (p *LifecyclePool) SetWorkspace(ws workspace.Store) {
 // shouldn't double-hydrate via the per-file path).
 type workspaceAware interface {
 	SetWorkspace(ws workspace.Store)
+}
+
+type runtimeManagedWorkspace interface {
+	managesWorkspaceHydration() bool
 }
 
 // Start the idle sweep goroutine. Safe to call multiple times; only the
@@ -217,10 +225,20 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 			delete(files, path)
 		}
 	}
+	if p.runtime != nil {
+		if err := p.runtime.clearTombstonesMissingFromSnapshot(sc.agentID, sc.projectID, sc.sessionID, files); err != nil {
+			logx.Warn(ctx, "sandbox sync: clear tombstones failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "error", err)
+		}
+	}
 
 	// --- upsert new / changed files ---
 	written := 0
 	for path, data := range files {
+		if p.runtime != nil {
+			if tombstone, ok, err := p.runtime.tombstoneFor(sc.agentID, sc.projectID, sc.sessionID, path); err == nil && ok && tombstone.TombstoneSize == int64(len(data)) {
+				continue
+			}
+		}
 		// Skip files that the store already has with identical size —
 		// avoids rewriting every file every sync when nothing changed.
 		// Content equality would be stricter but requires a full
@@ -231,6 +249,9 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 		if err := p.workspace.Put(ctx, sc.agentID, sc.projectID, sc.sessionID, path, bytesReader(data), int64(len(data)), ""); err != nil {
 			logx.Warn(ctx, "sandbox sync: put failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", path, "error", err)
 			continue
+		}
+		if p.runtime != nil {
+			_ = p.runtime.noteSandboxWrite(sc.agentID, sc.projectID, sc.sessionID, path, int64(len(data)))
 		}
 		written++
 	}
@@ -253,6 +274,9 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 					if err := p.workspace.Delete(ctx, sc.agentID, sc.projectID, sc.sessionID, obj.Path); err != nil {
 						logx.Warn(ctx, "sandbox sync: delete failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", obj.Path, "error", err)
 						continue
+					}
+					if p.runtime != nil {
+						_ = p.runtime.removeRuntimePath(sc.agentID, sc.projectID, sc.sessionID, obj.Path)
 					}
 					deleted++
 				}
@@ -301,6 +325,12 @@ func (p *LifecyclePool) Get(ctx context.Context, agentID, projectID, sessionID s
 func (p *LifecyclePool) Release(agentID, projectID, sessionID string) error {
 	k := poolKey(agentID, projectID, sessionID)
 	p.mu.Lock()
+	sc, ok := p.scopes[k]
+	p.mu.Unlock()
+	if ok {
+		p.flushIfSupported(sc)
+	}
+	p.mu.Lock()
 	delete(p.lastUsed, k)
 	delete(p.hydratedAt, k)
 	delete(p.scopes, k)
@@ -319,6 +349,15 @@ func (p *LifecyclePool) CloseAll() {
 		close(p.stopCh)
 	}
 	<-p.done
+	p.mu.Lock()
+	scopes := make([]sandboxScope, 0, len(p.scopes))
+	for _, sc := range p.scopes {
+		scopes = append(scopes, sc)
+	}
+	p.mu.Unlock()
+	for _, sc := range scopes {
+		p.flushIfSupported(sc)
+	}
 	p.inner.CloseAll()
 	p.mu.Lock()
 	p.lastUsed = make(map[string]time.Time)
@@ -347,6 +386,7 @@ func (p *LifecyclePool) getInner(ctx context.Context, sc sandboxScope) (Executor
 		return nil, err
 	}
 	if p.workspace != nil {
+		_, runtimeManaged := p.inner.(runtimeManagedWorkspace)
 		latest := p.workspaceWatermark(ctx, sc)
 		_, selfHydrates := p.inner.(workspaceAware)
 		switch {
@@ -358,12 +398,20 @@ func (p *LifecyclePool) getInner(ctx context.Context, sc sandboxScope) (Executor
 				"has_hydrated", hasHydrated,
 				"last_hydrated", lastHydrated,
 				"latest_workspace", latest,
+				"runtime_managed", runtimeManaged,
 				"self_hydrates", selfHydrates,
 				"action", "initial_hydrate")
-			if !selfHydrates {
-				hydrateWorkspace(ctx, p.workspace, ex, sc.agentID, sc.projectID, sc.sessionID, defaultSandboxRoot)
+			switch {
+			case runtimeManaged:
+				p.markHydrated(k, latest)
+			case selfHydrates:
+				p.markHydrated(k, latest)
+			default:
+				result := hydrateWorkspace(ctx, p.workspace, ex, sc.agentID, sc.projectID, sc.sessionID, defaultSandboxRoot)
+				if shouldMarkHydrated(result) {
+					p.markHydrated(k, latest)
+				}
 			}
-			p.markHydrated(k, latest)
 		case latest.After(lastHydrated):
 			logx.Debug(ctx, "workspace hydrate watermark check",
 				"agent", sc.agentID,
@@ -372,10 +420,20 @@ func (p *LifecyclePool) getInner(ctx context.Context, sc sandboxScope) (Executor
 				"has_hydrated", hasHydrated,
 				"last_hydrated", lastHydrated,
 				"latest_workspace", latest,
+				"runtime_managed", runtimeManaged,
 				"self_hydrates", selfHydrates,
 				"action", "rehydrate")
-			hydrateWorkspace(ctx, p.workspace, ex, sc.agentID, sc.projectID, sc.sessionID, defaultSandboxRoot)
-			p.markHydrated(k, latest)
+			switch {
+			case runtimeManaged:
+				p.markHydrated(k, latest)
+			case selfHydrates:
+				p.markHydrated(k, latest)
+			default:
+				result := hydrateWorkspace(ctx, p.workspace, ex, sc.agentID, sc.projectID, sc.sessionID, defaultSandboxRoot)
+				if shouldMarkHydrated(result) {
+					p.markHydrated(k, latest)
+				}
+			}
 		default:
 			logx.Debug(ctx, "workspace hydrate watermark check",
 				"agent", sc.agentID,
@@ -384,11 +442,22 @@ func (p *LifecyclePool) getInner(ctx context.Context, sc sandboxScope) (Executor
 				"has_hydrated", hasHydrated,
 				"last_hydrated", lastHydrated,
 				"latest_workspace", latest,
+				"runtime_managed", runtimeManaged,
 				"self_hydrates", selfHydrates,
 				"action", "skip")
 		}
 	}
 	return ex, nil
+}
+
+func shouldMarkHydrated(result hydrateResult) bool {
+	if result.Total == 0 {
+		return true
+	}
+	if result.Failed == 0 {
+		return true
+	}
+	return result.Copied > 0
 }
 
 // workspaceWatermark returns the newest ModTime currently visible in the
@@ -538,6 +607,9 @@ func (p *LifecyclePool) mirrorSandboxWrite(ctx context.Context, sc sandboxScope,
 			"agent", sc.agentID, "project", sc.projectID, "session", sc.sessionID,
 			"path", key, "error", err)
 		return
+	}
+	if p.runtime != nil {
+		_ = p.runtime.noteSandboxWrite(sc.agentID, sc.projectID, sc.sessionID, key, int64(len(content)))
 	}
 	logx.Debug(ctx, "sandbox synced to workspace store", "agent", sc.agentID, "session", sc.sessionID, "cause", "post-write", "path", key)
 }

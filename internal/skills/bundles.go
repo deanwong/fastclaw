@@ -31,7 +31,7 @@ const (
 	MaxSkillUnpackedBytes int64 = 256 << 20
 	MaxSkillFileBytes     int64 = 32 << 20
 	MaxSkillMDBytes       int64 = 5 << 20
-	MaxSkillFileCount           = 5000
+	MaxSkillFileCount           = 15000
 	MaxSkillPathBytes           = 512
 )
 

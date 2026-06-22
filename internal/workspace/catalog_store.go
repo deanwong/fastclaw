@@ -67,10 +67,8 @@ func (c *CatalogStore) IncrementHead(ctx context.Context, tx *sql.Tx, scope Scop
 		return 0, err
 	}
 	now := nowUTC()
-	_, err := tx.ExecContext(ctx,
-		`UPDATE workspace_scope_heads SET revision = revision + 1, updated_at = `+c.ph(5)+`
-		 WHERE scope_kind = `+c.ph(1)+` AND agent_id = `+c.ph(2)+` AND project_id = `+c.ph(3)+` AND session_id = `+c.ph(4),
-		string(scope.Kind), scope.AgentID, scope.ProjectID, scope.SessionID, now)
+	q, args := c.incrementHeadUpdate(scope, now)
+	_, err := tx.ExecContext(ctx, q, args...)
 	if err != nil {
 		return 0, err
 	}
@@ -79,6 +77,16 @@ func (c *CatalogStore) IncrementHead(ctx context.Context, tx *sql.Tx, scope Scop
 		`SELECT revision FROM workspace_scope_heads WHERE scope_kind = `+c.ph(1)+` AND agent_id = `+c.ph(2)+` AND project_id = `+c.ph(3)+` AND session_id = `+c.ph(4),
 		string(scope.Kind), scope.AgentID, scope.ProjectID, scope.SessionID).Scan(&rev)
 	return rev, err
+}
+
+func (c *CatalogStore) incrementHeadUpdate(scope ScopeRef, now any) (string, []any) {
+	q := `UPDATE workspace_scope_heads SET revision = revision + 1, updated_at = ` + c.ph(5) + `
+			 WHERE scope_kind = ` + c.ph(1) + ` AND agent_id = ` + c.ph(2) + ` AND project_id = ` + c.ph(3) + ` AND session_id = ` + c.ph(4)
+	args := []any{now, string(scope.Kind), scope.AgentID, scope.ProjectID, scope.SessionID}
+	if c.dialect == "postgres" {
+		args = []any{string(scope.Kind), scope.AgentID, scope.ProjectID, scope.SessionID, now}
+	}
+	return q, args
 }
 
 func (c *CatalogStore) appendEvent(ctx context.Context, tx *sql.Tx, scope ScopeRef, revision int64, fileID string, eventType EventType) error {

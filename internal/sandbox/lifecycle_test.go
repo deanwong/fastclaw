@@ -18,9 +18,10 @@ import (
 // invoked (or wasn't). Also records WriteFile targets so hydrate tests can
 // check which paths landed inside the sandbox.
 type fakeExecutor struct {
-	execs   int32
-	closed  int32
-	agentID string
+	execs    int32
+	closed   int32
+	agentID  string
+	writeErr error
 
 	mu     sync.Mutex
 	writes map[string]string
@@ -32,6 +33,9 @@ func (f *fakeExecutor) Exec(ctx context.Context, command string, timeout time.Du
 }
 func (f *fakeExecutor) ReadFile(ctx context.Context, path string) (string, error) { return "", nil }
 func (f *fakeExecutor) WriteFile(ctx context.Context, p, c string) (string, error) {
+	if f.writeErr != nil {
+		return "", f.writeErr
+	}
 	f.mu.Lock()
 	if f.writes == nil {
 		f.writes = map[string]string{}
@@ -379,6 +383,47 @@ func TestLifecycle_RehydratesWhenWorkspaceStoreChanges(t *testing.T) {
 	}
 }
 
+func TestLifecycle_DoesNotMarkHydratedWhenHydrateFullyFails(t *testing.T) {
+	inner := newFakePool()
+	ws := newFakeWorkspace()
+	ws.put("dave", "report.pdf", []byte("pdf-bytes"))
+
+	lp := NewLifecyclePool(inner, 0, 0)
+	lp.SetWorkspace(ws)
+	lp.Start()
+	defer lp.CloseAll()
+
+	inner.live["dave"] = &fakeExecutor{agentID: "dave", writeErr: errors.New("permission denied")}
+	ex, _ := lp.Get(context.Background(), "dave", "", "")
+	if _, err := ex.Exec(context.Background(), "ls /workspace", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	underlying := inner.live["dave"]
+	if underlying == nil {
+		t.Fatal("expected underlying executor")
+	}
+
+	lp.mu.Lock()
+	watermark := lp.hydratedAt["dave"]
+	lp.mu.Unlock()
+	if !watermark.IsZero() {
+		t.Fatalf("expected hydrate watermark to remain unset after full failure, got %v", watermark)
+	}
+
+	ws.put("dave", "retry.txt", []byte("retry"))
+	underlying.writeErr = nil
+	if _, err := ex.Exec(context.Background(), "ls /workspace", time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	underlying.mu.Lock()
+	_, ok := underlying.writes[defaultSandboxRoot+"/retry.txt"]
+	underlying.mu.Unlock()
+	if !ok {
+		t.Fatalf("expected hydrate retry after prior full failure")
+	}
+}
+
 func mapKeys(m map[string]string) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
@@ -392,8 +437,9 @@ func mapKeys(m map[string]string) []string {
 // bytes to the store.
 type snapshottingExecutor struct {
 	fakeExecutor
-	files map[string][]byte
-	err   error
+	workspaceRoot string
+	files         map[string][]byte
+	err           error
 }
 
 func (s *snapshottingExecutor) Exec(ctx context.Context, command string, timeout time.Duration) (string, error) {
@@ -472,6 +518,53 @@ func TestLifecycle_FlushOnEvict(t *testing.T) {
 			t.Fatalf("flushed %q content mismatch: got %q want %q", path, data, want)
 		}
 	}
+}
+
+func TestLifecycle_ReleaseFlushesSnapshotBeforeInnerRelease(t *testing.T) {
+	ws := newFakeWorkspace()
+	files := map[string][]byte{"final.txt": []byte("saved")}
+	pool := newSnappingPool(files)
+
+	lp := NewLifecyclePool(pool, 0, 0)
+	lp.SetWorkspace(ws)
+	lp.Start()
+	defer lp.CloseAll()
+
+	ex, _ := lp.Get(context.Background(), "erin", "", "session-1")
+	if _, err := ex.Exec(context.Background(), "python generate.py", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := lp.Release("erin", "", "session-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	rc, err := ws.Get(context.Background(), "erin", "", "session-1", "final.txt")
+	if err != nil {
+		t.Fatalf("release did not flush snapshot: %v", err)
+	}
+	rc.Close()
+}
+
+func TestLifecycle_CloseAllFlushesSnapshotsBeforeClose(t *testing.T) {
+	ws := newFakeWorkspace()
+	files := map[string][]byte{"shutdown.txt": []byte("saved")}
+	pool := newSnappingPool(files)
+
+	lp := NewLifecyclePool(pool, time.Second, time.Second)
+	lp.SetWorkspace(ws)
+	lp.Start()
+
+	ex, _ := lp.Get(context.Background(), "erin", "", "session-2")
+	if _, err := ex.Exec(context.Background(), "python generate.py", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	lp.CloseAll()
+
+	rc, err := ws.Get(context.Background(), "erin", "", "session-2", "shutdown.txt")
+	if err != nil {
+		t.Fatalf("close all did not flush snapshot: %v", err)
+	}
+	rc.Close()
 }
 
 func TestLifecycle_SyncSnapshotSkipsInternalMaterializedFiles(t *testing.T) {

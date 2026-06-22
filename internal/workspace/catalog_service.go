@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
@@ -142,14 +143,7 @@ func blobWriteBackendVersionID(info *BlobWriteInfo) string {
 }
 
 func (s *FileService) ListView(ctx context.Context, view ViewRef) (int64, []FileRecord, error) {
-	headScope := ScopeRef{Kind: ScopeKindAgentTree, AgentID: view.AgentID, ProjectID: view.ProjectID, SessionID: view.SessionID}
-	switch view.Kind {
-	case ViewKindSession:
-		headScope.Kind = ScopeKindSession
-	case ViewKindProjectTree:
-		headScope.Kind = ScopeKindProjectTree
-	}
-	head, err := s.catalog.GetHead(ctx, headScope)
+	rev, err := s.CurrentViewRevision(ctx, view)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -157,7 +151,31 @@ func (s *FileService) ListView(ctx context.Context, view ViewRef) (int64, []File
 	if err != nil {
 		return 0, nil, err
 	}
-	return head.Revision, files, nil
+	return rev.Revision, files, nil
+}
+
+func (s *FileService) CurrentViewRevision(ctx context.Context, view ViewRef) (ViewRevision, error) {
+	var (
+		revision  int64
+		watermark time.Time
+	)
+	for _, scope := range viewScopes(view) {
+		head, err := s.catalog.GetHead(ctx, scope)
+		if err != nil {
+			return ViewRevision{}, err
+		}
+		if head.Revision > revision {
+			revision = head.Revision
+		}
+		if head.UpdatedAt.After(watermark) {
+			watermark = head.UpdatedAt
+		}
+	}
+	return ViewRevision{
+		ViewRef:   view,
+		Revision:  revision,
+		Watermark: watermark.UTC(),
+	}, nil
 }
 
 func (s *FileService) GetFile(ctx context.Context, fileID string) (*FileRecord, *BlobRecord, error) {

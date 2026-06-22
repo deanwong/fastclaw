@@ -3,6 +3,8 @@ package workspace
 import (
 	"context"
 	"log/slog"
+	"os"
+	"strings"
 	"sync"
 )
 
@@ -73,6 +75,23 @@ func (w *snapshotWorker) loop() {
 				"project", view.ProjectID,
 				"session", view.SessionID,
 				"error", err)
+		} else if isMasterNode() {
+			if err := w.materializer.pruneOldArtifacts(context.Background(), view, retainSnapshotsPerView); err != nil {
+				slog.Warn("workspace snapshot prune failed",
+					"view_kind", view.Kind,
+					"agent", view.AgentID,
+					"project", view.ProjectID,
+					"session", view.SessionID,
+					"error", err)
+			}
+		} else if strings.TrimSpace(os.Getenv(envFastclawMasterNode)) != "" {
+			slog.Debug("workspace snapshot prune skipped on non-master node",
+				"view_kind", view.Kind,
+				"agent", view.AgentID,
+				"project", view.ProjectID,
+				"session", view.SessionID,
+				"node_id", resolvedNodeID(),
+				"master_node_id", strings.TrimSpace(os.Getenv(envFastclawMasterNode)))
 		} else if err := w.materializer.pruneOldArtifacts(context.Background(), view, retainSnapshotsPerView); err != nil {
 			slog.Warn("workspace snapshot prune failed",
 				"view_kind", view.Kind,

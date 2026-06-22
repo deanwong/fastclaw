@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	workspace2 "github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
@@ -195,15 +196,19 @@ func shellQuote(s string) string {
 
 // DockerExecutorPool manages per-(agent,session) DockerExecutor instances.
 type DockerExecutorPool struct {
-	mu        sync.Mutex
-	executors map[string]*DockerExecutor // key = poolKey(agentID, sessionID)
-	image     string
-	policy    *Policy
+	mu          sync.Mutex
+	executors   map[string]*DockerExecutor // key = poolKey(agentID, sessionID)
+	createLocks map[string]*sync.Mutex
+	image       string
+	policy      *Policy
 	// workspaceRoot is FASTCLAW_HOME. It is used for skill directories;
 	// workspace content is mounted from the catalog materializer.
 	workspaceRoot string
 	workspace     *workspace2.WorkspaceRuntime
+	runtime       *dockerRuntimeManager
 }
+
+func (p *DockerExecutorPool) managesWorkspaceHydration() bool { return true }
 
 // poolKey is the composite map key used by the executor pools. Every
 // (project, session) pair gets its own slot — including chats that
@@ -238,21 +243,63 @@ func NewDockerExecutorPool(image, workspaceRoot string, policy *Policy, ws *work
 	}
 	return &DockerExecutorPool{
 		executors:     make(map[string]*DockerExecutor),
+		createLocks:   make(map[string]*sync.Mutex),
 		image:         image,
 		policy:        policy,
 		workspaceRoot: workspaceRoot,
 		workspace:     ws,
+		runtime:       newDockerRuntimeManager(workspaceRoot, ws),
 	}
 }
 
-func (p *DockerExecutorPool) Get(ctx context.Context, agentID, projectID, sessionID string) (Executor, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+func (p *DockerExecutorPool) SetWorkspace(ws workspace2.Store) {}
 
+func (p *DockerExecutorPool) Get(ctx context.Context, agentID, projectID, sessionID string) (Executor, error) {
 	key := poolKey(agentID, projectID, sessionID)
+	p.mu.Lock()
 	if ex, ok := p.executors[key]; ok {
+		p.mu.Unlock()
+		if p.runtime != nil {
+			view := workspace2.ViewRef{Kind: workspace2.ViewKindAgentTree, AgentID: agentID, ProjectID: projectID, SessionID: sessionID}
+			switch {
+			case projectID != "" && sessionID != "":
+				view.Kind = workspace2.ViewKindProjectTree
+			case sessionID != "":
+				view.Kind = workspace2.ViewKindSession
+			case projectID != "":
+				view.Kind = workspace2.ViewKindProjectTree
+			}
+			if err := p.runtime.reconcileIfStale(ctx, view); err != nil {
+				return nil, fmt.Errorf("reconcile docker runtime: %w", err)
+			}
+		}
 		return ex, nil
 	}
+	createLock := p.createLockForLocked(key)
+	p.mu.Unlock()
+	createLock.Lock()
+	defer createLock.Unlock()
+
+	p.mu.Lock()
+	if ex, ok := p.executors[key]; ok {
+		p.mu.Unlock()
+		if p.runtime != nil {
+			view := workspace2.ViewRef{Kind: workspace2.ViewKindAgentTree, AgentID: agentID, ProjectID: projectID, SessionID: sessionID}
+			switch {
+			case projectID != "" && sessionID != "":
+				view.Kind = workspace2.ViewKindProjectTree
+			case sessionID != "":
+				view.Kind = workspace2.ViewKindSession
+			case projectID != "":
+				view.Kind = workspace2.ViewKindProjectTree
+			}
+			if err := p.runtime.reconcileIfStale(ctx, view); err != nil {
+				return nil, fmt.Errorf("reconcile docker runtime: %w", err)
+			}
+		}
+		return ex, nil
+	}
+	p.mu.Unlock()
 
 	// Bind-mount layout. Project chats mount the materialized project
 	// root (so siblings show up under /workspace) and cwd into their
@@ -280,9 +327,9 @@ func (p *DockerExecutorPool) Get(ctx context.Context, agentID, projectID, sessio
 	case sessionID != "":
 		view.Kind = workspace2.ViewKindSession
 	}
-	root, _, err := p.workspace.Materializer.Materialize(ctx, view)
+	root, revision, err := p.runtime.prepareRuntime(ctx, view)
 	if err != nil {
-		return nil, fmt.Errorf("materialize workspace: %w", err)
+		return nil, fmt.Errorf("prepare docker runtime: %w", err)
 	}
 	workspace = root
 	switch {
@@ -333,9 +380,42 @@ func (p *DockerExecutorPool) Get(ctx context.Context, agentID, projectID, sessio
 	if err := sb.CreateContext(ctx); err != nil {
 		return nil, fmt.Errorf("create docker sandbox: %w", err)
 	}
+	logFields := []any{
+		"view_kind", view.Kind,
+		"agent", agentID,
+		"project", projectID,
+		"session", sessionID,
+		"runtime_root", workspace,
+		"materialized_revision", revision,
+		"workdir", workdir,
+	}
+	if _, err := sb.Exec(ctx, `set -e
+probe_dir=/workspace/.fastclaw-probe
+probe_file="$probe_dir/write-test"
+mkdir -p "$probe_dir"
+printf ok > "$probe_file"
+test "$(cat "$probe_file")" = ok
+rm -f "$probe_file"
+rmdir "$probe_dir" 2>/dev/null || true`, ""); err != nil {
+		logx.Warn(ctx, "docker sandbox workspace probe failed", append(logFields, "error", err)...)
+		_ = sb.Close()
+		return nil, fmt.Errorf("probe docker workspace: %w", err)
+	}
+	logx.Info(ctx, "docker sandbox workspace probe complete", logFields...)
 	ex := &DockerExecutor{sb: sb}
+	p.mu.Lock()
 	p.executors[key] = ex
+	p.mu.Unlock()
 	return ex, nil
+}
+
+func (p *DockerExecutorPool) createLockForLocked(key string) *sync.Mutex {
+	lock := p.createLocks[key]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		p.createLocks[key] = lock
+	}
+	return lock
 }
 
 func (p *DockerExecutorPool) Release(agentID, projectID, sessionID string) error {
@@ -344,7 +424,8 @@ func (p *DockerExecutorPool) Release(agentID, projectID, sessionID string) error
 	key := poolKey(agentID, projectID, sessionID)
 	if ex, ok := p.executors[key]; ok {
 		delete(p.executors, key)
-		return ex.Close()
+		closeErr := ex.Close()
+		return closeErr
 	}
 	return nil
 }
@@ -353,7 +434,7 @@ func (p *DockerExecutorPool) CloseAll() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for k, ex := range p.executors {
-		ex.Close()
+		_ = ex.Close()
 		delete(p.executors, k)
 	}
 }
