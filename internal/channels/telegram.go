@@ -14,6 +14,7 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 var mentionRe = regexp.MustCompile(`@(\w+)`)
@@ -62,12 +63,12 @@ func (t *Telegram) BotUsername() string {
 // Start begins long polling for Telegram updates.
 func (t *Telegram) Start(ctx context.Context) error {
 	// Register bot commands so users see them in the / menu
-	t.registerCommands()
+	t.registerCommands(ctx)
 
 	// Reclaim the bot before polling so a stray webhook or a previous
 	// holder's in-flight getUpdates doesn't lock us into the 3s retry
 	// spam loop inside tgbotapi.
-	t.claimBot()
+	t.claimBot(ctx)
 
 	u := tgbotapi.NewUpdate(0)
 	u.Timeout = 60
@@ -80,15 +81,15 @@ func (t *Telegram) Start(ctx context.Context) error {
 			t.bot.StopReceivingUpdates()
 			return nil
 		case update := <-updates:
-			t.handleUpdate(update)
+			t.handleUpdate(ctx, update)
 		}
 	}
 }
 
-func (t *Telegram) handleUpdate(update tgbotapi.Update) {
+func (t *Telegram) handleUpdate(ctx context.Context, update tgbotapi.Update) {
 	// Handle callback queries (inline keyboard button presses)
 	if update.CallbackQuery != nil {
-		t.handleCallbackQuery(update.CallbackQuery)
+		t.handleCallbackQuery(ctx, update.CallbackQuery)
 		return
 	}
 
@@ -102,7 +103,7 @@ func (t *Telegram) handleUpdate(update tgbotapi.Update) {
 	}
 
 	// Build inbound message
-	inbound := t.buildInboundMessage(msg)
+	inbound := t.buildInboundMessage(ctx, msg)
 	if inbound == nil {
 		return
 	}
@@ -110,7 +111,7 @@ func (t *Telegram) handleUpdate(update tgbotapi.Update) {
 	t.bus.Inbound <- *inbound
 }
 
-func (t *Telegram) buildInboundMessage(msg *tgbotapi.Message) *bus.InboundMessage {
+func (t *Telegram) buildInboundMessage(ctx context.Context, msg *tgbotapi.Message) *bus.InboundMessage {
 	// Handle photos
 	var photoURL string
 	if msg.Photo != nil && len(msg.Photo) > 0 {
@@ -118,7 +119,7 @@ func (t *Telegram) buildInboundMessage(msg *tgbotapi.Message) *bus.InboundMessag
 		largest := msg.Photo[len(msg.Photo)-1]
 		fileURL, err := t.bot.GetFileDirectURL(largest.FileID)
 		if err != nil {
-			slog.Warn("telegram get photo URL", "error", err)
+			logx.Warn(ctx, "telegram get photo URL", "error", err)
 		} else {
 			photoURL = fileURL
 		}
@@ -131,7 +132,7 @@ func (t *Telegram) buildInboundMessage(msg *tgbotapi.Message) *bus.InboundMessag
 	}
 	if text == "" && photoURL == "" {
 		// Unsupported message type (sticker, voice, etc.) - skip
-		slog.Debug("telegram skipping unsupported message type",
+		logx.Debug(ctx, "telegram skipping unsupported message type",
 			"chat_id", msg.Chat.ID,
 			"from", msg.From.UserName,
 		)
@@ -163,7 +164,7 @@ func (t *Telegram) buildInboundMessage(msg *tgbotapi.Message) *bus.InboundMessag
 		replyToMsgID = strconv.Itoa(msg.ReplyToMessage.MessageID)
 	}
 
-	slog.Info("telegram message received",
+	logx.Info(ctx, "telegram message received",
 		"from", senderName,
 		"chat_id", msg.Chat.ID,
 		"account", t.accountID,
@@ -189,11 +190,11 @@ func (t *Telegram) buildInboundMessage(msg *tgbotapi.Message) *bus.InboundMessag
 	}
 }
 
-func (t *Telegram) handleCallbackQuery(cq *tgbotapi.CallbackQuery) {
+func (t *Telegram) handleCallbackQuery(ctx context.Context, cq *tgbotapi.CallbackQuery) {
 	// Acknowledge the callback
 	callback := tgbotapi.NewCallback(cq.ID, "")
 	if _, err := t.bot.Request(callback); err != nil {
-		slog.Warn("telegram callback ack failed", "error", err)
+		logx.Warn(ctx, "telegram callback ack failed", "error", err)
 	}
 
 	if cq.Message == nil || cq.Data == "" {
@@ -229,17 +230,17 @@ func (t *Telegram) handleCallbackQuery(cq *tgbotapi.CallbackQuery) {
 // time — issuing a fresh getUpdates terminates whatever request is
 // in-flight on the other side. We use offset=-1, timeout=0 so this
 // returns immediately and we don't consume real updates.
-func (t *Telegram) claimBot() {
+func (t *Telegram) claimBot(ctx context.Context) {
 	if _, err := t.bot.Request(tgbotapi.DeleteWebhookConfig{DropPendingUpdates: false}); err != nil {
-		slog.Warn("telegram delete webhook on startup", "account", t.accountID, "error", err)
+		logx.Warn(ctx, "telegram delete webhook on startup", "account", t.accountID, "error", err)
 	}
 	if _, err := t.bot.GetUpdates(tgbotapi.UpdateConfig{Offset: -1, Timeout: 0, Limit: 1}); err != nil {
-		slog.Warn("telegram claim long-poll lock", "account", t.accountID, "error", err)
+		logx.Warn(ctx, "telegram claim long-poll lock", "account", t.accountID, "error", err)
 	}
 }
 
 // registerCommands sets the bot command menu visible to users.
-func (t *Telegram) registerCommands() {
+func (t *Telegram) registerCommands(ctx context.Context) {
 	commands := []tgbotapi.BotCommand{
 		{Command: "start", Description: "Start the bot"},
 		{Command: "new", Description: "Start a new conversation"},
@@ -257,9 +258,9 @@ func (t *Telegram) registerCommands() {
 	}
 	cfg := tgbotapi.NewSetMyCommands(commands...)
 	if _, err := t.bot.Request(cfg); err != nil {
-		slog.Warn("failed to set bot commands", "error", err)
+		logx.Warn(ctx, "failed to set bot commands", "error", err)
 	} else {
-		slog.Info("registered bot commands", "account", t.accountID, "count", len(commands))
+		logx.Info(ctx, "registered bot commands", "account", t.accountID, "count", len(commands))
 	}
 }
 

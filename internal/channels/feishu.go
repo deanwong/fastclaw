@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 var feishuRemoteImageMarkdownRegex = regexp.MustCompile(`!\[([^\]]*)\]\((https?://[^)]+)\)`)
@@ -117,13 +118,13 @@ func (l *Feishu) BotUsername() string { return l.botName }
 // already tolerates).
 func (l *Feishu) Start(ctx context.Context) error {
 	if name, openID, err := l.fetchBotInfo(ctx); err != nil {
-		slog.Warn("feishu bot info fetch failed", "account", l.accountID, "error", err)
+		logx.Warn(ctx, "feishu bot info fetch failed", "account", l.accountID, "error", err)
 	} else {
 		l.mu.Lock()
 		l.botName = name
 		l.botOpenID = openID
 		l.mu.Unlock()
-		slog.Info("feishu bot connected", "account", l.accountID, "name", name)
+		logx.Info(ctx, "feishu bot connected", "account", l.accountID, "name", name)
 	}
 	if l.useLongConn {
 		// Long-connection mode: outbound WS to Feishu, no public URL
@@ -323,7 +324,7 @@ type feishuMessageEvent struct {
 // single goroutine drives one webhook through to bus enqueue — Feishu
 // retries on non-200, so we'd rather block briefly than ack early and
 // drop on a panic.
-func (l *Feishu) HandleWebhook(body []byte) (responseBody []byte, status int, err error) {
+func (l *Feishu) HandleWebhook(ctx context.Context, body []byte) (responseBody []byte, status int, err error) {
 	// If 加密策略 is on, body arrives as {"encrypt": "<b64>"} and must
 	// be decrypted to plaintext JSON before further parsing. Detect the
 	// encrypted shape by peeking — a body with a non-empty "encrypt"
@@ -407,11 +408,11 @@ func (l *Feishu) HandleWebhook(body []byte) (responseBody []byte, status int, er
 		if err := json.Unmarshal(env.Event, &ev); err != nil {
 			return nil, http.StatusBadRequest, fmt.Errorf("parse event: %w", err)
 		}
-		l.dispatchInbound(context.Background(), ev)
+		l.dispatchInbound(ctx, ev)
 	default:
 		// Unknown event_type — ack with 200 so Feishu doesn't retry, but
 		// log so misconfigured subscriptions are visible.
-		slog.Debug("feishu unhandled event", "event_type", env.Header.EventType, "event_id", env.Header.EventID)
+		logx.Debug(ctx, "feishu unhandled event", "event_type", env.Header.EventType, "event_id", env.Header.EventID)
 	}
 	return []byte(`{"ok":true}`), http.StatusOK, nil
 }
@@ -432,14 +433,14 @@ func (l *Feishu) dispatchInbound(ctx context.Context, ev feishuMessageEvent) {
 			Text string `json:"text"`
 		}
 		if err := json.Unmarshal([]byte(ev.Message.Content), &content); err != nil {
-			slog.Debug("feishu content parse failed", "error", err)
+			logx.Debug(ctx, "feishu content parse failed", "error", err)
 			return
 		}
 		text = content.Text
 	case "image":
 		item, err := l.resolveImageAttachment(ctx, ev)
 		if err != nil {
-			slog.Warn("feishu image message skipped",
+			logx.Warn(ctx, "feishu image message skipped",
 				"account", l.accountID, "message_id", ev.Message.MessageID, "error", err)
 			return
 		}
@@ -447,7 +448,7 @@ func (l *Feishu) dispatchInbound(ctx context.Context, ev feishuMessageEvent) {
 	default:
 		// Feishu's "post" / "file" types each have their own content
 		// shape; defer until users ask.
-		slog.Debug("feishu non-text message skipped",
+		logx.Debug(ctx, "feishu non-text message skipped",
 			"account", l.accountID, "type", ev.Message.MessageType)
 		return
 	}
@@ -467,7 +468,7 @@ func (l *Feishu) dispatchInbound(ctx context.Context, ev feishuMessageEvent) {
 		msgID = strconv.FormatInt(time.Now().UnixNano(), 10)
 	}
 
-	slog.Info("feishu message received",
+	logx.Info(ctx, "feishu message received",
 		"account", l.accountID,
 		"from", ev.Sender.SenderID.OpenID,
 		"chat", ev.Message.ChatID,

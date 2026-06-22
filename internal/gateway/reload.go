@@ -89,7 +89,7 @@ func (g *Gateway) UnregisterChannel(channelType, accountID string) {
 // header — the adapter checks it against HMAC-SHA256(channel_secret,
 // body). Returns the response body + status the HTTP handler should
 // write back; LINE retries on non-2xx.
-func (g *Gateway) DispatchLINEWebhook(accountID string, body []byte, signature string) (responseBody []byte, status int, err error) {
+func (g *Gateway) DispatchLINEWebhook(ctx context.Context, accountID string, body []byte, signature string) (responseBody []byte, status int, err error) {
 	if g.chanMgr == nil {
 		return nil, 503, errors.New("channel manager not running")
 	}
@@ -101,7 +101,7 @@ func (g *Gateway) DispatchLINEWebhook(accountID string, body []byte, signature s
 	if !ok {
 		return nil, 500, errors.New("registered channel is not a LINE adapter")
 	}
-	return ln.HandleWebhook(body, signature)
+	return ln.HandleWebhook(ctx, body, signature)
 }
 
 // DispatchFeishuWebhook hands a raw Feishu webhook POST body off to the
@@ -110,7 +110,7 @@ func (g *Gateway) DispatchLINEWebhook(accountID string, body []byte, signature s
 // dispatch + token validation; the HTTP handler just relays response
 // body / status. Returns ErrUnknownAccount when no adapter is
 // registered (Feishu configured to push to a non-existent app id).
-func (g *Gateway) DispatchFeishuWebhook(accountID string, body []byte) (responseBody []byte, status int, err error) {
+func (g *Gateway) DispatchFeishuWebhook(ctx context.Context, accountID string, body []byte) (responseBody []byte, status int, err error) {
 	if g.chanMgr == nil {
 		return nil, 503, errors.New("channel manager not running")
 	}
@@ -122,5 +122,5 @@ func (g *Gateway) DispatchFeishuWebhook(accountID string, body []byte) (response
 	if !ok {
 		return nil, 500, errors.New("registered channel is not a Feishu adapter")
 	}
-	return lk.HandleWebhook(body)
+	return lk.HandleWebhook(ctx, body)
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/bwmarrin/discordgo"
 
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 var (
@@ -73,14 +74,14 @@ func (d *Discord) Start(ctx context.Context) error {
 	d.botUsername = d.session.State.User.Username
 	d.botGlobalName = d.session.State.User.GlobalName
 
-	slog.Info("discord bot connected",
+	logx.Info(ctx, "discord bot connected",
 		"username", d.botUsername,
 		"global_name", d.botGlobalName,
 		"user_id", d.botUserID,
 		"account", d.accountID,
 	)
 
-	d.registerCommands()
+	d.registerCommands(ctx)
 
 	<-ctx.Done()
 	return nil
@@ -99,10 +100,10 @@ func (d *Discord) Start(ctx context.Context) error {
 // The interaction handler (onInteractionCreate) synthesizes an
 // InboundMessage with text `/<cmd> <args>` so the existing slash handler
 // in agent/slash.go runs unchanged — no duplicate slash logic on this side.
-func (d *Discord) registerCommands() {
+func (d *Discord) registerCommands(ctx context.Context) {
 	appID := d.session.State.User.ID
 	if appID == "" {
-		slog.Warn("discord skipping command registration: empty app id")
+		logx.Warn(ctx, "discord skipping command registration: empty app id")
 		return
 	}
 	cmds := []*discordgo.ApplicationCommand{
@@ -154,10 +155,10 @@ func (d *Discord) registerCommands() {
 		{Name: "whoami", Description: "Show your platform user ID (for admin allowlist)"},
 	}
 	if _, err := d.session.ApplicationCommandBulkOverwrite(appID, "", cmds); err != nil {
-		slog.Warn("discord command registration failed", "account", d.accountID, "error", err)
+		logx.Warn(ctx, "discord command registration failed", "account", d.accountID, "error", err)
 		return
 	}
-	slog.Info("discord commands registered", "account", d.accountID, "count", len(cmds))
+	logx.Info(ctx, "discord commands registered", "account", d.accountID, "count", len(cmds))
 }
 
 // onInteractionCreate handles native slash-command clicks from Discord's

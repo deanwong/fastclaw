@@ -7,13 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"path/filepath"
 	"strings"
 
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 var (
@@ -26,7 +26,7 @@ func (l *Feishu) sendMediaItems(ctx context.Context, tok, chatID string, items [
 	for i, item := range items {
 		if err := l.sendMediaItem(ctx, tok, chatID, item); err != nil {
 			itemErr := fmt.Errorf("feishu send media item %d (%s): %w", i, item.Filename, err)
-			slog.Warn("feishu media item send failed", "chat", chatID, "index", i, "filename", item.Filename, "error", err)
+			logx.Warn(ctx, "feishu media item send failed", "chat", chatID, "index", i, "filename", item.Filename, "error", err)
 			errs = append(errs, itemErr)
 			continue
 		}

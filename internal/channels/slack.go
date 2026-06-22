@@ -12,6 +12,7 @@ import (
 	"github.com/slack-go/slack/socketmode"
 
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 var slackMentionRe = regexp.MustCompile(`<@(\w+)>`)
@@ -67,7 +68,7 @@ func (s *Slack) Start(ctx context.Context) error {
 	s.botUserID = authResp.UserID
 	s.botUsername = authResp.User
 
-	slog.Info("slack bot connected",
+	logx.Info(ctx, "slack bot connected",
 		"username", s.botUsername,
 		"user_id", s.botUserID,
 		"account", s.accountID,
@@ -130,24 +131,24 @@ func (s *Slack) handleEvents(ctx context.Context) {
 					continue
 				}
 				s.socketMode.Ack(*evt.Request)
-				s.handleEventsAPI(eventsAPIEvent)
+				s.handleEventsAPI(ctx, eventsAPIEvent)
 			}
 		}
 	}
 }
 
-func (s *Slack) handleEventsAPI(event slackevents.EventsAPIEvent) {
+func (s *Slack) handleEventsAPI(ctx context.Context, event slackevents.EventsAPIEvent) {
 	switch event.Type {
 	case slackevents.CallbackEvent:
 		innerEvent := event.InnerEvent
 		switch ev := innerEvent.Data.(type) {
 		case *slackevents.MessageEvent:
-			s.handleMessage(ev)
+			s.handleMessage(ctx, ev)
 		}
 	}
 }
 
-func (s *Slack) handleMessage(ev *slackevents.MessageEvent) {
+func (s *Slack) handleMessage(ctx context.Context, ev *slackevents.MessageEvent) {
 	// Ignore bot's own messages
 	if ev.User == s.botUserID {
 		return
@@ -189,7 +190,7 @@ func (s *Slack) handleMessage(ev *slackevents.MessageEvent) {
 
 	isBot := ev.BotID != ""
 
-	slog.Info("slack message received",
+	logx.Info(ctx, "slack message received",
 		"from", ev.User,
 		"channel", ev.Channel,
 		"peer_kind", peerKind,

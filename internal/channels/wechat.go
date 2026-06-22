@@ -28,6 +28,7 @@ import (
 
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 // WeChat implements the Channel interface for the iLink (微信) bot
@@ -265,7 +266,7 @@ func (w *WeChat) BotUsername() string { return w.accountID }
 //     (operator needs to re-scan).
 func (w *WeChat) Start(ctx context.Context) error {
 	w.loadBuf()
-	slog.Info("wechat long-poll loop starting",
+	logx.Info(ctx, "wechat long-poll loop starting",
 		"account", w.accountID, "buf_present", w.getUpdatesBuf != "")
 	for {
 		select {
@@ -280,7 +281,7 @@ func (w *WeChat) Start(ctx context.Context) error {
 			}
 			w.failures++
 			backoff := w.calcBackoff()
-			slog.Warn("wechat getUpdates error",
+			logx.Warn(ctx, "wechat getUpdates error",
 				"account", w.accountID, "failures", w.failures, "backoff", backoff, "error", err)
 			select {
 			case <-time.After(backoff):
@@ -293,7 +294,7 @@ func (w *WeChat) Start(ctx context.Context) error {
 
 		if resp.ErrCode == wechatErrSessionExpired {
 			if w.getUpdatesBuf != "" {
-				slog.Info("wechat session expired, resetting sync buf", "account", w.accountID)
+				logx.Info(ctx, "wechat session expired, resetting sync buf", "account", w.accountID)
 				w.getUpdatesBuf = ""
 				w.saveBuf()
 				select {
@@ -319,11 +320,11 @@ func (w *WeChat) Start(ctx context.Context) error {
 				// recovering (counter resets, see below) or hitting
 				// threshold (which logs its own terminal Warn).
 				if w.emptyBufExpiredCount == 1 {
-					slog.Warn("wechat session expired with empty buf — will retry up to threshold",
+					logx.Warn(ctx, "wechat session expired with empty buf — will retry up to threshold",
 						"account", w.accountID,
 						"threshold", wechatEmptyBufExpiredThreshold)
 				} else {
-					slog.Debug("wechat session expired with empty buf — retrying",
+					logx.Debug(ctx, "wechat session expired with empty buf — retrying",
 						"account", w.accountID,
 						"attempt", w.emptyBufExpiredCount,
 						"threshold", wechatEmptyBufExpiredThreshold)
@@ -342,7 +343,7 @@ func (w *WeChat) Start(ctx context.Context) error {
 			// stale cursor on the next process start, then fire onExpired
 			// (the gateway disables the configs row + unregisters us)
 			// and exit.
-			slog.Warn("wechat bot token expired — user must rescan QR",
+			logx.Warn(ctx, "wechat bot token expired — user must rescan QR",
 				"account", w.accountID, "attempts", w.emptyBufExpiredCount)
 			w.clearBuf()
 			if w.onExpired != nil {
@@ -351,14 +352,14 @@ func (w *WeChat) Start(ctx context.Context) error {
 			return nil
 		}
 		if resp.Ret != 0 && resp.ErrCode != 0 {
-			slog.Warn("wechat server error",
+			logx.Warn(ctx, "wechat server error",
 				"account", w.accountID, "ret", resp.Ret, "errcode", resp.ErrCode, "errmsg", resp.ErrMsg)
 			continue
 		}
 		// Any non-SessionExpired success resets the empty-buf counter —
 		// we got a real response from the server, the token is alive.
 		if w.emptyBufExpiredCount > 0 {
-			slog.Info("wechat session recovered after empty-buf retries",
+			logx.Info(ctx, "wechat session recovered after empty-buf retries",
 				"account", w.accountID, "attempts", w.emptyBufExpiredCount)
 			w.emptyBufExpiredCount = 0
 		}

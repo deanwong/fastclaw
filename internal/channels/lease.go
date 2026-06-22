@@ -2,8 +2,9 @@ package channels
 
 import (
 	"context"
-	"log/slog"
 	"time"
+
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 // Leaser is the cross-process singleton primitive a Manager uses to
@@ -77,7 +78,7 @@ func runWithLease(ctx context.Context, ch Channel, leaser Leaser, holderID strin
 		}
 		ok, err := leaser.Acquire(ctx, chName, accountID, holderID, leaseTTL)
 		if err != nil {
-			slog.Warn("channel lease acquire failed, retrying", append(logCtx, "error", err)...)
+			logx.Warn(ctx, "channel lease acquire failed, retrying", append(logCtx, "error", err)...)
 			if !sleepOrDone(ctx, leaseRetryInterval) {
 				return
 			}
@@ -94,13 +95,13 @@ func runWithLease(ctx context.Context, ch Channel, leaser Leaser, holderID strin
 			continue
 		}
 
-		slog.Info("channel lease acquired, starting adapter", logCtx...)
+		logx.Info(ctx, "channel lease acquired, starting adapter", logCtx...)
 		childCtx, childCancel := context.WithCancel(ctx)
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			if err := ch.Start(childCtx); err != nil {
-				slog.Error("channel stopped with error", append(logCtx, "error", err)...)
+				logx.Error(childCtx, "channel stopped with error", append(logCtx, "error", err)...)
 			}
 		}()
 		renewExit := renewUntilLost(childCtx, leaser, chName, accountID, holderID)
@@ -112,12 +113,12 @@ func runWithLease(ctx context.Context, ch Channel, leaser Leaser, holderID strin
 		case <-ctx.Done():
 			childCancel()
 			if !waitChannelStopped(done, channelStopTimeout) {
-				slog.Warn("channel did not stop before timeout", append(logCtx, "timeout", channelStopTimeout)...)
+				logx.Warn(ctx, "channel did not stop before timeout", append(logCtx, "timeout", channelStopTimeout)...)
 			}
 			// Best-effort release on graceful shutdown so a peer can
 			// take over within seconds instead of waiting for TTL.
 			if err := leaser.Release(context.Background(), chName, accountID, holderID); err != nil {
-				slog.Debug("channel lease release failed on shutdown", append(logCtx, "error", err)...)
+				logx.Debug(ctx, "channel lease release failed on shutdown", append(logCtx, "error", err)...)
 			}
 			return
 		case <-done:
@@ -127,7 +128,7 @@ func runWithLease(ctx context.Context, ch Channel, leaser Leaser, holderID strin
 			childCancel()
 			<-renewExit
 			if err := leaser.Release(context.Background(), chName, accountID, holderID); err != nil {
-				slog.Debug("channel lease release failed after adapter exit", append(logCtx, "error", err)...)
+				logx.Debug(ctx, "channel lease release failed after adapter exit", append(logCtx, "error", err)...)
 			}
 			// Fall through to the for-loop: next iteration tries to
 			// re-acquire and restart. If the adapter exited because
@@ -142,10 +143,10 @@ func runWithLease(ctx context.Context, ch Channel, leaser Leaser, holderID strin
 			// the lease — should be impossible under healthy TTLs but
 			// guard anyway) or a transient DB error chewed through
 			// the full TTL. Either way stop the adapter and re-loop.
-			slog.Warn("channel lease lost, stopping adapter", logCtx...)
+			logx.Warn(ctx, "channel lease lost, stopping adapter", logCtx...)
 			childCancel()
 			if !waitChannelStopped(done, channelStopTimeout) {
-				slog.Warn("channel did not stop before timeout", append(logCtx, "timeout", channelStopTimeout)...)
+				logx.Warn(ctx, "channel did not stop before timeout", append(logCtx, "timeout", channelStopTimeout)...)
 				return
 			}
 			if !sleepOrDone(ctx, leaseRetryInterval) {
@@ -188,7 +189,7 @@ func renewUntilLost(ctx context.Context, leaser Leaser, channel, accountID, hold
 					// renew — at that point a peer steals and our
 					// next Renew returns ok=false, hitting the exit
 					// branch below.
-					slog.Warn("channel lease renew error",
+					logx.Warn(ctx, "channel lease renew error",
 						"channel", channel, "account", accountID, "error", err)
 					continue
 				}

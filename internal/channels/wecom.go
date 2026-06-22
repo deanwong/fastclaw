@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -15,6 +14,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 // WeCom implements the Channel interface for WeCom intelligent robots over
@@ -71,7 +71,7 @@ func (w *WeCom) Start(ctx context.Context) error {
 			return nil
 		}
 		if err != nil {
-			slog.Warn("wecom connection stopped", "bot", w.botID, "error", err)
+			logx.Warn(ctx, "wecom connection stopped", "bot", w.botID, "error", err)
 		}
 		if connected {
 			backoff = weComReconnectBaseDelay
@@ -100,7 +100,7 @@ func (w *WeCom) run(ctx context.Context) (bool, error) {
 	if err := w.sendSubscribe(ctx); err != nil {
 		return false, err
 	}
-	slog.Info("wecom websocket connected", "bot", w.botID)
+	logx.Info(ctx, "wecom websocket connected", "bot", w.botID)
 	connected := true
 
 	ctxDone := make(chan struct{})
@@ -159,7 +159,7 @@ func (w *WeCom) heartbeatLoop(ctx context.Context, done <-chan struct{}) {
 				Cmd:     weComCmdPing,
 				Headers: map[string]string{"req_id": uuid.NewString()},
 			}); err != nil {
-				slog.Warn("wecom heartbeat failed", "bot", w.botID, "error", err)
+				logx.Warn(ctx, "wecom heartbeat failed", "bot", w.botID, "error", err)
 			}
 		}
 	}
@@ -168,11 +168,11 @@ func (w *WeCom) heartbeatLoop(ctx context.Context, done <-chan struct{}) {
 func (w *WeCom) handleFrame(ctx context.Context, data []byte) error {
 	var frame weComFrame
 	if err := json.Unmarshal(data, &frame); err != nil {
-		slog.Warn("wecom frame parse failed", "bot", w.botID, "error", err)
+		logx.Warn(ctx, "wecom frame parse failed", "bot", w.botID, "error", err)
 		return nil
 	}
 	if frame.ErrCode != 0 {
-		slog.Warn("wecom frame error", "bot", w.botID, "cmd", frame.Cmd, "code", frame.ErrCode, "msg", frame.ErrMsg)
+		logx.Warn(ctx, "wecom frame error", "bot", w.botID, "cmd", frame.Cmd, "code", frame.ErrCode, "msg", frame.ErrMsg)
 		return nil
 	}
 	switch frame.Cmd {
@@ -183,7 +183,7 @@ func (w *WeCom) handleFrame(ctx context.Context, data []byte) error {
 	case weComCmdEventCallback:
 		return w.handleEvent(ctx, frame)
 	default:
-		slog.Debug("wecom unknown frame", "bot", w.botID, "cmd", frame.Cmd)
+		logx.Debug(ctx, "wecom unknown frame", "bot", w.botID, "cmd", frame.Cmd)
 	}
 	return nil
 }
@@ -191,18 +191,18 @@ func (w *WeCom) handleFrame(ctx context.Context, data []byte) error {
 func (w *WeCom) handleMessage(ctx context.Context, frame weComFrame) {
 	var msg weComMessage
 	if err := json.Unmarshal(frame.Body, &msg); err != nil {
-		slog.Warn("wecom message parse failed", "bot", w.botID, "error", err)
+		logx.Warn(ctx, "wecom message parse failed", "bot", w.botID, "error", err)
 		return
 	}
 	msg.Raw = frame.Body
 	in, err := w.inboundFromMessage(ctx, frame, msg)
 	if err != nil {
-		slog.Warn("wecom message unsupported", "bot", w.botID, "msgid", msg.MsgID, "error", err)
+		logx.Warn(ctx, "wecom message unsupported", "bot", w.botID, "msgid", msg.MsgID, "error", err)
 		w.replyUnsupported(ctx, frame, err.Error())
 		return
 	}
 	if err := w.enqueueInbound(ctx, in); err != nil {
-		slog.Warn("wecom inbound queue full, dropping message", "bot", w.botID, "msgid", msg.MsgID)
+		logx.Warn(ctx, "wecom inbound queue full, dropping message", "bot", w.botID, "msgid", msg.MsgID)
 	}
 }
 
@@ -295,7 +295,7 @@ func (w *WeCom) extractMixedContent(ctx context.Context, mixed *weComMixed) (str
 func (w *WeCom) handleEvent(ctx context.Context, frame weComFrame) error {
 	var ev weComEventMessage
 	if err := json.Unmarshal(frame.Body, &ev); err != nil {
-		slog.Warn("wecom event parse failed", "bot", w.botID, "error", err)
+		logx.Warn(ctx, "wecom event parse failed", "bot", w.botID, "error", err)
 		return nil
 	}
 	var event struct {
@@ -314,7 +314,7 @@ func (w *WeCom) replyUnsupported(ctx context.Context, frame weComFrame, text str
 		return
 	}
 	if err := w.SendStreamReply(ctx, reqID, uuid.NewString(), "", text, true); err != nil {
-		slog.Warn("wecom unsupported reply failed", "bot", w.botID, "error", err)
+		logx.Warn(ctx, "wecom unsupported reply failed", "bot", w.botID, "error", err)
 	}
 }
 

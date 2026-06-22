@@ -49,7 +49,7 @@ func TestFeishuWebhookPreservesMentions(t *testing.T) {
 		t.Fatalf("marshal event: %v", err)
 	}
 
-	if _, status, err := ch.HandleWebhook(body); err != nil || status != 200 {
+	if _, status, err := ch.HandleWebhook(context.Background(), body); err != nil || status != 200 {
 		t.Fatalf("HandleWebhook status=%d err=%v", status, err)
 	}
 
@@ -169,7 +169,7 @@ func TestFeishuWebhookImageBuildsAttachment(t *testing.T) {
 		t.Fatalf("marshal event: %v", err)
 	}
 
-	if _, status, err := ch.HandleWebhook(body); err != nil || status != 200 {
+	if _, status, err := ch.HandleWebhook(context.Background(), body); err != nil || status != 200 {
 		t.Fatalf("HandleWebhook status=%d err=%v", status, err)
 	}
 

@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 // Manager manages all channel instances and routes outbound messages.
@@ -137,13 +138,13 @@ func (m *Manager) registerAndStart(ch Channel, singleton bool) {
 		return
 	}
 	go func() {
-		slog.Info("hot-starting channel", "key", key, "singleton", singleton)
+		logx.Info(ctx, "hot-starting channel", "key", key, "singleton", singleton)
 		if singleton {
 			runWithLease(ctx, ch, leaser, holderID)
 			return
 		}
 		if err := ch.Start(ctx); err != nil {
-			slog.Error("channel stopped with error", "key", key, "error", err)
+			logx.Error(ctx, "channel stopped with error", "key", key, "error", err)
 		}
 	}()
 }
@@ -191,13 +192,13 @@ func (m *Manager) Start(ctx context.Context) {
 		wg.Add(1)
 		go func(k string, c Channel, s bool) {
 			defer wg.Done()
-			slog.Info("starting channel", "key", k, "singleton", s)
+			logx.Info(ctx, "starting channel", "key", k, "singleton", s)
 			if s {
 				runWithLease(ctx, c, leaser, holderID)
 				return
 			}
 			if err := c.Start(ctx); err != nil {
-				slog.Error("channel stopped with error", "key", k, "error", err)
+				logx.Error(ctx, "channel stopped with error", "key", k, "error", err)
 			}
 		}(key, ch, singleton)
 	}
@@ -216,10 +217,10 @@ func (m *Manager) routeOutbound(ctx context.Context) {
 			ch, ok := m.channels[key]
 			m.mu.Unlock()
 			if !ok {
-				slog.Warn("unknown outbound channel", "key", key)
+				logx.Warn(ctx, "unknown outbound channel", "key", key)
 				continue
 			}
-			m.dispatchOutbound(ch, msg, key)
+			m.dispatchOutbound(ctx, ch, msg, key)
 		}
 	}
 }
@@ -228,30 +229,30 @@ func (m *Manager) routeOutbound(ctx context.Context) {
 // adapter sees one logical message per SendMessage call, regardless of
 // whether the agent decided to split.
 //
-//   AllowSplit && marker present  → split text by marker, send sequentially
-//                                   (media + buttons attach to the LAST
-//                                   chunk so they only appear once)
-//   AllowSplit && no marker       → send as-is
-//   !AllowSplit && marker present → collapse marker to newline first so the
-//                                   raw `<|split|>` token doesn't surface
-//                                   as literal text on stale system-prompt
-//                                   caches
-//   !AllowSplit && no marker      → send as-is
+//	AllowSplit && marker present  → split text by marker, send sequentially
+//	                                (media + buttons attach to the LAST
+//	                                chunk so they only appear once)
+//	AllowSplit && no marker       → send as-is
+//	!AllowSplit && marker present → collapse marker to newline first so the
+//	                                raw `<|split|>` token doesn't surface
+//	                                as literal text on stale system-prompt
+//	                                caches
+//	!AllowSplit && no marker      → send as-is
 //
 // Sequential dispatch is guaranteed by routeOutbound's single-goroutine
 // design — chunks arrive in order at the adapter.
-func (m *Manager) dispatchOutbound(ch Channel, msg bus.OutboundMessage, key string) {
+func (m *Manager) dispatchOutbound(ctx context.Context, ch Channel, msg bus.OutboundMessage, key string) {
 	hasMarker := strings.Contains(msg.Text, SplitMessageMarker)
 	if !hasMarker {
 		if err := ch.SendMessage(msg); err != nil {
-			slog.Error("send message failed", "key", key, "error", err)
+			logx.Error(ctx, "send message failed", "key", key, "error", err)
 		}
 		return
 	}
 	if !msg.AllowSplit {
 		msg.Text = strings.ReplaceAll(msg.Text, SplitMessageMarker, "\n")
 		if err := ch.SendMessage(msg); err != nil {
-			slog.Error("send message failed", "key", key, "error", err)
+			logx.Error(ctx, "send message failed", "key", key, "error", err)
 		}
 		return
 	}
@@ -271,7 +272,7 @@ func (m *Manager) dispatchOutbound(ch Channel, msg bus.OutboundMessage, key stri
 			out.EditMsgID = ""
 		}
 		if err := ch.SendMessage(out); err != nil {
-			slog.Error("send message failed", "key", key, "chunk", i, "error", err)
+			logx.Error(ctx, "send message failed", "key", key, "chunk", i, "error", err)
 			// Stop on first error — sending the remaining bubbles
 			// after a failure could look like a duplicate to the
 			// chatter once the platform recovers.

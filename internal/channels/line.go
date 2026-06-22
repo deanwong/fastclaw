@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 // LINE Messaging API adapter. Webhook-driven inbound + REST outbound,
@@ -38,26 +39,26 @@ import (
 // "extra account-scoped identifier" comment).
 
 const (
-	lineAPIBase         = "https://api.line.me"
-	lineReplyURL        = lineAPIBase + "/v2/bot/message/reply"
-	linePushURL         = lineAPIBase + "/v2/bot/message/push"
-	lineBotInfoURL      = lineAPIBase + "/v2/bot/info"
-	lineSendTimeout     = 15 * time.Second
-	lineReplyTokenTTL   = 4 * time.Minute // server-side limit is ~5min; refresh under to avoid races
+	lineAPIBase       = "https://api.line.me"
+	lineReplyURL      = lineAPIBase + "/v2/bot/message/reply"
+	linePushURL       = lineAPIBase + "/v2/bot/message/push"
+	lineBotInfoURL    = lineAPIBase + "/v2/bot/info"
+	lineSendTimeout   = 15 * time.Second
+	lineReplyTokenTTL = 4 * time.Minute // server-side limit is ~5min; refresh under to avoid races
 )
 
 // LINE implements the Channel interface for a LINE Messaging API bot.
 type LINE struct {
-	bus            *bus.MessageBus
-	accountID      string // == bot userId (Uxxxxxxxxxxxxxxxx)
-	channelToken   string
-	channelSecret  string
+	bus           *bus.MessageBus
+	accountID     string // == bot userId (Uxxxxxxxxxxxxxxxx)
+	channelToken  string
+	channelSecret string
 
 	httpClient *http.Client
 
-	mu        sync.Mutex
-	botName   string
-	basicID   string // "@xxx" handle, surfaced for display
+	mu      sync.Mutex
+	botName string
+	basicID string // "@xxx" handle, surfaced for display
 	// replyTokens caches the most recent inbound replyToken per chat.
 	// Single-use, ~5min TTL. First outbound after an inbound pops the
 	// token; subsequent messages in the same turn use the push API
@@ -99,13 +100,13 @@ func (l *LINE) BotUsername() string {
 // works, the username is just empty.
 func (l *LINE) Start(ctx context.Context) error {
 	if name, basicID, err := l.fetchBotInfo(ctx); err != nil {
-		slog.Warn("line bot info fetch failed", "account", l.accountID, "error", err)
+		logx.Warn(ctx, "line bot info fetch failed", "account", l.accountID, "error", err)
 	} else {
 		l.mu.Lock()
 		l.botName = name
 		l.basicID = basicID
 		l.mu.Unlock()
-		slog.Info("line bot connected", "account", l.accountID, "name", name, "basic_id", basicID)
+		logx.Info(ctx, "line bot connected", "account", l.accountID, "name", name, "basic_id", basicID)
 	}
 	<-ctx.Done()
 	return nil
@@ -169,13 +170,13 @@ type LINEEventEnvelope struct {
 }
 
 type LINEEvent struct {
-	Type       string         `json:"type"` // "message" | "follow" | "join" | "leave" | ...
-	Mode       string         `json:"mode,omitempty"`
-	Timestamp  int64          `json:"timestamp"`
-	ReplyToken string         `json:"replyToken,omitempty"`
-	Source     LINESource     `json:"source"`
-	Message    *LINEMessage   `json:"message,omitempty"`
-	WebhookEventID string     `json:"webhookEventId,omitempty"`
+	Type           string       `json:"type"` // "message" | "follow" | "join" | "leave" | ...
+	Mode           string       `json:"mode,omitempty"`
+	Timestamp      int64        `json:"timestamp"`
+	ReplyToken     string       `json:"replyToken,omitempty"`
+	Source         LINESource   `json:"source"`
+	Message        *LINEMessage `json:"message,omitempty"`
+	WebhookEventID string       `json:"webhookEventId,omitempty"`
 }
 
 type LINESource struct {
@@ -196,7 +197,7 @@ type LINEMessage struct {
 // dispatches each event. Returns response body + HTTP status for the
 // caller to write back. LINE expects 200 with any body to ack;
 // non-2xx triggers up to ~5 retries.
-func (l *LINE) HandleWebhook(body []byte, signature string) (responseBody []byte, status int, err error) {
+func (l *LINE) HandleWebhook(ctx context.Context, body []byte, signature string) (responseBody []byte, status int, err error) {
 	if l.channelSecret != "" {
 		mac := hmac.New(sha256.New, []byte(l.channelSecret))
 		mac.Write(body)
@@ -210,7 +211,7 @@ func (l *LINE) HandleWebhook(body []byte, signature string) (responseBody []byte
 		return nil, http.StatusBadRequest, fmt.Errorf("parse: %w", err)
 	}
 	for _, ev := range env.Events {
-		l.dispatchEvent(ev)
+		l.dispatchEvent(ctx, ev)
 	}
 	return []byte(`{"ok":true}`), http.StatusOK, nil
 }
@@ -220,20 +221,20 @@ func (l *LINE) HandleWebhook(body []byte, signature string) (responseBody []byte
 // support them. ChatID resolution prefers the most-specific identifier
 // (groupId / roomId / userId) so DMs and groups end up in distinct
 // session keys.
-func (l *LINE) dispatchEvent(ev LINEEvent) {
+func (l *LINE) dispatchEvent(ctx context.Context, ev LINEEvent) {
 	if ev.Type != "message" || ev.Message == nil {
 		// Non-message events (follow, unfollow, postback, …) — skip.
 		return
 	}
 	if ev.Message.Type != "text" || ev.Message.Text == "" {
-		slog.Debug("line non-text message skipped",
+		logx.Debug(ctx, "line non-text message skipped",
 			"account", l.accountID, "type", ev.Message.Type)
 		return
 	}
 
 	chatID, peerKind := lineChatKey(ev.Source)
 	if chatID == "" {
-		slog.Debug("line event without identifiable source", "account", l.accountID)
+		logx.Debug(ctx, "line event without identifiable source", "account", l.accountID)
 		return
 	}
 
@@ -249,7 +250,7 @@ func (l *LINE) dispatchEvent(ev LINEEvent) {
 		l.mu.Unlock()
 	}
 
-	slog.Info("line message received",
+	logx.Info(ctx, "line message received",
 		"account", l.accountID,
 		"from", ev.Source.UserID,
 		"chat", chatID,

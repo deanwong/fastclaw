@@ -2,8 +2,8 @@ package channels
 
 import (
 	"context"
-	"log/slog"
 
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
@@ -28,7 +28,7 @@ func (l *Feishu) startLongConn(ctx context.Context) error {
 		larkws.WithEventHandler(d),
 		larkws.WithAutoReconnect(true),
 	)
-	slog.Info("feishu long-connection starting", "account", l.accountID)
+	logx.Info(ctx, "feishu long-connection starting", "account", l.accountID)
 	// SDK's Start blocks; it watches ctx and returns on cancel.
 	return cli.Start(ctx)
 }

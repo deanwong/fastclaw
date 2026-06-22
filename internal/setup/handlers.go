@@ -1796,14 +1796,14 @@ func (s *Server) handleFeishuWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type feishuDispatcher interface {
-		DispatchFeishuWebhook(accountID string, body []byte) ([]byte, int, error)
+		DispatchFeishuWebhook(ctx context.Context, accountID string, body []byte) ([]byte, int, error)
 	}
 	d, ok := s.userResolver.(feishuDispatcher)
 	if !ok {
 		jsonResponse(w, http.StatusServiceUnavailable, map[string]any{"error": "feishu webhook dispatch not available"})
 		return
 	}
-	respBody, status, derr := d.DispatchFeishuWebhook(appID, body)
+	respBody, status, derr := d.DispatchFeishuWebhook(r.Context(), appID, body)
 	if derr != nil {
 		logx.Warn(r.Context(), "feishu webhook dispatch error", "appId", appID, "status", status, "error", derr)
 		if respBody == nil {
@@ -1836,14 +1836,14 @@ func (s *Server) handleLINEWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	signature := r.Header.Get("x-line-signature")
 	type lineDispatcher interface {
-		DispatchLINEWebhook(accountID string, body []byte, signature string) ([]byte, int, error)
+		DispatchLINEWebhook(ctx context.Context, accountID string, body []byte, signature string) ([]byte, int, error)
 	}
 	d, ok := s.userResolver.(lineDispatcher)
 	if !ok {
 		jsonResponse(w, http.StatusServiceUnavailable, map[string]any{"error": "line webhook dispatch not available"})
 		return
 	}
-	respBody, status, derr := d.DispatchLINEWebhook(accountID, body, signature)
+	respBody, status, derr := d.DispatchLINEWebhook(r.Context(), accountID, body, signature)
 	if derr != nil {
 		logx.Warn(r.Context(), "line webhook dispatch error", "accountId", accountID, "status", status, "error", derr)
 		if respBody == nil {

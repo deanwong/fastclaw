@@ -3,11 +3,11 @@ package taskqueue
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 // TaskStatus represents the current state of a task.
@@ -51,14 +51,14 @@ type Queue struct {
 	taskTimeout   time.Duration
 	idleTimeout   time.Duration
 
-	mu        sync.Mutex
-	tasks     map[string]*Task      // taskID -> Task
+	mu         sync.Mutex
+	tasks      map[string]*Task      // taskID -> Task
 	chatQueues map[string]*chatQueue // chatKey -> chatQueue
-	sem       chan struct{}          // counting semaphore for global concurrency
-	handler   TaskHandler
-	seq       uint64 // task ID sequence
-	ctx       context.Context
-	cancel    context.CancelFunc
+	sem        chan struct{}         // counting semaphore for global concurrency
+	handler    TaskHandler
+	seq        uint64 // task ID sequence
+	ctx        context.Context
+	cancel     context.CancelFunc
 }
 
 // NewQueue creates a new task queue.
@@ -91,7 +91,7 @@ func NewQueue(maxConcurrent int, taskTimeout time.Duration, handler TaskHandler)
 }
 
 // Submit adds a task to the queue for processing.
-func (q *Queue) Submit(agentID, chatKey string, msg bus.InboundMessage, accountID string) string {
+func (q *Queue) Submit(ctx context.Context, agentID, chatKey string, msg bus.InboundMessage, accountID string) string {
 	q.mu.Lock()
 
 	q.seq++
@@ -124,7 +124,7 @@ func (q *Queue) Submit(agentID, chatKey string, msg bus.InboundMessage, accountI
 	pendingCount := len(cq.ch)
 	q.mu.Unlock()
 
-	slog.Info("task submitted",
+	logx.Info(ctx, "task submitted",
 		"task_id", taskID,
 		"chat_key", chatKey,
 		"agent_id", agentID,
@@ -132,7 +132,7 @@ func (q *Queue) Submit(agentID, chatKey string, msg bus.InboundMessage, accountI
 	)
 
 	if pendingCount > 100 {
-		slog.Warn("queue depth high", "chat_key", chatKey, "depth", pendingCount+1)
+		logx.Warn(ctx, "queue depth high", "chat_key", chatKey, "depth", pendingCount+1)
 	}
 
 	cq.ch <- task
@@ -169,6 +169,9 @@ func (q *Queue) executeTask(task *Task) {
 	defer func() { <-q.sem }()
 
 	// Mark running
+	ctx, cancel := context.WithTimeout(q.ctx, q.taskTimeout)
+	defer cancel()
+
 	now := time.Now()
 	q.mu.Lock()
 	task.Status = TaskRunning
@@ -176,16 +179,12 @@ func (q *Queue) executeTask(task *Task) {
 	concurrent := len(q.sem)
 	q.mu.Unlock()
 
-	slog.Info("task started",
+	logx.Info(ctx, "task started",
 		"task_id", task.ID,
 		"agent_id", task.AgentID,
 		"chat_key", task.ChatKey,
 		"concurrent_count", concurrent,
 	)
-
-	// Create timeout context
-	ctx, cancel := context.WithTimeout(q.ctx, q.taskTimeout)
-	defer cancel()
 
 	result, err := q.handler(ctx, task)
 
@@ -204,7 +203,7 @@ func (q *Queue) executeTask(task *Task) {
 	q.mu.Unlock()
 
 	if err != nil {
-		slog.Error("task failed",
+		logx.Error(ctx, "task failed",
 			"task_id", task.ID,
 			"agent_id", task.AgentID,
 			"chat_key", task.ChatKey,
@@ -212,7 +211,7 @@ func (q *Queue) executeTask(task *Task) {
 			"error", err,
 		)
 	} else {
-		slog.Info("task completed",
+		logx.Info(ctx, "task completed",
 			"task_id", task.ID,
 			"agent_id", task.AgentID,
 			"chat_key", task.ChatKey,
@@ -237,7 +236,7 @@ func (q *Queue) cleanupIdleQueues() {
 				if now.Sub(cq.lastUsed) > q.idleTimeout && len(cq.ch) == 0 {
 					close(cq.ch)
 					delete(q.chatQueues, key)
-					slog.Debug("idle chat queue removed", "chat_key", key)
+					logx.Debug(q.ctx, "idle chat queue removed", "chat_key", key)
 				}
 			}
 			q.mu.Unlock()
