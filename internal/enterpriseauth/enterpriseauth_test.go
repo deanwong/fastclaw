@@ -258,7 +258,7 @@ func TestSyncFromSourceWithOptionsContinuesOnRowError(t *testing.T) {
 		t.Fatalf("open source: %v", err)
 	}
 	defer source.Close()
-	seedEnterpriseDirectorySource(t, source)
+	seedEnterpriseDirectorySourceV1(t, source)
 
 	svc, err := NewSyncService(target)
 	if err != nil {
@@ -290,7 +290,64 @@ func TestSyncFromSourceWithOptionsContinuesOnRowError(t *testing.T) {
 	}
 }
 
-func seedEnterpriseDirectorySource(t *testing.T, db *sql.DB) {
+func TestSyncFromSourceWithOptionsV2ContinuesOnRowError(t *testing.T) {
+	target, err := store.NewDBStore("sqlite", "file::memory:?cache=shared")
+	if err != nil {
+		t.Fatalf("NewDBStore target: %v", err)
+	}
+	defer target.Close()
+	if err := target.Migrate(context.Background()); err != nil {
+		t.Fatalf("Migrate target: %v", err)
+	}
+	source, err := sql.Open("sqlite", "file::memory:?cache=shared")
+	if err != nil {
+		t.Fatalf("open source: %v", err)
+	}
+	defer source.Close()
+	seedEnterpriseDirectorySourceV2(t, source)
+
+	svc, err := NewSyncServiceWithStrategy(target, SyncStrategyV2)
+	if err != nil {
+		t.Fatalf("NewSyncServiceWithStrategy: %v", err)
+	}
+	summary, err := svc.SyncFromSourceWithOptions(context.Background(), source, time.Now().UTC(), DirectorySyncOptions{
+		ContinueOnRowError: true,
+	})
+	if err != nil {
+		t.Fatalf("SyncFromSourceWithOptions: %v", err)
+	}
+	if summary.Total != 3 || summary.Created != 2 || summary.Updated != 0 || summary.Skipped != 1 || summary.Failed != 1 {
+		t.Fatalf("unexpected summary: %+v", summary)
+	}
+	if len(summary.Errors) != 1 {
+		t.Fatalf("errors len = %d, want 1", len(summary.Errors))
+	}
+	if summary.Errors[0].Workcode != "W002" || !strings.Contains(summary.Errors[0].Error(), "W002") {
+		t.Fatalf("unexpected row error: %+v", summary.Errors[0])
+	}
+	if _, err := target.GetExternalIdentity(context.Background(), ProviderCorpGateway, "W001"); err != nil {
+		t.Fatalf("W001 should be synced: %v", err)
+	}
+	if _, err := target.GetExternalIdentity(context.Background(), ProviderCorpGateway, "W003"); err != nil {
+		t.Fatalf("W003 should be synced after skipped row: %v", err)
+	}
+	if _, err := target.GetExternalIdentity(context.Background(), ProviderCorpGateway, "W002"); err == nil {
+		t.Fatal("W002 should be skipped")
+	}
+}
+
+func TestNewSyncServiceWithStrategyRejectsInvalidStrategy(t *testing.T) {
+	db, err := store.NewDBStore("sqlite", "file::memory:?cache=shared")
+	if err != nil {
+		t.Fatalf("NewDBStore: %v", err)
+	}
+	defer db.Close()
+	if _, err := NewSyncServiceWithStrategy(db, "bad_mode"); err == nil {
+		t.Fatal("expected invalid strategy error")
+	}
+}
+
+func seedEnterpriseDirectorySourceV1(t *testing.T, db *sql.DB) {
 	t.Helper()
 	stmts := []string{
 		`CREATE TABLE "OVW_INTERFACEDEPT" (
@@ -310,6 +367,36 @@ func seedEnterpriseDirectorySource(t *testing.T, db *sql.DB) {
 			VALUES ('W002', 'Worker 2', 'D001', 'Engineering', 'same@example.com', 1, 2)`,
 		`INSERT INTO "EVW_INTERFACEEMP" ("USERNAME", "REALNAME", "RESID", "DEPARTMENT", "EMAIL", "REMOVE_TAG", "SEQ")
 			VALUES ('W003', 'Worker 3', 'D001', 'Engineering', 'unique@example.com', 1, 1)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("seed source: %v\nSQL: %s", err, stmt)
+		}
+	}
+}
+
+func seedEnterpriseDirectorySourceV2(t *testing.T, db *sql.DB) {
+	t.Helper()
+	stmts := []string{
+		`CREATE TABLE ht_employee_info (
+			dc_business_date NUMERIC(8,0),
+			dc_collect_date TIMESTAMP,
+			username TEXT,
+			realname TEXT,
+			resid TEXT,
+			department TEXT,
+			duty TEXT,
+			email TEXT,
+			remove_tag INTEGER,
+			emptype TEXT,
+			title TEXT
+		)`,
+		`INSERT INTO ht_employee_info (username, realname, resid, department, email, remove_tag)
+			VALUES ('W001', 'Worker 1', 'D001', 'Engineering', 'same@example.com', 1)`,
+		`INSERT INTO ht_employee_info (username, realname, resid, department, email, remove_tag)
+			VALUES ('W002', 'Worker 2', 'D001', 'Engineering', 'same@example.com', 1)`,
+		`INSERT INTO ht_employee_info (username, realname, resid, department, email, remove_tag)
+			VALUES ('W003', 'Worker 3', 'D001', 'Engineering', 'unique@example.com', 1)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := db.Exec(stmt); err != nil {

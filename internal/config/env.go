@@ -40,6 +40,7 @@ type EnvChannels struct {
 
 type EnvEnterpriseAuth struct {
 	GatewaySecretKey string // FASTCLAW_ENTERPRISE_GATEWAY_SECRET_KEY
+	HRSyncStrategy   string // FASTCLAW_ENTERPRISE_HR_SYNC_STRATEGY — hr_sync_v1 (default) or hr_sync_v2
 }
 
 type EnvStorage struct {
@@ -108,7 +109,8 @@ func LoadEnv() *EnvConfig {
 	cfg := &EnvConfig{
 		// Defaults — used when the env var isn't set. AutoMigrate=true
 		// makes a fresh sqlite install boot without manual schema steps.
-		Storage: EnvStorage{AutoMigrate: true},
+		EnterpriseAuth: EnvEnterpriseAuth{HRSyncStrategy: "hr_sync_v1"},
+		Storage:        EnvStorage{AutoMigrate: true},
 	}
 
 	if v := os.Getenv("FASTCLAW_PORT"); v != "" {
@@ -127,6 +129,9 @@ func LoadEnv() *EnvConfig {
 	}
 	if v := os.Getenv("FASTCLAW_ENTERPRISE_GATEWAY_SECRET_KEY"); v != "" {
 		cfg.EnterpriseAuth.GatewaySecretKey = v
+	}
+	if v := os.Getenv("FASTCLAW_ENTERPRISE_HR_SYNC_STRATEGY"); v != "" {
+		cfg.EnterpriseAuth.HRSyncStrategy = v
 	}
 
 	if v := os.Getenv("FASTCLAW_STORAGE_TYPE"); v != "" {

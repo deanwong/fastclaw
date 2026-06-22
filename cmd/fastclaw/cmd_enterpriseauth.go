@@ -44,6 +44,7 @@ without relying on FASTCLAW_STORAGE_* environment variables.
 If your directory tables live in a separate database, pass --source-dsn (and
 optionally --source-type) to read from that external source instead.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			env := config.LoadEnv()
 			targetDB, err := openEnterpriseTargetDB(targetType, targetDSN)
 			if err != nil {
 				return err
@@ -58,7 +59,7 @@ optionally --source-type) to read from that external source instead.`,
 				defer sourceDB.Close()
 			}
 
-			svc, err := enterpriseauth.NewSyncService(targetDB)
+			svc, err := enterpriseauth.NewSyncServiceWithStrategy(targetDB, env.EnterpriseAuth.HRSyncStrategy)
 			if err != nil {
 				return err
 			}

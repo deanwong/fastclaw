@@ -100,6 +100,26 @@ func TestLoadEnvReadsWeComWSURL(t *testing.T) {
 	}
 }
 
+func TestLoadEnvReadsEnterpriseHRSyncStrategy(t *testing.T) {
+	t.Setenv("FASTCLAW_ENTERPRISE_HR_SYNC_STRATEGY", "hr_sync_v2")
+
+	cfg := LoadEnv()
+
+	if got := cfg.EnterpriseAuth.HRSyncStrategy; got != "hr_sync_v2" {
+		t.Fatalf("HRSyncStrategy = %q", got)
+	}
+}
+
+func TestLoadEnvDefaultsEnterpriseHRSyncStrategy(t *testing.T) {
+	unsetEnvForTest(t, "FASTCLAW_ENTERPRISE_HR_SYNC_STRATEGY")
+
+	cfg := LoadEnv()
+
+	if got := cfg.EnterpriseAuth.HRSyncStrategy; got != "hr_sync_v1" {
+		t.Fatalf("default HRSyncStrategy = %q", got)
+	}
+}
+
 func TestParseDotEnvLine(t *testing.T) {
 	tests := []struct {
 		line string

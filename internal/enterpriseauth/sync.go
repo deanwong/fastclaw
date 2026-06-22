@@ -2,8 +2,6 @@ package enterpriseauth
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,9 +11,15 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/users"
 )
 
+const (
+	SyncStrategyV1 = "hr_sync_v1"
+	SyncStrategyV2 = "hr_sync_v2"
+)
+
 type SyncService struct {
-	store    store.Store
-	accounts *users.Accounts
+	store        store.Store
+	accounts     *users.Accounts
+	syncStrategy string
 }
 
 type SyncInput struct {
@@ -55,52 +59,22 @@ func (e DirectorySyncRowError) Error() string {
 	return fmt.Sprintf("row %d workcode %q: %v", e.Row, e.Workcode, e.Err)
 }
 
-type directoryDepartment struct {
-	Code        string
-	Name        string
-	ParentCode  string
-	ParentName  string
-	Manager     string
-	ManagerName string
-	CoChair     string
-	CoChair2    string
-	VP          string
-	CityName    string
-	AreaName    string
-	OrgType     string
-	YYDepCode   string
-	AreaManager string
-	RemoveTag   sql.NullInt64
-	EZID        sql.NullInt64
-	Area        sql.NullInt64
-	City        sql.NullInt64
-}
-
-type directoryEmployee struct {
+type syncEmployee struct {
 	Workcode       string
 	DisplayName    string
 	DepartmentCode string
 	DepartmentName string
 	Duty           string
-	Telephone      string
-	FAX            string
 	Email          string
-	RemoveTag      sql.NullInt64
-	Sequence       sql.NullInt64
-	EZID           sql.NullInt64
-	Mobile         string
-	JobID          sql.NullInt64
-	XType          string
-	EmployeeType   string
-	WorkCity       string
-	Title          string
-}
-
-type employeeRowIter struct {
-	rows *sql.Rows
+	Status         string
+	ProfileJSON    string
 }
 
 func NewSyncService(st store.Store) (*SyncService, error) {
+	return NewSyncServiceWithStrategy(st, SyncStrategyV1)
+}
+
+func NewSyncServiceWithStrategy(st store.Store, strategy string) (*SyncService, error) {
 	if st == nil {
 		return nil, errors.New("enterpriseauth.NewSyncService: store is required")
 	}
@@ -108,7 +82,15 @@ func NewSyncService(st store.Store) (*SyncService, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &SyncService{store: st, accounts: accounts}, nil
+	normalized, err := normalizeSyncStrategy(strategy)
+	if err != nil {
+		return nil, err
+	}
+	return &SyncService{
+		store:        st,
+		accounts:     accounts,
+		syncStrategy: normalized,
+	}, nil
 }
 
 // SyncFromSource applies one full upstream snapshot onto local gateway-managed
@@ -123,55 +105,35 @@ func NewSyncService(st store.Store) (*SyncService, error) {
 // absent from today's snapshot. Upstream data is soft-delete only, so local
 // disablement follows remove_tag rather than set-difference against the
 // previous sync.
-func (s *SyncService) SyncFromSource(ctx context.Context, src *sql.DB, syncedAt time.Time) (DirectorySyncSummary, error) {
+func (s *SyncService) SyncFromSource(ctx context.Context, src SyncSource, syncedAt time.Time) (DirectorySyncSummary, error) {
 	return s.SyncFromSourceWithOptions(ctx, src, syncedAt, DirectorySyncOptions{})
 }
 
-func (s *SyncService) SyncFromSourceWithOptions(ctx context.Context, src *sql.DB, syncedAt time.Time, opts DirectorySyncOptions) (DirectorySyncSummary, error) {
+func (s *SyncService) SyncFromSourceWithOptions(ctx context.Context, src SyncSource, syncedAt time.Time, opts DirectorySyncOptions) (DirectorySyncSummary, error) {
 	if src == nil {
 		return DirectorySyncSummary{}, errors.New("enterpriseauth.SyncService.SyncFromSource: source db is required")
 	}
 	if syncedAt.IsZero() {
 		syncedAt = time.Now().UTC()
 	}
-	departments, err := loadDirectoryDepartments(ctx, src)
+	employees, err := s.loadEmployees(ctx, src)
 	if err != nil {
 		return DirectorySyncSummary{}, err
 	}
-	employees, err := openDirectoryEmployees(ctx, src)
-	if err != nil {
-		return DirectorySyncSummary{}, err
-	}
-	defer employees.Close()
 	var summary DirectorySyncSummary
-	for idx := 0; ; idx++ {
-		employee, ok, err := employees.Next()
-		if err != nil {
-			return summary, err
-		}
-		if !ok {
-			break
-		}
+	for idx, employee := range employees {
 		summary.Total++
 		existing, err := s.store.GetExternalIdentity(ctx, ProviderCorpGateway, strings.TrimSpace(employee.Workcode))
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return summary, fmt.Errorf("enterpriseauth.SyncService.SyncFromSource: check existing identity for row %d: %w", idx+1, err)
-		}
-		profileJSON, err := buildProfileJSON(employee, departments[employee.DepartmentCode])
-		if err != nil {
-			return summary, fmt.Errorf("enterpriseauth.SyncService.SyncFromSource: build profile for workcode %q: %w", employee.Workcode, err)
-		}
-		status := users.StatusDisabled
-		if isActiveFlag(employee.RemoveTag) {
-			status = users.StatusActive
 		}
 		if _, err := s.UpsertUser(ctx, SyncInput{
 			Workcode:     employee.Workcode,
 			Username:     employee.Workcode,
 			Email:        employee.Email,
 			DisplayName:  employee.DisplayName,
-			Status:       status,
-			ProfileJSON:  profileJSON,
+			Status:       employee.Status,
+			ProfileJSON:  employee.ProfileJSON,
 			LastSyncedAt: syncedAt,
 		}); err != nil {
 			if opts.ContinueOnRowError {
@@ -191,11 +153,33 @@ func (s *SyncService) SyncFromSourceWithOptions(ctx context.Context, src *sql.DB
 		} else {
 			summary.Updated++
 		}
-		if status == users.StatusDisabled {
+		if employee.Status == users.StatusDisabled {
 			summary.Disabled++
 		}
 	}
 	return summary, nil
+}
+
+func (s *SyncService) loadEmployees(ctx context.Context, src SyncSource) ([]syncEmployee, error) {
+	switch s.syncStrategy {
+	case SyncStrategyV1:
+		return loadDirectoryEmployeesV1(ctx, src)
+	case SyncStrategyV2:
+		return loadDirectoryEmployeesV2(ctx, src)
+	default:
+		return nil, fmt.Errorf("enterpriseauth.SyncService.loadEmployees: unsupported sync strategy %q", s.syncStrategy)
+	}
+}
+
+func normalizeSyncStrategy(strategy string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(strategy)) {
+	case "", SyncStrategyV1:
+		return SyncStrategyV1, nil
+	case SyncStrategyV2:
+		return SyncStrategyV2, nil
+	default:
+		return "", fmt.Errorf("enterpriseauth: invalid sync strategy %q", strategy)
+	}
 }
 
 func (s *SyncService) UpsertUser(ctx context.Context, in SyncInput) (*users.Account, error) {
@@ -268,217 +252,6 @@ func (s *SyncService) UpsertUser(ctx context.Context, in SyncInput) (*users.Acco
 	return acct, nil
 }
 
-func loadDirectoryDepartments(ctx context.Context, src *sql.DB) (map[string]directoryDepartment, error) {
-	rows, err := src.QueryContext(ctx, `SELECT
-		COALESCE("RESID_HR", ''), COALESCE("NAME", ''), COALESCE("PRESID_HR", ''), COALESCE("PNAME", ''), "REMOVE_TAG", "EZID",
-		COALESCE("COCHAIR", ''), COALESCE("COCHAIR2", ''), COALESCE("VP", ''), COALESCE("CITYNAME", ''), "AREA", COALESCE("AREANAME", ''),
-		COALESCE("ORGTYPE", ''), COALESCE("YYDEPCODE", ''), COALESCE("AREAMANAGER", ''), "CITY", COALESCE("MANAGER", ''), COALESCE("MAJOR", '')
-		FROM "OVW_INTERFACEDEPT"`)
-	if err != nil {
-		return nil, fmt.Errorf("enterpriseauth.loadDirectoryDepartments: query source departments: %w", err)
-	}
-	defer rows.Close()
-	out := make(map[string]directoryDepartment)
-	for rows.Next() {
-		var rec directoryDepartment
-		if err := rows.Scan(
-			&rec.Code,
-			&rec.Name,
-			&rec.ParentCode,
-			&rec.ParentName,
-			&rec.RemoveTag,
-			&rec.EZID,
-			&rec.CoChair,
-			&rec.CoChair2,
-			&rec.VP,
-			&rec.CityName,
-			&rec.Area,
-			&rec.AreaName,
-			&rec.OrgType,
-			&rec.YYDepCode,
-			&rec.AreaManager,
-			&rec.City,
-			&rec.Manager,
-			&rec.ManagerName,
-		); err != nil {
-			return nil, fmt.Errorf("enterpriseauth.loadDirectoryDepartments: scan source department: %w", err)
-		}
-		code := strings.TrimSpace(rec.Code)
-		if code == "" {
-			return nil, errors.New("enterpriseauth.loadDirectoryDepartments: source department row has empty RESID_HR")
-		}
-		out[code] = rec
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("enterpriseauth.loadDirectoryDepartments: iterate source departments: %w", err)
-	}
-	return out, nil
-}
-
-func openDirectoryEmployees(ctx context.Context, src *sql.DB) (*employeeRowIter, error) {
-	rows, err := src.QueryContext(ctx, `SELECT
-		COALESCE("USERNAME", ''), COALESCE("REALNAME", ''), COALESCE("RESID", ''), COALESCE("DEPARTMENT", ''), COALESCE("DUTY", ''), COALESCE("TELEPHONE", ''),
-		COALESCE("FAX", ''), COALESCE("EMAIL", ''), "REMOVE_TAG", "SEQ", "EZID", COALESCE("MOBILE", ''), "JOBID",
-		COALESCE("XTYPE", ''), COALESCE("EMPTYPE", ''), COALESCE("WORKCITY", ''), COALESCE("TITLE", '')
-		FROM "EVW_INTERFACEEMP"
-		ORDER BY "SEQ" DESC, "USERNAME"`)
-	if err != nil {
-		return nil, fmt.Errorf("enterpriseauth.openDirectoryEmployees: query source employees: %w", err)
-	}
-	return &employeeRowIter{rows: rows}, nil
-}
-
-func (it *employeeRowIter) Next() (directoryEmployee, bool, error) {
-	if it == nil || it.rows == nil {
-		return directoryEmployee{}, false, nil
-	}
-	if !it.rows.Next() {
-		if err := it.rows.Err(); err != nil {
-			return directoryEmployee{}, false, fmt.Errorf("enterpriseauth.employeeRowIter.Next: iterate source employees: %w", err)
-		}
-		return directoryEmployee{}, false, nil
-	}
-	var rec directoryEmployee
-	if err := it.rows.Scan(
-		&rec.Workcode,
-		&rec.DisplayName,
-		&rec.DepartmentCode,
-		&rec.DepartmentName,
-		&rec.Duty,
-		&rec.Telephone,
-		&rec.FAX,
-		&rec.Email,
-		&rec.RemoveTag,
-		&rec.Sequence,
-		&rec.EZID,
-		&rec.Mobile,
-		&rec.JobID,
-		&rec.XType,
-		&rec.EmployeeType,
-		&rec.WorkCity,
-		&rec.Title,
-	); err != nil {
-		return directoryEmployee{}, false, fmt.Errorf("enterpriseauth.employeeRowIter.Next: scan source employee: %w", err)
-	}
-	rec.Workcode = strings.TrimSpace(rec.Workcode)
-	if rec.Workcode == "" {
-		return directoryEmployee{}, false, errors.New("enterpriseauth.employeeRowIter.Next: source employee row has empty USERNAME")
-	}
-	rec.DisplayName = strings.TrimSpace(rec.DisplayName)
-	rec.DepartmentCode = strings.TrimSpace(rec.DepartmentCode)
-	rec.DepartmentName = strings.TrimSpace(rec.DepartmentName)
-	rec.Duty = strings.TrimSpace(rec.Duty)
-	rec.Telephone = strings.TrimSpace(rec.Telephone)
-	rec.FAX = strings.TrimSpace(rec.FAX)
-	rec.Email = strings.TrimSpace(rec.Email)
-	rec.Mobile = strings.TrimSpace(rec.Mobile)
-	rec.XType = strings.TrimSpace(rec.XType)
-	rec.EmployeeType = strings.TrimSpace(rec.EmployeeType)
-	rec.WorkCity = strings.TrimSpace(rec.WorkCity)
-	rec.Title = strings.TrimSpace(rec.Title)
-	return rec, true, nil
-}
-
-func (it *employeeRowIter) Close() error {
-	if it == nil || it.rows == nil {
-		return nil
-	}
-	return it.rows.Close()
-}
-
-func buildProfileJSON(employee directoryEmployee, department directoryDepartment) (string, error) {
-	type departmentProfile struct {
-		Code        string `json:"code,omitempty"`
-		Name        string `json:"name,omitempty"`
-		ParentCode  string `json:"parentCode,omitempty"`
-		ParentName  string `json:"parentName,omitempty"`
-		Manager     string `json:"manager,omitempty"`
-		ManagerName string `json:"managerName,omitempty"`
-		CoChair     string `json:"coChair,omitempty"`
-		CoChair2    string `json:"coChair2,omitempty"`
-		VP          string `json:"vp,omitempty"`
-		CityName    string `json:"cityName,omitempty"`
-		AreaName    string `json:"areaName,omitempty"`
-		OrgType     string `json:"orgType,omitempty"`
-		YYDepCode   string `json:"yyDepCode,omitempty"`
-		AreaManager string `json:"areaManager,omitempty"`
-		Active      bool   `json:"active"`
-		EZID        *int64 `json:"ezid,omitempty"`
-		Area        *int64 `json:"area,omitempty"`
-		City        *int64 `json:"city,omitempty"`
-	}
-	type employeeProfile struct {
-		Workcode       string `json:"workcode"`
-		DisplayName    string `json:"displayName,omitempty"`
-		DepartmentCode string `json:"departmentCode,omitempty"`
-		DepartmentName string `json:"departmentName,omitempty"`
-		Duty           string `json:"duty,omitempty"`
-		Title          string `json:"title,omitempty"`
-		Telephone      string `json:"telephone,omitempty"`
-		FAX            string `json:"fax,omitempty"`
-		Email          string `json:"email,omitempty"`
-		Mobile         string `json:"mobile,omitempty"`
-		EmployeeType   string `json:"employeeType,omitempty"`
-		XType          string `json:"xType,omitempty"`
-		WorkCity       string `json:"workCity,omitempty"`
-		Sequence       *int64 `json:"sequence,omitempty"`
-		EZID           *int64 `json:"ezid,omitempty"`
-		JobID          *int64 `json:"jobId,omitempty"`
-		Active         bool   `json:"active"`
-	}
-	profile := struct {
-		Employee   employeeProfile    `json:"employee"`
-		Department *departmentProfile `json:"department,omitempty"`
-	}{
-		Employee: employeeProfile{
-			Workcode:       employee.Workcode,
-			DisplayName:    employee.DisplayName,
-			DepartmentCode: employee.DepartmentCode,
-			DepartmentName: employee.DepartmentName,
-			Duty:           employee.Duty,
-			Title:          employee.Title,
-			Telephone:      employee.Telephone,
-			FAX:            employee.FAX,
-			Email:          employee.Email,
-			Mobile:         employee.Mobile,
-			EmployeeType:   employee.EmployeeType,
-			XType:          employee.XType,
-			WorkCity:       employee.WorkCity,
-			Sequence:       nullInt64Ptr(employee.Sequence),
-			EZID:           nullInt64Ptr(employee.EZID),
-			JobID:          nullInt64Ptr(employee.JobID),
-			Active:         isActiveFlag(employee.RemoveTag),
-		},
-	}
-	if department.Code != "" {
-		profile.Department = &departmentProfile{
-			Code:        department.Code,
-			Name:        department.Name,
-			ParentCode:  department.ParentCode,
-			ParentName:  department.ParentName,
-			Manager:     department.Manager,
-			ManagerName: department.ManagerName,
-			CoChair:     department.CoChair,
-			CoChair2:    department.CoChair2,
-			VP:          department.VP,
-			CityName:    department.CityName,
-			AreaName:    department.AreaName,
-			OrgType:     department.OrgType,
-			YYDepCode:   department.YYDepCode,
-			AreaManager: department.AreaManager,
-			Active:      isActiveFlag(department.RemoveTag),
-			EZID:        nullInt64Ptr(department.EZID),
-			Area:        nullInt64Ptr(department.Area),
-			City:        nullInt64Ptr(department.City),
-		}
-	}
-	data, err := json.Marshal(profile)
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
-}
-
 func normalizeSyncIdentity(workcode, username, email string) (string, string) {
 	username = strings.TrimSpace(username)
 	if username == "" {
@@ -489,16 +262,4 @@ func normalizeSyncIdentity(workcode, username, email string) (string, string) {
 		email = strings.ToLower(strings.TrimSpace(workcode)) + "@corp-gateway.local"
 	}
 	return username, email
-}
-
-func isActiveFlag(flag sql.NullInt64) bool {
-	return flag.Valid && flag.Int64 == 1
-}
-
-func nullInt64Ptr(v sql.NullInt64) *int64 {
-	if !v.Valid {
-		return nil
-	}
-	n := v.Int64
-	return &n
 }
