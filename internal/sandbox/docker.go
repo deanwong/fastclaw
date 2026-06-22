@@ -7,9 +7,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
@@ -35,7 +38,7 @@ type DockerSandbox struct {
 	skillDirs      []string // host paths to mount read-only at /skills/<name>/
 	disabledSkills map[string]bool
 	// userSkillsHostDir, when non-empty, gets bind-mounted RW at
-	// /root/.agents/skills inside the container. That's where
+	// $HOME/.agents/skills inside the container. That's where
 	// `npx skills add -g -y` (which is how find-skills tells the agent
 	// to install community skills) writes its global install — so any
 	// skill installed mid-chat lands directly in the chatter's
@@ -46,6 +49,42 @@ type DockerSandbox struct {
 	policy            *Policy
 	env               map[string]string
 	mu                sync.Mutex
+}
+
+const defaultSandboxHome = "/tmp/fastclaw-home"
+
+type dockerRunUser struct {
+	uid    int
+	gid    int
+	source string
+}
+
+func resolveDockerRunUser() (dockerRunUser, error) {
+	user := dockerRunUser{uid: os.Getuid(), gid: os.Getgid(), source: "process"}
+	if v := os.Getenv("FASTCLAW_SANDBOX_UID"); v != "" {
+		uid, err := strconv.Atoi(v)
+		if err != nil || uid < 0 {
+			return user, fmt.Errorf("invalid FASTCLAW_SANDBOX_UID %q", v)
+		}
+		user.uid = uid
+		user.source = "env"
+	}
+	if v := os.Getenv("FASTCLAW_SANDBOX_GID"); v != "" {
+		gid, err := strconv.Atoi(v)
+		if err != nil || gid < 0 {
+			return user, fmt.Errorf("invalid FASTCLAW_SANDBOX_GID %q", v)
+		}
+		user.gid = gid
+		user.source = "env"
+	}
+	return user, nil
+}
+
+func resolveDockerHome() string {
+	if v := os.Getenv("FASTCLAW_SANDBOX_HOME"); v != "" {
+		return v
+	}
+	return defaultSandboxHome
 }
 
 // NewDockerSandbox creates a new sandbox configuration (container is created lazily).
@@ -100,12 +139,12 @@ func (s *DockerSandbox) SetDisabledSkills(disabled map[string]bool) {
 	s.disabledSkills = cloneDisabledSkills(disabled)
 }
 
-// SetUserSkillsHostDir tells Create() to bind-mount this host directory
-// RW at /root/.agents/skills inside the sandbox — the location
-// `npx skills add -g -y` writes to. Empty value disables the mount
-// (no per-user persistence). Caller is responsible for the directory
-// existing; Create() will mkdir it defensively but a permission error
-// silently degrades to "no mount" rather than failing sandbox start.
+// SetUserSkillsHostDir tells Create() to bind-mount this host directory RW at
+// $HOME/.agents/skills inside the sandbox — the location `npx skills add -g -y`
+// writes to. Empty value disables the mount (no per-user persistence). Create()
+// will mkdir it defensively and best-effort chown it to the sandbox run user; a
+// permission error degrades to "no mount" or "mounted but maybe not writable"
+// rather than failing sandbox start.
 func (s *DockerSandbox) SetUserSkillsHostDir(dir string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -140,10 +179,31 @@ func (s *DockerSandbox) CreateContext(ctx context.Context) error {
 		return nil // already created
 	}
 
+	runUser, err := resolveDockerRunUser()
+	if err != nil {
+		return err
+	}
+	containerEnv := make(map[string]string, len(s.env)+4)
+	for k, v := range s.env {
+		containerEnv[k] = v
+	}
+	sandboxHome := resolveDockerHome()
+	if !path.IsAbs(sandboxHome) {
+		return fmt.Errorf("sandbox HOME must be absolute: %q", sandboxHome)
+	}
+	containerEnv["HOME"] = sandboxHome
+	if _, ok := containerEnv["npm_config_cache"]; !ok {
+		containerEnv["npm_config_cache"] = path.Join(sandboxHome, ".npm")
+	}
+	if _, ok := containerEnv["PIP_CACHE_DIR"]; !ok {
+		containerEnv["PIP_CACHE_DIR"] = path.Join(sandboxHome, ".cache", "pip")
+	}
+
 	args := []string{
 		"create",
 		"--interactive",
 		"--label", "fastclaw=sandbox",
+		"--user", fmt.Sprintf("%d:%d", runUser.uid, runUser.gid),
 	}
 
 	// Inherit the host's HTTP(S)_PROXY config so curl / pip / npm / git
@@ -171,7 +231,7 @@ func (s *DockerSandbox) CreateContext(ctx context.Context) error {
 			}
 		}
 		// Preserve operator-supplied env (SetEnv) — explicit beats inherited.
-		if _, set := s.env[k]; !set {
+		if _, set := containerEnv[k]; !set {
 			args = append(args, "-e", fmt.Sprintf("%s=%s", k, v))
 		}
 	}
@@ -236,15 +296,22 @@ func (s *DockerSandbox) CreateContext(ctx context.Context) error {
 	}
 
 	// Per-user RW mount for `npx skills add -g -y` — the CLI writes its
-	// global install to /root/.agents/skills/<name>/ inside the sandbox,
+	// global install to $HOME/.agents/skills/<name>/ inside the sandbox,
 	// so binding that path to the chatter's per-user host dir means
 	// installs persist on host disk and SkillsLoader picks them up on
 	// the next turn without any extra plumbing. mkdir is defensive;
-	// silent on failure so a busted host dir degrades to "agent install
-	// fails inside sandbox" instead of "sandbox refuses to start".
+	// warnings are non-fatal so a busted host dir degrades to "agent
+	// install fails inside sandbox" instead of "sandbox refuses to start".
 	if s.userSkillsHostDir != "" {
 		if err := os.MkdirAll(s.userSkillsHostDir, 0o755); err == nil {
-			args = append(args, "-v", fmt.Sprintf("%s:/root/.agents/skills:rw", s.userSkillsHostDir))
+			ensureHostDirOwner(ctx, s.userSkillsHostDir, runUser)
+			args = append(args, "-v", fmt.Sprintf("%s:%s:rw", s.userSkillsHostDir, path.Join(sandboxHome, ".agents", "skills")))
+		} else {
+			logx.Warn(ctx, "docker sandbox user skills dir mkdir failed",
+				"path", s.userSkillsHostDir,
+				"run_uid", runUser.uid,
+				"run_gid", runUser.gid,
+				"error", err)
 		}
 	}
 
@@ -262,7 +329,7 @@ func (s *DockerSandbox) CreateContext(ctx context.Context) error {
 	}
 
 	// Environment variables
-	for k, v := range s.env {
+	for k, v := range containerEnv {
 		args = append(args, "-e", fmt.Sprintf("%s=%s", k, v))
 	}
 
@@ -271,7 +338,11 @@ func (s *DockerSandbox) CreateContext(ctx context.Context) error {
 		"image", s.image,
 		"workspace", s.workspace,
 		"workdir", s.workdir,
-		"env", s.env,
+		"run_uid", runUser.uid,
+		"run_gid", runUser.gid,
+		"run_user_source", runUser.source,
+		"home", sandboxHome,
+		"env", containerEnv,
 		"command", "docker "+strings.Join(args, " "))
 	cmd := exec.CommandContext(runCtx, "docker", args...)
 	var stdout, stderr bytes.Buffer
@@ -289,14 +360,80 @@ func (s *DockerSandbox) CreateContext(ctx context.Context) error {
 	if out, err := startCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("docker start: %s: %w", strings.TrimSpace(string(out)), err)
 	}
+	s.initHomeDirs(ctx, runCtx, sandboxHome, runUser)
 	logx.Info(ctx, "docker sandbox started",
 		"containerID", s.containerID,
 		"image", s.image,
 		"workspace", s.workspace,
 		"workdir", s.workdir,
-		"env", s.env)
+		"run_uid", runUser.uid,
+		"run_gid", runUser.gid,
+		"run_user_source", runUser.source,
+		"home", sandboxHome,
+		"env", containerEnv)
 
 	return nil
+}
+
+func ensureHostDirOwner(ctx context.Context, dir string, runUser dockerRunUser) {
+	info, err := os.Stat(dir)
+	if err != nil {
+		logx.Warn(ctx, "docker sandbox user skills dir stat failed",
+			"path", dir,
+			"run_uid", runUser.uid,
+			"run_gid", runUser.gid,
+			"error", err)
+		return
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		if int(stat.Uid) == runUser.uid && int(stat.Gid) == runUser.gid {
+			return
+		}
+	}
+	if err := os.Chown(dir, runUser.uid, runUser.gid); err != nil {
+		logx.Warn(ctx, "docker sandbox user skills dir chown failed",
+			"path", dir,
+			"run_uid", runUser.uid,
+			"run_gid", runUser.gid,
+			"error", err)
+	}
+}
+
+func (s *DockerSandbox) initHomeDirs(ctx context.Context, runCtx context.Context, sandboxHome string, runUser dockerRunUser) {
+	dirs := []string{
+		sandboxHome,
+		path.Join(sandboxHome, ".npm"),
+		path.Join(sandboxHome, ".cache", "pip"),
+		path.Join(sandboxHome, ".agents", "skills"),
+	}
+	quotedDirs := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		quotedDirs = append(quotedDirs, shellQuote(dir))
+	}
+	mkdirCmd := "mkdir -p " + strings.Join(quotedDirs, " ")
+	if out, err := dockerExecShell(runCtx, s.containerID, nil, mkdirCmd); err == nil {
+		return
+	} else {
+		chownCmd := fmt.Sprintf("%s && chown %d:%d %s", mkdirCmd, runUser.uid, runUser.gid, strings.Join(quotedDirs, " "))
+		if rootOut, rootErr := dockerExecShell(runCtx, s.containerID, []string{"--user", "0:0"}, chownCmd); rootErr != nil {
+			logx.Warn(ctx, "docker sandbox home init failed",
+				"containerID", s.containerID,
+				"home", sandboxHome,
+				"run_uid", runUser.uid,
+				"run_gid", runUser.gid,
+				"output", strings.TrimSpace(string(out)),
+				"error", err,
+				"root_output", strings.TrimSpace(string(rootOut)),
+				"root_error", rootErr)
+		}
+	}
+}
+
+func dockerExecShell(ctx context.Context, containerID string, extraArgs []string, command string) ([]byte, error) {
+	args := []string{"exec"}
+	args = append(args, extraArgs...)
+	args = append(args, containerID, "sh", "-lc", command)
+	return exec.CommandContext(ctx, "docker", args...).CombinedOutput()
 }
 
 // Exec runs a command inside the container.

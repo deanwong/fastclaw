@@ -1,0 +1,69 @@
+package sandbox
+
+import (
+	"os"
+	"testing"
+)
+
+func TestResolveDockerRunUserDefaultsToProcess(t *testing.T) {
+	t.Setenv("FASTCLAW_SANDBOX_UID", "")
+	t.Setenv("FASTCLAW_SANDBOX_GID", "")
+
+	user, err := resolveDockerRunUser()
+	if err != nil {
+		t.Fatalf("resolveDockerRunUser: %v", err)
+	}
+	if user.uid != os.Getuid() || user.gid != os.Getgid() {
+		t.Fatalf("run user = %d:%d, want process %d:%d", user.uid, user.gid, os.Getuid(), os.Getgid())
+	}
+	if user.source != "process" {
+		t.Fatalf("source = %q, want process", user.source)
+	}
+}
+
+func TestResolveDockerRunUserEnvOverride(t *testing.T) {
+	t.Setenv("FASTCLAW_SANDBOX_UID", "1234")
+	t.Setenv("FASTCLAW_SANDBOX_GID", "5678")
+
+	user, err := resolveDockerRunUser()
+	if err != nil {
+		t.Fatalf("resolveDockerRunUser: %v", err)
+	}
+	if user.uid != 1234 || user.gid != 5678 {
+		t.Fatalf("run user = %d:%d, want 1234:5678", user.uid, user.gid)
+	}
+	if user.source != "env" {
+		t.Fatalf("source = %q, want env", user.source)
+	}
+}
+
+func TestResolveDockerRunUserRejectsInvalidEnv(t *testing.T) {
+	t.Setenv("FASTCLAW_SANDBOX_UID", "not-a-number")
+	t.Setenv("FASTCLAW_SANDBOX_GID", "")
+
+	if _, err := resolveDockerRunUser(); err == nil {
+		t.Fatal("expected invalid uid error")
+	}
+}
+
+func TestResolveDockerHome(t *testing.T) {
+	t.Run("default", func(t *testing.T) {
+		t.Setenv("FASTCLAW_SANDBOX_HOME", "")
+		if got := resolveDockerHome(); got != defaultSandboxHome {
+			t.Fatalf("home = %q, want %q", got, defaultSandboxHome)
+		}
+	})
+	t.Run("ignores process HOME env", func(t *testing.T) {
+		t.Setenv("FASTCLAW_SANDBOX_HOME", "")
+		t.Setenv("HOME", "/root")
+		if got := resolveDockerHome(); got != defaultSandboxHome {
+			t.Fatalf("home = %q, want %q", got, defaultSandboxHome)
+		}
+	})
+	t.Run("process env override wins", func(t *testing.T) {
+		t.Setenv("FASTCLAW_SANDBOX_HOME", "/sandbox/home")
+		if got := resolveDockerHome(); got != "/sandbox/home" {
+			t.Fatalf("home = %q, want /sandbox/home", got)
+		}
+	})
+}
