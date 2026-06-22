@@ -46,46 +46,20 @@ import {
 } from "@/lib/api";
 import { useAgentIdFromURL } from "@/hooks/use-agent-id";
 import { useLocale } from "@/i18n";
-
-// Keep these maps in sync with onboard's ProviderStep so the two flows
-// look and behave identically — same preset set, same labels, same
-// SelectValue render-children pattern.
-// `models` are common model IDs pre-filled into the form when the
-// preset is selected. The user can keep, edit, or remove them. Empty
-// list means "no sensible default" (custom / openrouter / ollama all
-// vary too much to ship a baked-in suggestion).
-const PROVIDER_PRESETS: Record<
-  string,
-  { apiBase: string; apiType: string; authType: string; models: string[]; builtInApiBase?: boolean; lockedTransport?: boolean }
-> = {
-  maas: { apiBase: "", apiType: "openai-chat", authType: "bearer-token", models: [], builtInApiBase: true, lockedTransport: true },
-  openai: { apiBase: "https://api.openai.com/v1", apiType: "openai-chat", authType: "bearer-token", models: ["gpt-5.5"] },
-  openrouter: { apiBase: "https://openrouter.ai/api/v1", apiType: "openai-chat", authType: "bearer-token", models: [] },
-  anthropic: { apiBase: "https://api.anthropic.com", apiType: "anthropic-messages", authType: "api-key", models: ["claude-opus-4-7", "claude-sonnet-4-7", "claude-haiku-4-5"] },
-  deepseek: { apiBase: "https://api.deepseek.com", apiType: "openai-chat", authType: "bearer-token", models: ["deepseek-v4-pro", "deepseek-v4-flash"] },
-  ollama: { apiBase: "http://localhost:11434/v1", apiType: "openai-chat", authType: "bearer-token", models: [] },
-  custom: { apiBase: "", apiType: "openai-chat", authType: "bearer-token", models: [] },
-};
-
-const PROVIDER_LABELS: Record<string, string> = {
-  maas: "TalentsView",
-  openai: "OpenAI",
-  openrouter: "OpenRouter",
-  anthropic: "Anthropic",
-  deepseek: "DeepSeek",
-  ollama: "Ollama",
-  custom: "Custom",
-};
-
-const API_TYPE_LABELS: Record<string, string> = {
-  "openai-chat": "OpenAI Chat Completions",
-  "anthropic-messages": "Anthropic Messages",
-};
-
-const AUTH_TYPE_LABELS: Record<string, string> = {
-  "bearer-token": "Bearer Token",
-  "api-key": "API Key Header",
-};
+import {
+  API_TYPE_LABELS,
+  AUTH_TYPE_LABELS,
+  PROVIDER_LABELS,
+  PROVIDER_PRESETS,
+  applyMaaSPreset,
+  presetModelIds,
+  providerDisplayName,
+  providerNameForSave,
+  providerPresetConfig,
+  providerPresetKey,
+  usesBuiltInApiBase,
+  usesLockedTransport,
+} from "@/lib/provider-presets";
 
 interface ProviderEntry {
   id: string;          // configs row id — required for PUT/DELETE
@@ -121,44 +95,8 @@ function emptyModel(): ModelEntry {
 // declared on a preset, so the dialog opens with common models already
 // filled in instead of an empty list.
 function presetModelRows(preset: string): ModelEntry[] {
-  const ids = PROVIDER_PRESETS[preset]?.models || [];
+  const ids = presetModelIds(preset);
   return ids.map((id) => ({ ...emptyModel(), id, name: id }));
-}
-
-function usesBuiltInApiBase(preset: string, name: string): boolean {
-  return !!PROVIDER_PRESETS[preset]?.builtInApiBase || name.trim().toLowerCase() === "maas";
-}
-
-function usesLockedTransport(preset: string, name: string): boolean {
-  return !!PROVIDER_PRESETS[preset]?.lockedTransport || name.trim().toLowerCase() === "maas";
-}
-
-function providerDisplayName(name: string): string {
-  return PROVIDER_LABELS[name] ?? name;
-}
-
-function applyMaaSPreset(meta?: {
-  key?: string;
-  label?: string;
-  apiBase?: string;
-  apiType?: string;
-  authType?: string;
-}): string {
-  const key = meta?.key || "maas";
-  if (key !== "maas") {
-    delete PROVIDER_PRESETS.maas;
-    delete PROVIDER_LABELS.maas;
-  }
-  PROVIDER_PRESETS[key] = {
-    apiBase: meta?.apiBase || "",
-    apiType: meta?.apiType || "openai-chat",
-    authType: meta?.authType || "bearer-token",
-    models: [],
-    builtInApiBase: true,
-    lockedTransport: true,
-  };
-  PROVIDER_LABELS[key] = meta?.label || "泰为 MaaS";
-  return key;
 }
 
 export default function ModelsPage() {
@@ -340,7 +278,7 @@ export default function ModelsPage() {
     setEditingName(null);
     setEditingId(null);
     const preset = maasProviderKey;
-    const cfg = PROVIDER_PRESETS[preset];
+    const cfg = providerPresetConfig(preset);
     setFormPreset(preset);
     setFormName(preset);
     setFormApiBase(cfg.apiBase);
@@ -355,9 +293,9 @@ export default function ModelsPage() {
   const openEditDialog = (provider: ProviderEntry) => {
     setEditingName(provider.name);
     setEditingId(provider.id);
-    const preset = Object.keys(PROVIDER_PRESETS).includes(provider.name) ? provider.name : "custom";
+    const preset = providerPresetKey(provider.name);
     setFormPreset(preset);
-    setFormName(provider.name);
+    setFormName(preset === "custom" ? provider.name : preset);
     setFormApiBase(provider.apiBase);
     setFormApi(provider.apiType);
     setFormAuthType(provider.authType || "bearer-token");
@@ -401,12 +339,10 @@ export default function ModelsPage() {
   // through this path, so user-saved configurations are never clobbered.
   const handlePresetChange = (preset: string) => {
     setFormPreset(preset);
-    const cfg = PROVIDER_PRESETS[preset];
-    if (cfg) {
-      setFormApiBase(cfg.apiBase);
-      setFormApi(cfg.apiType);
-      setFormAuthType(cfg.authType);
-    }
+    const cfg = providerPresetConfig(preset);
+    setFormApiBase(cfg.apiBase);
+    setFormApi(cfg.apiType);
+    setFormAuthType(cfg.authType);
     setFormName(preset === "custom" ? "" : preset);
     setFormModels(presetModelRows(preset));
     setModelTests({});
@@ -520,7 +456,7 @@ export default function ModelsPage() {
   };
 
   const handleSaveProvider = async () => {
-    const name = formName.toLowerCase().trim().replace(/\s+/g, "-");
+    const name = providerNameForSave(formPreset, formName);
     if (!name) return;
     const cleanedModels = formModels.filter((m) => m.id.trim());
     const editingRow = editingId
