@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
@@ -501,17 +502,17 @@ func HydrateSkillBundles(ctx context.Context, ws workspace.Store, owner, rootDir
 		remoteSkills[skillName] = true
 		manifest, err := readManifest(ctx, ws, owner, skillName)
 		if err != nil {
-			slog.Warn("skill manifest read failed", "owner", owner, "skill", skillName, "error", err)
+			logx.Warn(ctx, "skill manifest read failed", "owner", owner, "skill", skillName, "error", err)
 			continue
 		}
 		target := filepath.Join(rootDir, skillName)
 		if localManifestMatches(target, manifest) {
-			slog.Debug("skill bundle hydrate skipped", "owner", owner, "skill", skillName)
+			logx.Debug(ctx, "skill bundle hydrate skipped", "owner", owner, "skill", skillName)
 			continue
 		}
 		rc, err := ws.Get(ctx, owner, "", "", bundleArchiveKey(skillName))
 		if err != nil {
-			slog.Warn("skill bundle download failed", "owner", owner, "skill", skillName, "error", err)
+			logx.Warn(ctx, "skill bundle download failed", "owner", owner, "skill", skillName, "error", err)
 			continue
 		}
 		tmpArchive, err := os.CreateTemp("", "fastclaw-skill-hydrate-*.tar.gz")
@@ -530,7 +531,7 @@ func HydrateSkillBundles(ctx context.Context, ws workspace.Store, owner, rootDir
 		rc.Close()
 		if got := hex.EncodeToString(h.Sum(nil)); got != manifest.BundleSHA256 {
 			_ = os.Remove(tmpArchivePath)
-			slog.Error("skill bundle hash mismatch", "owner", owner, "skill", skillName, "want", manifest.BundleSHA256, "got", got)
+			logx.Error(ctx, "skill bundle hash mismatch", "owner", owner, "skill", skillName, "want", manifest.BundleSHA256, "got", got)
 			continue
 		}
 		tmpDir, err := os.MkdirTemp(rootDir, ".fastclaw-skill-*")
@@ -573,14 +574,14 @@ func HydrateSkillBundles(ctx context.Context, ws workspace.Store, owner, rootDir
 				continue
 			}
 			if err := os.RemoveAll(filepath.Join(rootDir, e.Name())); err != nil {
-				slog.Warn("failed to prune stale local skill", "owner", owner, "skill", e.Name(), "error", err)
+				logx.Warn(ctx, "failed to prune stale local skill", "owner", owner, "skill", e.Name(), "error", err)
 				continue
 			}
 			removed++
 		}
 	}
 	if hydrated > 0 || removed > 0 {
-		slog.Info("skill bundles hydrated", "owner", owner, "dir", rootDir, "hydrated", hydrated, "pruned", removed)
+		logx.Info(ctx, "skill bundles hydrated", "owner", owner, "dir", rootDir, "hydrated", hydrated, "pruned", removed)
 	}
 	return nil
 }

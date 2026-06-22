@@ -187,12 +187,19 @@ func (sl *SkillsLoader) WithUserID(userID string) *SkillsLoader {
 // LoadSkills discovers skills from all layers and returns them merged.
 // Precedence: agent workspace > user installed > managed > extra dirs.
 func (sl *SkillsLoader) LoadSkills() []Skill {
+	return sl.LoadSkillsContext(context.Background())
+}
+
+// LoadSkillsContext discovers skills and carries ctx into workspace hydrate.
+func (sl *SkillsLoader) LoadSkillsContext(ctx context.Context) []Skill {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	// Mirror workspace-store skills to the local filesystem so a skill
 	// uploaded on another replica is visible here this turn, not on next
 	// pod restart. Cheap idempotent hydrate; the store does "skip if size
 	// matches" per object.
 	if sl.workspaceStore != nil {
-		ctx := context.Background()
 		managedDir := fastclawManagedDir()
 		if managedDir != "" {
 			keep := BundledSkillNames()

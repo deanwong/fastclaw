@@ -11,6 +11,9 @@ func TestNoopTracerStartTurnDoesNotPanic(t *testing.T) {
 	if ctx == nil || turn == nil {
 		t.Fatal("noop tracer should return non-nil context and handle")
 	}
+	if got := TurnMetaFromContext(ctx).TurnID; got != "t-1" {
+		t.Fatalf("noop tracer turn id = %q, want t-1", got)
+	}
 	turn.End(nil)
 }
 

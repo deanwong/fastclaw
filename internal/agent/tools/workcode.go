@@ -3,8 +3,9 @@ package tools
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"strings"
+
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 type WorkcodeResolver func(ctx context.Context, userID string) (string, error)
@@ -52,7 +53,7 @@ func EnsureChatterEnterpriseIdentity(ctx context.Context, resolve EnterpriseIden
 	identity.Found = identity.Found && identity.ExternalID != ""
 	ts.EnterpriseIdentity = identity
 	if !identity.Found {
-		slog.Info("enterprise workcode not found for chatter", "user", userID)
+		logx.Info(ctx, "enterprise workcode not found for chatter", "user", userID)
 	}
 	return identity, nil
 }

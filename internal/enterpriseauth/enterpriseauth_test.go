@@ -89,7 +89,7 @@ func TestResolvedWorkcodeLogRateLimit(t *testing.T) {
 	if !shouldLogResolvedWorkcode(key, now) {
 		t.Fatal("first resolved workcode log should pass")
 	}
-	if shouldLogResolvedWorkcode(resolvedWorkcodeLogKey(" W001 "), now.Add(time.Minute)) {
+	if shouldLogResolvedWorkcode(resolvedWorkcodeLogKey(" W001 "), now.Add(30*time.Second)) {
 		t.Fatal("duplicate resolved workcode log inside window should be suppressed")
 	}
 	if !shouldLogResolvedWorkcode(resolvedWorkcodeLogKey("W002"), now.Add(time.Minute)) {

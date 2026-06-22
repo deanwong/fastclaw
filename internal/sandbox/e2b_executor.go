@@ -22,7 +22,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fastclaw-ai/fastclaw/internal/requestctx"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
@@ -83,7 +83,7 @@ func newE2BExecutor(ctx context.Context, apiKey, template string, timeout time.D
 		createBody["envs"] = env
 	}
 	body, _ := json.Marshal(createBody)
-	slog.Info("e2b sandbox create request",
+	logx.Info(ctx, "e2b sandbox create request",
 		"url", e2bBaseURL+"/sandboxes",
 		"template", template,
 		"timeout", timeout.String(),
@@ -121,7 +121,7 @@ func newE2BExecutor(ctx context.Context, apiKey, template string, timeout time.D
 		return nil, fmt.Errorf("e2b parse response: %w", err)
 	}
 
-	slog.Info("e2b sandbox created",
+	logx.Info(ctx, "e2b sandbox created",
 		"sandboxID", result.SandboxID,
 		"template", template,
 		"env", env)
@@ -147,7 +147,7 @@ func (e *E2BExecutor) envdURL() string {
 // once it idled out. The full hydrate (skills + workspace) is replayed so
 // /skills/<name>/ and /workspace/ stay populated across recreations.
 func (e *E2BExecutor) recreate(ctx context.Context) error {
-	slog.Info("e2b sandbox expired, recreating", "oldSandboxID", e.sandboxID)
+	logx.Info(ctx, "e2b sandbox expired, recreating", "oldSandboxID", e.sandboxID)
 	newEx, err := newE2BExecutor(ctx, e.apiKey, e.template, e.timeout, e.env)
 	if err != nil {
 		return err
@@ -228,7 +228,7 @@ func (e *E2BExecutor) Hydrate(ctx context.Context) error {
 			seen[name] = true
 			n, err := bundle.addLocalDir(filepath.Join(dir, name), "skills/"+name)
 			if err != nil {
-				slog.Warn("e2b hydrate: skill tar", "skill", name, "error", err)
+				logx.Warn(ctx, "e2b hydrate: skill tar", "skill", name, "error", err)
 				continue
 			}
 			skillCount++
@@ -240,7 +240,7 @@ func (e *E2BExecutor) Hydrate(ctx context.Context) error {
 	if e.workspace != nil {
 		n, err := addMaterializedWorkspaceToBundle(ctx, bundle, e.workspace, e.agentID, e.projectID, e.sessionID)
 		if err != nil {
-			slog.Warn("e2b hydrate: materialized workspace tar", "agent", e.agentID, "project", e.projectID, "session", e.sessionID, "error", err)
+			logx.Warn(ctx, "e2b hydrate: materialized workspace tar", "agent", e.agentID, "project", e.projectID, "session", e.sessionID, "error", err)
 		} else {
 			workspaceCount = n
 		}
@@ -294,10 +294,10 @@ func (e *E2BExecutor) Hydrate(ctx context.Context) error {
 	cmd := strings.Join(cmdParts, "; ")
 	out, err := e.execOnce(ctx, cmd, 60*time.Second)
 	if err != nil {
-		slog.Warn("e2b hydrate extract failed", "sandboxID", e.sandboxID, "error", err, "out", out)
+		logx.Warn(ctx, "e2b hydrate extract failed", "sandboxID", e.sandboxID, "error", err, "out", out)
 		return fmt.Errorf("hydrate sandbox dirs: %w (output: %s)", err, out)
 	}
-	slog.Info("e2b sandbox hydrated",
+	logx.Info(ctx, "e2b sandbox hydrated",
 		"sandboxID", e.sandboxID,
 		"skills", skillCount,
 		"skillFiles", skillFileCount,
@@ -557,7 +557,7 @@ func (e *E2BExecutor) execOnce(ctx context.Context, command string, timeout time
 	}
 	output = strings.TrimSpace(output)
 
-	slog.Info("e2b exec completed", "sandboxID", e.sandboxID, "exitCode", exitCode, "exited", exited, "outputLen", len(output), "frames", len(frames), "bodyBytes", len(body))
+	logx.Info(ctx, "e2b exec completed", "sandboxID", e.sandboxID, "exitCode", exitCode, "exited", exited, "outputLen", len(output), "frames", len(frames), "bodyBytes", len(body))
 
 	// Reject a stream that didn't deliver a proper "End/exited=true" trailer.
 	// Why this matters: when the request payload pushes envd past some
@@ -596,7 +596,7 @@ func (e *E2BExecutor) ReadFile(ctx context.Context, path string) (string, error)
 }
 
 func (e *E2BExecutor) readFileOnce(ctx context.Context, path string) (string, error) {
-	slog.Debug("e2b file read requested", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "path", path, "filename", filepath.Base(path))...)
+	logx.Debug(ctx, "e2b file read requested", "sandboxID", e.sandboxID, "path", path, "filename", filepath.Base(path))
 	reqURL := fmt.Sprintf("%s/files?path=%s&username=user", e.envdURL(), url.QueryEscape(path))
 	req, err := http.NewRequestWithContext(ctx, "GET", reqURL, nil)
 	if err != nil {
@@ -608,17 +608,17 @@ func (e *E2BExecutor) readFileOnce(ctx context.Context, path string) (string, er
 
 	resp, err := e.client.Do(req)
 	if err != nil {
-		slog.Warn("e2b file read failed", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "path", path, "filename", filepath.Base(path), "error", err)...)
+		logx.Warn(ctx, "e2b file read failed", "sandboxID", e.sandboxID, "path", path, "filename", filepath.Base(path), "error", err)
 		return "", fmt.Errorf("e2b read: %w", err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 
 	if resp.StatusCode != http.StatusOK {
-		slog.Warn("e2b file read HTTP failed", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "path", path, "filename", filepath.Base(path), "status", resp.StatusCode, "bytes", len(body))...)
+		logx.Warn(ctx, "e2b file read HTTP failed", "sandboxID", e.sandboxID, "path", path, "filename", filepath.Base(path), "status", resp.StatusCode, "bytes", len(body))
 		return "", fmt.Errorf("e2b read HTTP %d: %s", resp.StatusCode, string(body))
 	}
-	slog.Debug("e2b file read complete", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "path", path, "filename", filepath.Base(path), "bytes", len(body))...)
+	logx.Debug(ctx, "e2b file read complete", "sandboxID", e.sandboxID, "path", path, "filename", filepath.Base(path), "bytes", len(body))
 	return string(body), nil
 }
 
@@ -649,7 +649,7 @@ func (e *E2BExecutor) writeFileOnce(ctx context.Context, filePath, content strin
 // on the Hydrate caller).
 func (e *E2BExecutor) uploadBytes(ctx context.Context, sandboxPath string, data []byte) error {
 	filename := path.Base(sandboxPath)
-	slog.Debug("e2b file upload requested", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "path", sandboxPath, "filename", filename, "bytes", len(data))...)
+	logx.Debug(ctx, "e2b file upload requested", "sandboxID", e.sandboxID, "path", sandboxPath, "filename", filename, "bytes", len(data))
 	// E2B envd's POST /files expects multipart/form-data with a `file`
 	// field, NOT a raw octet-stream body. The earlier raw-body version
 	// returned 200 OK but silently dropped the upload, leaving the file
@@ -684,17 +684,17 @@ func (e *E2BExecutor) uploadBytes(ctx context.Context, sandboxPath string, data 
 
 	resp, err := e.client.Do(req)
 	if err != nil {
-		slog.Warn("e2b file upload failed", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "path", sandboxPath, "filename", filename, "bytes", len(data), "error", err)...)
+		logx.Warn(ctx, "e2b file upload failed", "sandboxID", e.sandboxID, "path", sandboxPath, "filename", filename, "bytes", len(data), "error", err)
 		return fmt.Errorf("e2b upload: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		body, _ := io.ReadAll(resp.Body)
-		slog.Warn("e2b file upload HTTP failed", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "path", sandboxPath, "filename", filename, "bytes", len(data), "status", resp.StatusCode, "response_bytes", len(body))...)
+		logx.Warn(ctx, "e2b file upload HTTP failed", "sandboxID", e.sandboxID, "path", sandboxPath, "filename", filename, "bytes", len(data), "status", resp.StatusCode, "response_bytes", len(body))
 		return fmt.Errorf("e2b upload HTTP %d: %s", resp.StatusCode, string(body))
 	}
-	slog.Debug("e2b file upload complete", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "path", sandboxPath, "filename", filename, "bytes", len(data), "status", resp.StatusCode)...)
+	logx.Debug(ctx, "e2b file upload complete", "sandboxID", e.sandboxID, "path", sandboxPath, "filename", filename, "bytes", len(data), "status", resp.StatusCode)
 	return nil
 }
 
@@ -718,7 +718,7 @@ func (e *E2BExecutor) IsRemoteWorkspace() {}
 // Returns map of /workspace-relative path → contents. Skips silently
 // when /workspace is empty or doesn't exist.
 func (e *E2BExecutor) SnapshotWorkspace(ctx context.Context) (map[string][]byte, error) {
-	slog.Debug("e2b workspace snapshot requested", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID)...)
+	logx.Debug(ctx, "e2b workspace snapshot requested", "sandboxID", e.sandboxID)
 	// `2>/dev/null` swallows the "tar: ./: directory not found" noise
 	// when /workspace doesn't exist yet; we still want to proceed with
 	// an empty result. base64 -w0 keeps output on a single line so
@@ -729,22 +729,22 @@ func (e *E2BExecutor) SnapshotWorkspace(ctx context.Context) (map[string][]byte,
 		"fi"
 	out, err := e.execOnce(ctx, cmd, 60*time.Second)
 	if err != nil {
-		slog.Warn("e2b workspace snapshot exec failed", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "error", err)...)
+		logx.Warn(ctx, "e2b workspace snapshot exec failed", "sandboxID", e.sandboxID, "error", err)
 		return nil, fmt.Errorf("snapshot workspace exec: %w (output: %s)", err, out)
 	}
 	out = strings.TrimSpace(out)
 	if out == "" {
-		slog.Debug("e2b workspace snapshot empty", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID)...)
+		logx.Debug(ctx, "e2b workspace snapshot empty", "sandboxID", e.sandboxID)
 		return nil, nil
 	}
 	gz, err := base64.StdEncoding.DecodeString(out)
 	if err != nil {
-		slog.Warn("e2b workspace snapshot decode failed", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "error", err)...)
+		logx.Warn(ctx, "e2b workspace snapshot decode failed", "sandboxID", e.sandboxID, "error", err)
 		return nil, fmt.Errorf("snapshot workspace decode: %w", err)
 	}
 	gr, err := gzip.NewReader(bytes.NewReader(gz))
 	if err != nil {
-		slog.Warn("e2b workspace snapshot gunzip failed", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "error", err)...)
+		logx.Warn(ctx, "e2b workspace snapshot gunzip failed", "sandboxID", e.sandboxID, "error", err)
 		return nil, fmt.Errorf("snapshot workspace gunzip: %w", err)
 	}
 	defer gr.Close()
@@ -784,13 +784,13 @@ func (e *E2BExecutor) SnapshotWorkspace(ctx context.Context) (map[string][]byte,
 		}
 		data, err := io.ReadAll(tr)
 		if err != nil {
-			slog.Warn("e2b workspace snapshot entry read failed", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "path", name, "filename", filepath.Base(name), "error", err)...)
+			logx.Warn(ctx, "e2b workspace snapshot entry read failed", "sandboxID", e.sandboxID, "path", name, "filename", filepath.Base(name), "error", err)
 			return out2, fmt.Errorf("snapshot workspace read entry %s: %w", name, err)
 		}
 		out2[name] = data
 	}
 	names, truncated := logFileNames(out2, 50)
-	slog.Debug("e2b workspace snapshot complete", requestctx.WithAttrs(ctx, "sandboxID", e.sandboxID, "files", len(out2), "filenames", names, "filenames_truncated", truncated)...)
+	logx.Debug(ctx, "e2b workspace snapshot complete", "sandboxID", e.sandboxID, "files", len(out2), "filenames", names, "filenames_truncated", truncated)
 	return out2, nil
 }
 
@@ -949,11 +949,11 @@ func warmupCamoufoxDaemon(ctx context.Context, ex *E2BExecutor) {
 	// calls will see, so the warmed daemon is configured identically.
 	out, err := ex.execOnce(warmCtx, "cd /workspace && camoufox-cli open about:blank", 120*time.Second)
 	if err != nil {
-		slog.Warn("e2b camoufox warmup failed (first browser call will pay cold-start)",
+		logx.Warn(ctx, "e2b camoufox warmup failed (first browser call will pay cold-start)",
 			"sandboxID", ex.sandboxID, "error", err, "out", strings.TrimSpace(out))
 		return
 	}
-	slog.Info("e2b camoufox daemon warmed", "sandboxID", ex.sandboxID)
+	logx.Info(ctx, "e2b camoufox daemon warmed", "sandboxID", ex.sandboxID)
 }
 
 func (p *E2BExecutorPool) Release(agentID, projectID, sessionID string) error {

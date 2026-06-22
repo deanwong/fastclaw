@@ -1,6 +1,11 @@
 package requestctx
 
-import "context"
+import (
+	"context"
+	"log/slog"
+
+	"go.opentelemetry.io/otel/trace"
+)
 
 type key struct{}
 
@@ -8,6 +13,7 @@ type key struct{}
 // and sandbox boundaries.
 type Meta struct {
 	RequestID string
+	TurnID    string
 	AgentID   string
 	AgentName string
 	Channel   string
@@ -35,8 +41,14 @@ func FromContext(ctx context.Context) Meta {
 func Attrs(ctx context.Context) []any {
 	meta := FromContext(ctx)
 	attrs := make([]any, 0, 16)
+	if spanCtx := trace.SpanContextFromContext(ctx); spanCtx.IsValid() {
+		attrs = append(attrs, "trace_id", spanCtx.TraceID().String(), "span_id", spanCtx.SpanID().String())
+	}
 	if meta.RequestID != "" {
 		attrs = append(attrs, "request_id", meta.RequestID)
+	}
+	if meta.TurnID != "" {
+		attrs = append(attrs, "turn_id", meta.TurnID)
 	}
 	if meta.AgentName != "" {
 		attrs = append(attrs, "agent", meta.AgentName)
@@ -64,8 +76,31 @@ func Attrs(ctx context.Context) []any {
 
 func WithAttrs(ctx context.Context, attrs ...any) []any {
 	base := Attrs(ctx)
+	explicit := attrKeys(attrs)
 	out := make([]any, 0, len(base)+len(attrs))
-	out = append(out, base...)
+	for i := 0; i+1 < len(base); i += 2 {
+		key, ok := base[i].(string)
+		if ok && explicit[key] {
+			continue
+		}
+		out = append(out, base[i], base[i+1])
+	}
 	out = append(out, attrs...)
 	return out
+}
+
+func attrKeys(attrs []any) map[string]bool {
+	keys := make(map[string]bool)
+	for i := 0; i < len(attrs); i++ {
+		switch attr := attrs[i].(type) {
+		case string:
+			if i+1 < len(attrs) {
+				keys[attr] = true
+				i++
+			}
+		case slog.Attr:
+			keys[attr.Key] = true
+		}
+	}
+	return keys
 }

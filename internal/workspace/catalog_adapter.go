@@ -5,11 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"path/filepath"
 	"time"
 
-	"github.com/fastclaw-ai/fastclaw/internal/requestctx"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 )
 
@@ -28,12 +27,12 @@ func (s *CatalogBackedStore) Put(ctx context.Context, agentID, projectID, sessio
 		return err
 	}
 	projectID, sessionID, logicalPath := scopeAndLogicalPathFromStorePath(projectID, sessionID, p)
-	slog.Debug("workspace put requested", requestctx.WithAttrs(ctx, "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "path", p, "logical_path", logicalPath, "bytes", len(data), "content_type", contentType)...)
+	logx.Debug(ctx, "workspace put requested", "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "path", p, "logical_path", logicalPath, "bytes", len(data), "content_type", contentType)
 	_, err = s.service.Upload(ctx, scopeForIDs(agentID, projectID, sessionID), logicalPath, data, contentType)
 	if err != nil {
-		slog.Warn("workspace put failed", requestctx.WithAttrs(ctx, "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "path", p, "logical_path", logicalPath, "bytes", len(data), "error", err)...)
+		logx.Warn(ctx, "workspace put failed", "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "path", p, "logical_path", logicalPath, "bytes", len(data), "error", err)
 	} else {
-		slog.Debug("workspace put complete", requestctx.WithAttrs(ctx, "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "path", p, "logical_path", logicalPath, "bytes", len(data))...)
+		logx.Debug(ctx, "workspace put complete", "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "path", p, "logical_path", logicalPath, "bytes", len(data))
 	}
 	return err
 }
@@ -41,22 +40,21 @@ func (s *CatalogBackedStore) Put(ctx context.Context, agentID, projectID, sessio
 func (s *CatalogBackedStore) Get(ctx context.Context, agentID, projectID, sessionID, p string) (io.ReadCloser, error) {
 	projectID, sessionID, p = scopeAndLogicalPathFromStorePath(projectID, sessionID, p)
 	view := viewForIDs(agentID, projectID, sessionID)
-	slog.Debug("workspace get requested", requestctx.WithAttrs(ctx, "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p)...)
+	logx.Debug(ctx, "workspace get requested", "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p)
 	file, err := s.service.ResolveByLogicalPath(ctx, view, p)
 	if err != nil {
-		attrs := requestctx.WithAttrs(ctx, "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "error", err)
 		if errors.Is(err, ErrNotFound) {
-			slog.Debug("workspace get resolve missed", attrs...)
+			logx.Debug(ctx, "workspace get resolve missed", "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "error", err)
 		} else {
-			slog.Warn("workspace get resolve failed", attrs...)
+			logx.Warn(ctx, "workspace get resolve failed", "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "error", err)
 		}
 		return nil, err
 	}
 	_, rc, err := s.service.OpenFile(ctx, file.ID)
 	if err != nil {
-		slog.Warn("workspace get open failed", requestctx.WithAttrs(ctx, "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "file_id", file.ID, "error", err)...)
+		logx.Warn(ctx, "workspace get open failed", "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "file_id", file.ID, "error", err)
 	} else {
-		slog.Debug("workspace get complete", requestctx.WithAttrs(ctx, "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "file_id", file.ID, "bytes", file.SizeBytes, "content_type", file.ContentType)...)
+		logx.Debug(ctx, "workspace get complete", "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "file_id", file.ID, "bytes", file.SizeBytes, "content_type", file.ContentType)
 	}
 	return rc, err
 }
@@ -66,15 +64,14 @@ func (s *CatalogBackedStore) Stat(ctx context.Context, agentID, projectID, sessi
 	view := viewForIDs(agentID, projectID, sessionID)
 	file, err := s.service.ResolveByLogicalPath(ctx, view, p)
 	if err != nil {
-		attrs := requestctx.WithAttrs(ctx, "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "error", err)
 		if errors.Is(err, ErrNotFound) {
-			slog.Debug("workspace stat missed", attrs...)
+			logx.Debug(ctx, "workspace stat missed", "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "error", err)
 		} else {
-			slog.Warn("workspace stat failed", attrs...)
+			logx.Warn(ctx, "workspace stat failed", "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "error", err)
 		}
 		return nil, err
 	}
-	slog.Debug("workspace stat complete", requestctx.WithAttrs(ctx, "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "file_id", file.ID, "bytes", file.SizeBytes, "content_type", file.ContentType)...)
+	logx.Debug(ctx, "workspace stat complete", "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "file_id", file.ID, "bytes", file.SizeBytes, "content_type", file.ContentType)
 	return &ObjectInfo{
 		Path:        legacyPathForFile(file, view),
 		Size:        file.SizeBytes,
@@ -87,10 +84,10 @@ func (s *CatalogBackedStore) List(ctx context.Context, agentID, projectID, sessi
 	view := viewForIDs(agentID, projectID, sessionID)
 	_, files, err := s.service.ListView(ctx, view)
 	if err != nil {
-		slog.Warn("workspace list failed", requestctx.WithAttrs(ctx, "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "error", err)...)
+		logx.Warn(ctx, "workspace list failed", "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "error", err)
 		return nil, err
 	}
-	slog.Debug("workspace list complete", requestctx.WithAttrs(ctx, "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "files", len(files))...)
+	logx.Debug(ctx, "workspace list complete", "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "files", len(files))
 	out := make([]ObjectInfo, 0, len(files))
 	for _, file := range files {
 		out = append(out, ObjectInfo{
@@ -108,14 +105,14 @@ func (s *CatalogBackedStore) Delete(ctx context.Context, agentID, projectID, ses
 	view := viewForIDs(agentID, projectID, sessionID)
 	file, err := s.service.ResolveByLogicalPath(ctx, view, p)
 	if err != nil {
-		slog.Warn("workspace delete resolve failed", requestctx.WithAttrs(ctx, "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "error", err)...)
+		logx.Warn(ctx, "workspace delete resolve failed", "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "error", err)
 		return err
 	}
 	err = s.service.DeleteFile(ctx, file.ID)
 	if err != nil {
-		slog.Warn("workspace delete failed", requestctx.WithAttrs(ctx, "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "file_id", file.ID, "error", err)...)
+		logx.Warn(ctx, "workspace delete failed", "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "file_id", file.ID, "error", err)
 	} else {
-		slog.Debug("workspace delete complete", requestctx.WithAttrs(ctx, "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "file_id", file.ID)...)
+		logx.Debug(ctx, "workspace delete complete", "agent_id", agentID, "project_id", projectID, "session_id", sessionID, "logical_path", p, "file_id", file.ID)
 	}
 	return err
 }

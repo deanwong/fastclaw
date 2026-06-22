@@ -2,9 +2,9 @@ package agent
 
 import (
 	"context"
-	"log/slog"
 	"time"
 
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
 )
 
@@ -98,33 +98,33 @@ func LoggingHook() HookFunc {
 		switch hc.Point {
 		case BeforeModelCall:
 			hc.StartTime = time.Now()
-			slog.Info("hook: before model call", "agent", hc.AgentName)
+			logx.Info(ctx, "hook: before model call", "agent", hc.AgentName)
 		case AfterModelCall:
 			elapsed := time.Since(hc.StartTime)
 			hasTools := hc.Response != nil && hc.Response.HasToolCalls()
-			slog.Info("hook: after model call",
+			logx.Info(ctx, "hook: after model call",
 				"agent", hc.AgentName,
 				"elapsed", elapsed,
 				"has_tool_calls", hasTools,
 			)
 		case BeforeToolCall:
 			hc.StartTime = time.Now()
-			slog.Info("hook: before tool call",
+			logx.Info(ctx, "hook: before tool call",
 				"agent", hc.AgentName,
 				"tool", hc.ToolName,
 			)
 		case AfterToolCall:
 			elapsed := time.Since(hc.StartTime)
-			slog.Info("hook: after tool call",
+			logx.Info(ctx, "hook: after tool call",
 				"agent", hc.AgentName,
 				"tool", hc.ToolName,
 				"elapsed", elapsed,
 				"error", hc.Error,
 			)
 		case BeforeSystemPrompt:
-			slog.Debug("hook: before system prompt", "agent", hc.AgentName)
+			logx.Debug(ctx, "hook: before system prompt", "agent", hc.AgentName)
 		case AfterSystemPrompt:
-			slog.Debug("hook: after system prompt", "agent", hc.AgentName)
+			logx.Debug(ctx, "hook: after system prompt", "agent", hc.AgentName)
 		}
 	}
 }

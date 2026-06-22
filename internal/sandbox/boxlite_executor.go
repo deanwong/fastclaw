@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 	"github.com/gorilla/websocket"
 )
@@ -156,7 +157,7 @@ func (e *BoxliteExecutor) createBox(ctx context.Context) error {
 		createBody["env"] = e.env
 	}
 	body, _ := json.Marshal(createBody)
-	slog.Info("boxlite box create request",
+	logx.Info(ctx, "boxlite box create request",
 		"url", e.prefixPath("/boxes"),
 		"image", e.image,
 		"env", e.env,
@@ -194,7 +195,7 @@ func (e *BoxliteExecutor) createBox(ctx context.Context) error {
 	e.mu.Lock()
 	e.boxID = box.BoxID
 	e.mu.Unlock()
-	slog.Info("boxlite box created", "boxID", box.BoxID, "image", e.image, "env", e.env)
+	logx.Info(ctx, "boxlite box created", "boxID", box.BoxID, "image", e.image, "env", e.env)
 	return nil
 }
 
@@ -264,7 +265,7 @@ func (e *BoxliteExecutor) Hydrate(ctx context.Context) error {
 			seen[name] = true
 			n, err := bundle.addLocalDir(filepath.Join(dir, name), "skills/"+name)
 			if err != nil {
-				slog.Warn("boxlite hydrate: skill tar", "skill", name, "error", err)
+				logx.Warn(ctx, "boxlite hydrate: skill tar", "skill", name, "error", err)
 				continue
 			}
 			skillCount++
@@ -276,7 +277,7 @@ func (e *BoxliteExecutor) Hydrate(ctx context.Context) error {
 	if e.workspace != nil {
 		n, err := addMaterializedWorkspaceToBundle(ctx, bundle, e.workspace, e.agentID, e.projectID, e.sessionID)
 		if err != nil {
-			slog.Warn("boxlite hydrate: materialized workspace tar", "agent", e.agentID, "project", e.projectID, "session", e.sessionID, "error", err)
+			logx.Warn(ctx, "boxlite hydrate: materialized workspace tar", "agent", e.agentID, "project", e.projectID, "session", e.sessionID, "error", err)
 		} else {
 			workspaceCount = n
 		}
@@ -344,7 +345,7 @@ func (e *BoxliteExecutor) Hydrate(ctx context.Context) error {
 		return fmt.Errorf("extract hydrate tar: %w", err)
 	}
 
-	slog.Info("boxlite sandbox hydrated",
+	logx.Info(ctx, "boxlite sandbox hydrated",
 		"boxID", e.boxID,
 		"skills", skillCount,
 		"skillFiles", skillFileCount,
@@ -453,7 +454,7 @@ func isBoxliteGone(err error) bool {
 }
 
 func (e *BoxliteExecutor) recreate(ctx context.Context) error {
-	slog.Info("boxlite box gone, recreating", "oldBoxID", e.boxID)
+	logx.Info(ctx, "boxlite box gone, recreating", "oldBoxID", e.boxID)
 	// Static apikey — no token refresh; just rebuild the box state.
 	if err := e.createBox(ctx); err != nil {
 		return fmt.Errorf("create: %w", err)
@@ -626,7 +627,7 @@ func (e *BoxliteExecutor) attachAndDrain(ctx context.Context, execID string, tim
 			case "error":
 				// Non-fatal per the spec — connection stays open. Log
 				// and keep reading so we still capture the exit frame.
-				slog.Warn("boxlite attach error frame", "boxID", e.boxID, "exec", execID, "message", ctrl.Message)
+				logx.Warn(ctx, "boxlite attach error frame", "boxID", e.boxID, "exec", execID, "message", ctrl.Message)
 			}
 		}
 		if exited {
@@ -638,7 +639,7 @@ func (e *BoxliteExecutor) attachAndDrain(ctx context.Context, execID string, tim
 	}
 
 	output := combineOutput(&stdout, &stderr)
-	slog.Info("boxlite exec completed", "boxID", e.boxID, "exec", execID, "exitCode", exitCode, "exited", exited, "outputLen", len(output))
+	logx.Info(ctx, "boxlite exec completed", "boxID", e.boxID, "exec", execID, "exitCode", exitCode, "exited", exited, "outputLen", len(output))
 	if !exited {
 		return output, fmt.Errorf("exec did not emit exit frame before deadline")
 	}

@@ -7,12 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"path/filepath"
 	"sort"
 	"strings"
 
-	"github.com/fastclaw-ai/fastclaw/internal/requestctx"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 type FileService struct {
@@ -37,7 +36,7 @@ func (s *FileService) Upload(ctx context.Context, scope ScopeRef, logicalPath st
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
-	slog.Debug("workspace catalog upload requested", requestctx.WithAttrs(ctx, "agent_id", scope.AgentID, "scope_kind", string(scope.Kind), "project_id", scope.ProjectID, "session_id", scope.SessionID, "logical_path", logicalPath, "filename", filepath.Base(logicalPath), "bytes", len(data), "content_type", contentType)...)
+	logx.Debug(ctx, "workspace catalog upload requested", "agent_id", scope.AgentID, "scope_kind", string(scope.Kind), "project_id", scope.ProjectID, "session_id", scope.SessionID, "logical_path", logicalPath, "filename", filepath.Base(logicalPath), "bytes", len(data), "content_type", contentType)
 	sha := hashBytes(data)
 	now := nowUTC()
 	fileID := nextID("wf")
@@ -69,7 +68,7 @@ func (s *FileService) Upload(ctx context.Context, scope ScopeRef, logicalPath st
 	}
 	writeInfo, err := s.blobs.PutBlob(ctx, storageKey, bytes.NewReader(data), int64(len(data)), contentType)
 	if err != nil {
-		slog.Warn("workspace catalog blob put failed", requestctx.WithAttrs(ctx, "agent_id", scope.AgentID, "scope_kind", string(scope.Kind), "project_id", scope.ProjectID, "session_id", scope.SessionID, "logical_path", logicalPath, "filename", filepath.Base(logicalPath), "storage_key", storageKey, "bytes", len(data), "error", err)...)
+		logx.Warn(ctx, "workspace catalog blob put failed", "agent_id", scope.AgentID, "scope_kind", string(scope.Kind), "project_id", scope.ProjectID, "session_id", scope.SessionID, "logical_path", logicalPath, "filename", filepath.Base(logicalPath), "storage_key", storageKey, "bytes", len(data), "error", err)
 		return nil, err
 	}
 	etag := blobWriteETag(writeInfo)
@@ -124,7 +123,7 @@ func (s *FileService) Upload(ctx context.Context, scope ScopeRef, logicalPath st
 		return nil, err
 	}
 	s.enqueueSnapshotViews(append([]ScopeRef{scope}, aggregateScopesFor(scope)...))
-	slog.Debug("workspace catalog upload complete", requestctx.WithAttrs(ctx, "agent_id", scope.AgentID, "scope_kind", string(scope.Kind), "project_id", scope.ProjectID, "session_id", scope.SessionID, "logical_path", logicalPath, "filename", filepath.Base(logicalPath), "file_id", fileID, "blob_id", blobID, "storage_key", storageKey, "bytes", len(data), "content_type", contentType)...)
+	logx.Debug(ctx, "workspace catalog upload complete", "agent_id", scope.AgentID, "scope_kind", string(scope.Kind), "project_id", scope.ProjectID, "session_id", scope.SessionID, "logical_path", logicalPath, "filename", filepath.Base(logicalPath), "file_id", fileID, "blob_id", blobID, "storage_key", storageKey, "bytes", len(data), "content_type", contentType)
 	return s.catalog.getFileByID(ctx, fileID)
 }
 
@@ -178,13 +177,13 @@ func (s *FileService) OpenFile(ctx context.Context, fileID string) (*FileRecord,
 	if err != nil {
 		return nil, nil, err
 	}
-	slog.Debug("workspace catalog open requested", requestctx.WithAttrs(ctx, "agent_id", file.AgentID, "scope_kind", string(file.ScopeKind), "project_id", file.ProjectID, "session_id", file.SessionID, "logical_path", file.LogicalPath, "filename", file.DisplayName, "file_id", file.ID, "blob_id", blob.ID, "storage_key", blob.StorageKey, "bytes", blob.SizeBytes)...)
+	logx.Debug(ctx, "workspace catalog open requested", "agent_id", file.AgentID, "scope_kind", string(file.ScopeKind), "project_id", file.ProjectID, "session_id", file.SessionID, "logical_path", file.LogicalPath, "filename", file.DisplayName, "file_id", file.ID, "blob_id", blob.ID, "storage_key", blob.StorageKey, "bytes", blob.SizeBytes)
 	rc, err := s.blobs.GetBlob(ctx, blob.StorageKey, blob.BackendVersionID)
 	if err != nil {
-		slog.Warn("workspace catalog blob get failed", requestctx.WithAttrs(ctx, "agent_id", file.AgentID, "scope_kind", string(file.ScopeKind), "project_id", file.ProjectID, "session_id", file.SessionID, "logical_path", file.LogicalPath, "filename", file.DisplayName, "file_id", file.ID, "blob_id", blob.ID, "storage_key", blob.StorageKey, "error", err)...)
+		logx.Warn(ctx, "workspace catalog blob get failed", "agent_id", file.AgentID, "scope_kind", string(file.ScopeKind), "project_id", file.ProjectID, "session_id", file.SessionID, "logical_path", file.LogicalPath, "filename", file.DisplayName, "file_id", file.ID, "blob_id", blob.ID, "storage_key", blob.StorageKey, "error", err)
 		return nil, nil, err
 	}
-	slog.Debug("workspace catalog open complete", requestctx.WithAttrs(ctx, "agent_id", file.AgentID, "scope_kind", string(file.ScopeKind), "project_id", file.ProjectID, "session_id", file.SessionID, "logical_path", file.LogicalPath, "filename", file.DisplayName, "file_id", file.ID, "blob_id", blob.ID, "bytes", blob.SizeBytes)...)
+	logx.Debug(ctx, "workspace catalog open complete", "agent_id", file.AgentID, "scope_kind", string(file.ScopeKind), "project_id", file.ProjectID, "session_id", file.SessionID, "logical_path", file.LogicalPath, "filename", file.DisplayName, "file_id", file.ID, "blob_id", blob.ID, "bytes", blob.SizeBytes)
 	return file, rc, nil
 }
 

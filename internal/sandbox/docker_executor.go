@@ -330,7 +330,7 @@ func (p *DockerExecutorPool) Get(ctx context.Context, agentID, projectID, sessio
 			sb.SetUserSkillsHostDir(filepath.Join(base, "users", uid, "skills"))
 		}
 	}
-	if err := sb.Create(); err != nil {
+	if err := sb.CreateContext(ctx); err != nil {
 		return nil, fmt.Errorf("create docker sandbox: %w", err)
 	}
 	ex := &DockerExecutor{sb: sb}

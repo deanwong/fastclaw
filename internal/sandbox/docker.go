@@ -5,12 +5,13 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 // Policy holds resource/network constraints for a sandbox container.
@@ -122,6 +123,16 @@ func (s *DockerSandbox) SetEnv(env map[string]string) {
 
 // Create creates the Docker container.
 func (s *DockerSandbox) Create() error {
+	return s.CreateContext(context.Background())
+}
+
+// CreateContext creates the Docker container with request log context.
+func (s *DockerSandbox) CreateContext(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx := context.WithoutCancel(ctx)
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -256,14 +267,13 @@ func (s *DockerSandbox) Create() error {
 	}
 
 	args = append(args, s.image, "tail", "-f", "/dev/null")
-
-	slog.Info("docker sandbox create requested",
+	logx.Info(ctx, "docker sandbox create requested",
 		"image", s.image,
 		"workspace", s.workspace,
 		"workdir", s.workdir,
 		"env", s.env,
 		"command", "docker "+strings.Join(args, " "))
-	cmd := exec.Command("docker", args...)
+	cmd := exec.CommandContext(runCtx, "docker", args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -275,11 +285,11 @@ func (s *DockerSandbox) Create() error {
 	s.containerID = strings.TrimSpace(stdout.String())
 
 	// Start the container
-	startCmd := exec.Command("docker", "start", s.containerID)
+	startCmd := exec.CommandContext(runCtx, "docker", "start", s.containerID)
 	if out, err := startCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("docker start: %s: %w", strings.TrimSpace(string(out)), err)
 	}
-	slog.Info("docker sandbox started",
+	logx.Info(ctx, "docker sandbox started",
 		"containerID", s.containerID,
 		"image", s.image,
 		"workspace", s.workspace,
@@ -294,7 +304,7 @@ func (s *DockerSandbox) Exec(ctx context.Context, command string, workdir string
 	s.mu.Lock()
 	if s.containerID == "" {
 		s.mu.Unlock()
-		if err := s.Create(); err != nil {
+		if err := s.CreateContext(ctx); err != nil {
 			return "", err
 		}
 		s.mu.Lock()
@@ -326,7 +336,7 @@ func (s *DockerSandbox) ExecWithStdin(ctx context.Context, command string, workd
 	s.mu.Lock()
 	if s.containerID == "" {
 		s.mu.Unlock()
-		if err := s.Create(); err != nil {
+		if err := s.CreateContext(ctx); err != nil {
 			return "", err
 		}
 		s.mu.Lock()

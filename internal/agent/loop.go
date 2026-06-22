@@ -24,6 +24,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
 	"github.com/fastclaw-ai/fastclaw/internal/channels"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/mcp"
 	"github.com/fastclaw-ai/fastclaw/internal/observability"
 	"github.com/fastclaw-ai/fastclaw/internal/privacy"
@@ -257,17 +258,22 @@ func requestIDForMessage(msg bus.InboundMessage) string {
 	return uuid.NewString()
 }
 
-func (a *Agent) bindRequestLogContext(ctx context.Context, msg bus.InboundMessage, chatterUID string) (context.Context, string) {
+func newTurnID() string {
+	return uuid.NewString()
+}
+
+func (a *Agent) bindRequestLogContext(ctx context.Context, msg bus.InboundMessage, chatterUID, turnID, sessionID string) (context.Context, string) {
 	requestID := requestIDForMessage(msg)
 	return requestctx.WithMeta(ctx, requestctx.Meta{
 		RequestID: requestID,
+		TurnID:    turnID,
 		AgentID:   a.agentID,
 		AgentName: a.name,
 		Channel:   msg.Channel,
 		ChatID:    msg.ChatID,
 		Chatter:   chatterUID,
 		ProjectID: msg.ProjectID,
-		SessionID: msg.ChatID,
+		SessionID: sessionID,
 	}), requestID
 }
 
@@ -760,7 +766,7 @@ func (a *Agent) meterTokens(ctx context.Context, sessionKey string, u provider.U
 			CacheCreation: u.CacheCreationTokens,
 		})
 	if err != nil {
-		slog.Warn("meter record failed", "agent", a.name, "error", err)
+		logx.Warn(ctx, "meter record failed", "agent", a.name, "error", err)
 	}
 }
 
@@ -1237,7 +1243,7 @@ func (a *Agent) MoveWebChatSession(ctx context.Context, sessionId, projectID str
 	}
 	if a.sandboxPool != nil {
 		if err := a.sandboxPool.Release(a.name, oldProject, key); err != nil {
-			slog.Warn("MoveWebChatSession: sandbox release failed",
+			logx.Warn(ctx, "MoveWebChatSession: sandbox release failed",
 				"agent", a.name, "session", key, "error", err)
 		}
 	}
@@ -1451,7 +1457,7 @@ func senderMetadata(msg bus.InboundMessage) map[string]any {
 // doesn't see skills" report — diff this line between a DM turn and a
 // group turn for the same agent and the divergence point becomes
 // obvious.
-func (a *Agent) logSystemPromptFingerprint(channel, chatID, userID, prompt string) {
+func (a *Agent) logSystemPromptFingerprint(ctx context.Context, channel, chatID, userID, prompt string) {
 	skillCount := strings.Count(prompt, "<skill name=")
 	hasFeishu := strings.Contains(prompt, "feedback-to-feishu")
 	// Per-chatter file presence — sized so we can tell at a glance
@@ -1474,7 +1480,7 @@ func (a *Agent) logSystemPromptFingerprint(channel, chatID, userID, prompt strin
 	if mode == "" {
 		mode = config.PromptModeAgent
 	}
-	slog.Info("system prompt assembled",
+	logx.Info(ctx, "system prompt assembled",
 		"agent", a.name, "channel", channel, "chat_id", chatID, "user", userID,
 		"mode", mode,
 		"bytes", len(prompt),
@@ -1763,8 +1769,8 @@ func (a *Agent) handlePlanMode(ctx context.Context, msg bus.InboundMessage) stri
 	// the user's next turn — which matches the plan-mode contract
 	// (review the plan, then reply to execute).
 	sess.BeginTurn()
-	defer a.flushLeftoverSteer(sess)
-	defer padOrphanToolResults(sess)
+	defer a.flushLeftoverSteer(ctx, sess)
+	defer padOrphanToolResults(ctx, sess)
 
 	// Mirror the regular path's user-message construction so multimodal
 	// + IM-bridge payloads (PhotoURL / PhotoURLs) land in session
@@ -1781,7 +1787,7 @@ func (a *Agent) handlePlanMode(ctx context.Context, msg bus.InboundMessage) stri
 	systemPrompt := a.ctxBuilder.
 		WithWorkspace(a.scopeWorkingDir(ctx, msg.ProjectID, sess.SessionKey())).
 		BuildSystemPromptAs(chatterUID, a.memory.WithUserID(chatterUID))
-	a.logSystemPromptFingerprint(msg.Channel, msg.ChatID, chatterUID, systemPrompt)
+	a.logSystemPromptFingerprint(ctx, msg.Channel, msg.ChatID, chatterUID, systemPrompt)
 	// Tool catalog injection: plan mode passes tools=nil to the LLM so
 	// it can't accidentally call anything, but that also hides the
 	// registry from the planning model. Without this, plans were written
@@ -1804,7 +1810,7 @@ func (a *Agent) handlePlanMode(ctx context.Context, msg bus.InboundMessage) stri
 
 	resp, err := a.streamChatToResponse(ctx, messages, nil)
 	if err != nil {
-		slog.Error("plan-mode chat failed", "agent", a.name, "error", err)
+		logx.Error(ctx, "plan-mode chat failed", "agent", a.name, "error", err)
 		reason, terminationContent, terminationMessage := terminationForModelError(ctx, err, "Sorry, I couldn't draft the plan — the LLM call failed.")
 		appendAndEmitTerminatedTurn(ctx, sess, terminationContent, reason, terminationMessage, nil)
 		if reason == TurnTerminationReasonContextTimeout {
@@ -1841,7 +1847,7 @@ func (a *Agent) appendSteer(ctx context.Context, sess *session.Session, messages
 		sess.Append(sm)
 		messages = append(messages, sm)
 		emitEvent(ctx, ChatEvent{Type: "steer", Data: map[string]any{"content": sm.Content}})
-		slog.Info("steer message folded into running turn", "agent", a.name)
+		logx.Info(ctx, "steer message folded into running turn", "agent", a.name)
 	}
 	return messages
 }
@@ -1854,13 +1860,13 @@ func (a *Agent) appendSteer(ctx context.Context, sess *session.Session, messages
 // so it isn't lost and rides the next turn's context; we deliberately
 // do NOT re-run a hidden turn for it (kept simple + avoids the
 // IM-has-no-reply asymmetry of a recursive redispatch).
-func (a *Agent) flushLeftoverSteer(sess *session.Session) {
+func (a *Agent) flushLeftoverSteer(ctx context.Context, sess *session.Session) {
 	leftover := sess.EndTurn()
 	for _, m := range leftover {
 		sess.Append(m)
 	}
 	if len(leftover) > 0 {
-		slog.Warn("steer arrived at end of turn; parked in history for the next turn",
+		logx.Warn(ctx, "steer arrived at end of turn; parked in history for the next turn",
 			"agent", a.name, "count", len(leftover))
 	}
 }
@@ -1873,11 +1879,14 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	chatterUID := a.chatterUserID(msg)
 	sess0.SetChatter(chatterUID)
 	ctx = store.WithChatterUserID(ctx, chatterUID)
+	turnID := newTurnID()
+	ctx, requestID := a.bindRequestLogContext(ctx, msg, chatterUID, turnID, sess0.SessionKey())
 	var turnInput string
 	if a.obsCfg.Capture.Input {
 		turnInput = observability.RedactText(truncateObsText(msg.Text, 2000), a.obsCfg.Redaction)
 	}
 	turnMeta := observability.TurnMeta{
+		TurnID:        turnID,
 		AgentID:       a.agentID,
 		AgentName:     a.name,
 		OwnerUserID:   a.ownerUserID,
@@ -1901,7 +1910,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			turnErr = fmt.Errorf("panic recovered: %v", recovered)
-			slog.Error("recovered panic in HandleMessage",
+			logx.Error(ctx, "recovered panic in HandleMessage",
 				"agent", a.name,
 				"channel", msg.Channel,
 				"chat_id", msg.ChatID,
@@ -1984,7 +1993,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	// behaviour during goal-driven work, /goal pause first.
 	if isPlanMode(msg.Params) {
 		if a.sessionHasActiveGoal(ctx, msg) {
-			slog.Info("ignoring plan-mode flag — session has an active goal",
+			logx.Info(ctx, "ignoring plan-mode flag — session has an active goal",
 				"agent", a.name, "chat_id", msg.ChatID)
 			delete(msg.Params, "planMode")
 		} else {
@@ -1994,7 +2003,6 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 		}
 	}
 
-	ctx, requestID := a.bindRequestLogContext(ctx, msg, chatterUID)
 	// Tag ctx so the sandbox layer can bind-mount this chatter's
 	// per-user skills dir into the container at /root/.agents/skills
 	// (where `npx skills add -g -y` writes). Tagging happens before
@@ -2004,8 +2012,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	// us correlate the "skills summary refreshed" log emitted inside
 	// refreshSkillsFromStore with the channel the request arrived on,
 	// to chase the "IM doesn't see agent skills" report.
-	slog.Info("turn: refreshing skills",
-		"agent", a.name, "channel", msg.Channel, "chat_id", msg.ChatID, "request_id", requestID, "chatter", chatterUID)
+	logx.Info(ctx, "turn: refreshing skills")
 	skillsSummary, skillDirs, disabledSkills := a.refreshSkillsFromStoreWithContext(ctx, chatterUID, "turn_start")
 	sess := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
 	// Bind chatter onto sess. Session.ctx() builds its own
@@ -2036,7 +2043,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	// before padOrphanToolResults so it runs LAST (defers are LIFO) —
 	// orphan padding settles history first.
 	sess.BeginTurn()
-	defer a.flushLeftoverSteer(sess)
+	defer a.flushLeftoverSteer(ctx, sess)
 
 	// Safety net for client-aborted turns: if the loop exits with a
 	// tool_use that never got its matching tool_result appended (the
@@ -2046,7 +2053,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	// rendering as a forever-spinning "running" entry on history
 	// rebuild and the next turn's API call gets a 400 from Anthropic
 	// for orphaned tool_use ids.
-	defer padOrphanToolResults(sess)
+	defer padOrphanToolResults(ctx, sess)
 
 	// Hook: BeforeSystemPrompt
 	a.hooks.Run(ctx, &HookContext{AgentName: a.name, Point: BeforeSystemPrompt, UserID: a.ownerUserID})
@@ -2056,7 +2063,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 		WithWorkspace(turnState.WorkingDir).
 		WithSkillsSummary(skillsSummary).
 		BuildSystemPromptAs(chatterUID, chatterMem)
-	a.logSystemPromptFingerprint(msg.Channel, msg.ChatID, chatterUID, systemPrompt)
+	a.logSystemPromptFingerprint(ctx, msg.Channel, msg.ChatID, chatterUID, systemPrompt)
 
 	// Hook: AfterSystemPrompt
 	a.hooks.Run(ctx, &HookContext{AgentName: a.name, Point: AfterSystemPrompt, UserID: a.ownerUserID})
@@ -2075,13 +2082,13 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	sessionMsgs := sess.GetMessages()
 	compactResult, err := CompactMessages(sessionMsgs, a.homePath, a.provider, a.model)
 	if err != nil {
-		slog.Warn("compaction error", "agent", a.name, "error", err)
+		logx.Warn(ctx, "compaction error", "agent", a.name, "error", err)
 	}
 	if compactResult != nil && compactResult.Pruned {
 		// Replace session messages with compacted version
 		sess.ReplaceMessages(compactResult.Messages)
 		sessionMsgs = compactResult.Messages
-		slog.Info("context compacted", "agent", a.name, "log_file", compactResult.LogFile)
+		logx.Info(ctx, "context compacted", "agent", a.name, "log_file", compactResult.LogFile)
 	}
 
 	messages := make([]provider.Message, 0, len(sessionMsgs)+4)
@@ -2138,7 +2145,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	// splits on it (AllowSplit=true) or collapses to newlines otherwise.
 	var replyParts []string
 	if a.provider == nil {
-		slog.Error("agent has no provider configured", "agent", a.name, "model", a.model)
+		logx.Error(ctx, "agent has no provider configured", "agent", a.name, "model", a.model)
 		noProviderMsg := "Agent is not configured with a usable LLM provider. Check that cfg.Providers contains the prefix referenced by model `" + a.model + "`."
 		appendAndEmitTerminatedTurn(ctx, sess, noProviderMsg, TurnTerminationReasonProviderMissing, noProviderMsg, nil)
 		return noProviderMsg
@@ -2147,7 +2154,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	// ReAct loop
 	terminationReason := TurnTerminationReasonIterationCap
 	for i := 0; i < a.maxToolIterations; i++ {
-		slog.Info("agent loop iteration",
+		logx.Info(ctx, "agent loop iteration",
 			"agent", a.name,
 			"iteration", i+1,
 			"channel", msg.Channel,
@@ -2177,7 +2184,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 		// explicit so the model doesn't apologetically dangle.
 		callTools := toolDefs
 		if allFailedRounds >= failedRoundsLimit {
-			slog.Warn("disabling tools after consecutive failed rounds",
+			logx.Warn(ctx, "disabling tools after consecutive failed rounds",
 				"agent", a.name, "failed_rounds", allFailedRounds)
 			callTools = nil
 			llmMessages = append(llmMessages, provider.Message{
@@ -2196,7 +2203,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 		a.hooks.Run(ctx, hcAfter)
 
 		if err != nil {
-			slog.Error("LLM chat failed", "agent", a.name, "error", err)
+			logx.Error(ctx, "LLM chat failed", "agent", a.name, "error", err)
 			reason, terminationContent, terminationMessage := terminationForModelError(ctx, err, "Sorry, I encountered an error processing your request.")
 			appendAndEmitTerminatedTurn(ctx, sess, terminationContent, reason, terminationMessage, nil)
 			iterSpan.End(err)
@@ -2277,7 +2284,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 				lastSig = sig
 			}
 			if consecutiveCount >= 3 {
-				slog.Warn("tool loop detected", "agent", a.name, "tool", tc.Function.Name)
+				logx.Warn(ctx, "tool loop detected", "agent", a.name, "tool", tc.Function.Name)
 				warnMsg := provider.Message{
 					Role:    "system",
 					Content: "Loop detected: you called the same tool with the same arguments 3 times. Please try a different approach.",
@@ -2328,7 +2335,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 		if a.maxParallelToolCalls > 0 && len(resp.ToolCalls) > a.maxParallelToolCalls {
 			executeCalls = resp.ToolCalls[:a.maxParallelToolCalls]
 			deferredCalls = resp.ToolCalls[a.maxParallelToolCalls:]
-			slog.Info("deferring tool calls beyond parallel cap",
+			logx.Info(ctx, "deferring tool calls beyond parallel cap",
 				"agent", a.name,
 				"cap", a.maxParallelToolCalls,
 				"deferred", len(deferredCalls),
@@ -2336,7 +2343,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 		}
 
 		// Execute tools concurrently via SDK engine
-		slog.Info("executing tools concurrently",
+		logx.Info(ctx, "executing tools concurrently",
 			"agent", a.name,
 			"count", len(executeCalls),
 		)
@@ -2410,7 +2417,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 			})
 
 			if r.err != nil {
-				slog.Warn("tool execution error",
+				logx.Warn(ctx, "tool execution error",
 					"agent", a.name,
 					"name", r.toolName,
 					"error", r.err,
@@ -2438,7 +2445,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 
 			// Check for MEDIA: protocol in tool output
 			if mediaPaths := extractMediaPaths(resultContent); len(mediaPaths) > 0 {
-				a.sendMediaFiles(msg, mediaPaths)
+				a.sendMediaFiles(ctx, msg, mediaPaths)
 			}
 
 			toolMsg := provider.Message{
@@ -2481,7 +2488,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 		iterSpan.End(nil)
 	}
 
-	slog.Warn("max tool iterations reached — forcing final delivery", "agent", a.name, "max", a.maxToolIterations)
+	logx.Warn(ctx, "max tool iterations reached — forcing final delivery", "agent", a.name, "max", a.maxToolIterations)
 	// Forced final delivery: one more LLM call with tools disabled and a
 	// nudge that tells the model to synthesize what it has. Replaces the
 	// old behavior of just returning a canned warning, which left users
@@ -2635,7 +2642,7 @@ func firstNonEmptyLine(s string) string {
 // premature exit) can't leave the conversation in a state where the next
 // turn's API call gets a 400 for orphan tool_use ids and the UI keeps
 // spinning a "Running tools" indicator that will never resolve.
-func padOrphanToolResults(sess *session.Session) {
+func padOrphanToolResults(ctx context.Context, sess *session.Session) {
 	msgs := sess.GetMessages()
 	// Walk back to the latest assistant message; if it has no tool_calls
 	// or all tool_calls already have results after it, nothing to do.
@@ -2659,7 +2666,7 @@ func padOrphanToolResults(sess *session.Session) {
 		if resolved[tc.ID] {
 			continue
 		}
-		slog.Warn("padding orphan tool_use with stopped result",
+		logx.Warn(ctx, "padding orphan tool_use with stopped result",
 			"toolCallID", tc.ID, "tool", tc.Function.Name)
 		sess.Append(provider.Message{
 			Role:       "tool",
@@ -2754,13 +2761,13 @@ func (a *Agent) runPostTurn(ctx context.Context, msg bus.InboundMessage, message
 	if a.dataStore != nil && a.memoryCfg.AutoPersist.Enabled && a.memoryCfg.AutoPersist.EveryNTurns > 0 && chatterUID != "" {
 		n, err := a.dataStore.CountChatterUserMessages(ctx, a.name, chatterUID)
 		if err != nil {
-			slog.Warn("auto-persist: count query failed", "agent", a.name, "chatter", chatterUID, "error", err)
+			logx.Warn(ctx, "auto-persist: count query failed", "agent", a.name, "chatter", chatterUID, "error", err)
 		} else {
 			chatterTurns = n
 			willFire = n > 0 && n%a.memoryCfg.AutoPersist.EveryNTurns == 0
 		}
 	}
-	slog.Info("auto-persist gate",
+	logx.Info(ctx, "auto-persist gate",
 		"agent", a.name,
 		"chatter", chatterUID,
 		"enabled", a.memoryCfg.AutoPersist.Enabled,
@@ -2772,7 +2779,7 @@ func (a *Agent) runPostTurn(ctx context.Context, msg bus.InboundMessage, message
 		if model == "" {
 			model = a.model
 		}
-		slog.Info("auto-persist firing", "agent", a.name, "chatter", chatterUID, "model", model, "chatter_turns", chatterTurns, "messages", len(messages))
+		logx.Info(ctx, "auto-persist firing", "agent", a.name, "chatter", chatterUID, "model", model, "chatter_turns", chatterTurns, "messages", len(messages))
 		go AutoPersistMemory(ctx, chatterMem, a.provider, model, messages)
 	}
 
@@ -2780,7 +2787,7 @@ func (a *Agent) runPostTurn(ctx context.Context, msg bus.InboundMessage, message
 	if a.skillsLearner != nil {
 		go func() {
 			if err := a.skillsLearner.MaybeExtract(ctx, messages, toolCallCount); err != nil {
-				slog.Debug("skills learner error", "error", err)
+				logx.Debug(ctx, "skills learner error", "error", err)
 			}
 		}()
 	}
@@ -2799,11 +2806,14 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	chatterUID := a.chatterUserID(msg)
 	sess0.SetChatter(chatterUID)
 	ctx = store.WithChatterUserID(ctx, chatterUID)
+	turnID := newTurnID()
+	ctx, requestID := a.bindRequestLogContext(ctx, msg, chatterUID, turnID, sess0.SessionKey())
 	var streamTurnInput string
 	if a.obsCfg.Capture.Input {
 		streamTurnInput = observability.RedactText(truncateObsText(msg.Text, 2000), a.obsCfg.Redaction)
 	}
 	streamTurnMeta := observability.TurnMeta{
+		TurnID:        turnID,
 		AgentID:       a.agentID,
 		AgentName:     a.name,
 		OwnerUserID:   a.ownerUserID,
@@ -2822,7 +2832,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			turnErr := fmt.Errorf("panic recovered: %v", recovered)
-			slog.Error("recovered panic in HandleMessageStream",
+			logx.Error(ctx, "recovered panic in HandleMessageStream",
 				"agent", a.name,
 				"channel", msg.Channel,
 				"chat_id", msg.ChatID,
@@ -2868,10 +2878,8 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 		return provider.NewStreamReader(ch)
 	}
 
-	ctx, requestID := a.bindRequestLogContext(ctx, msg, chatterUID)
 	ctx = sandbox.WithUserID(ctx, chatterUID)
-	slog.Info("turn: refreshing skills",
-		"agent", a.name, "channel", msg.Channel, "chat_id", msg.ChatID, "request_id", requestID, "chatter", chatterUID)
+	logx.Info(ctx, "turn: refreshing skills")
 	skillsSummary, skillDirs, disabledSkills := a.refreshSkillsFromStoreWithContext(ctx, chatterUID, "turn_start")
 	sess := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
 	// Bind chatter onto sess so its ctx() embeds WithChatterUserID
@@ -2897,7 +2905,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	// turn's API request — especially against Anthropic-compat endpoints
 	// like DeepSeek's /anthropic — then 400s with "tool_use ids were found
 	// without tool_result blocks immediately after".
-	defer padOrphanToolResults(sess)
+	defer padOrphanToolResults(ctx, sess)
 
 	a.hooks.Run(ctx, &HookContext{AgentName: a.name, Point: BeforeSystemPrompt, UserID: a.ownerUserID})
 	chatterMem := a.memory.WithUserID(chatterUID)
@@ -2905,7 +2913,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 		WithWorkspace(turnState.WorkingDir).
 		WithSkillsSummary(skillsSummary).
 		BuildSystemPromptAs(chatterUID, chatterMem)
-	a.logSystemPromptFingerprint(msg.Channel, msg.ChatID, chatterUID, systemPrompt)
+	a.logSystemPromptFingerprint(ctx, msg.Channel, msg.ChatID, chatterUID, systemPrompt)
 	a.hooks.Run(ctx, &HookContext{AgentName: a.name, Point: AfterSystemPrompt, UserID: a.ownerUserID})
 
 	// Store raw user message — buildUserMessage handles multi-image
@@ -2917,7 +2925,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	sessionMsgs := sess.GetMessages()
 	compactResult, err := CompactMessages(sessionMsgs, a.homePath, a.provider, a.model)
 	if err != nil {
-		slog.Warn("compaction error", "agent", a.name, "error", err)
+		logx.Warn(ctx, "compaction error", "agent", a.name, "error", err)
 	}
 	if compactResult != nil && compactResult.Pruned {
 		sess.ReplaceMessages(compactResult.Messages)
@@ -2972,7 +2980,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 		a.hooks.Run(ctx, hcAfter)
 
 		if err != nil {
-			slog.Error("LLM chat failed", "agent", a.name, "error", err)
+			logx.Error(ctx, "LLM chat failed", "agent", a.name, "error", err)
 			reason, terminationContent, terminationMessage := terminationForModelError(ctx, err, "Sorry, I encountered an error processing your request.")
 			appendAndEmitTerminatedTurn(ctx, sess, terminationContent, reason, terminationMessage, nil)
 			streamTurnHandle.End(err)
@@ -2985,7 +2993,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 			// Final response - use streaming
 			sr, err := a.provider.ChatStream(ctx, messages, toolDefs, a.model, a.maxTokens, a.temperature)
 			if err != nil {
-				slog.Error("LLM stream failed, falling back", "agent", a.name, "error", err)
+				logx.Error(ctx, "LLM stream failed, falling back", "agent", a.name, "error", err)
 				sess.Append(provider.Message{Role: "assistant", Content: resp.Content})
 				a.runPostTurn(ctx, msg, append(messages, provider.Message{Role: "assistant", Content: resp.Content}), totalToolCalls, chatterMem)
 				if resp.Content != "" && a.obsCfg.Capture.Output {
@@ -3015,7 +3023,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 				defer func() {
 					if recovered := recover(); recovered != nil {
 						endErr = fmt.Errorf("panic recovered: %v", recovered)
-						slog.Error("recovered panic in HandleMessageStream final-response goroutine",
+						logx.Error(ctx, "recovered panic in HandleMessageStream final-response goroutine",
 							"agent", a.name,
 							"channel", inboundMsg.Channel,
 							"chat_id", inboundMsg.ChatID,
@@ -3151,7 +3159,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 				lastSig = sig
 			}
 			if consecutiveCount >= 3 {
-				slog.Warn("tool loop detected", "agent", a.name, "tool", tc.Function.Name)
+				logx.Warn(ctx, "tool loop detected", "agent", a.name, "tool", tc.Function.Name)
 				warnMsg := provider.Message{
 					Role:    "system",
 					Content: "Loop detected: you called the same tool with the same arguments 3 times. Please try a different approach.",
@@ -3185,11 +3193,11 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 			a.hooks.Run(ctx, &HookContext{AgentName: a.name, Point: AfterToolCall, ToolName: r.toolName, ToolResult: resultContent, Error: r.err, StartTime: toolStartByID[tc.ID], Channel: msg.Channel, AccountID: msg.AccountID, ChatID: msg.ChatID, UserID: a.ownerUserID, GoalSessionKey: turnState.GoalSessionKey, IsPlanMode: isPlanMode(msg.Params), Source: msg.Source})
 
 			if r.err != nil {
-				slog.Warn("tool execution error", "agent", a.name, "name", r.toolName, "error", r.err)
+				logx.Warn(ctx, "tool execution error", "agent", a.name, "name", r.toolName, "error", r.err)
 			}
 
 			if mediaPaths := extractMediaPaths(resultContent); len(mediaPaths) > 0 {
-				a.sendMediaFiles(msg, mediaPaths)
+				a.sendMediaFiles(ctx, msg, mediaPaths)
 			}
 
 			toolMsg := provider.Message{Role: "tool", Content: resultContent, ToolCallID: tc.ID, Name: r.toolName, Metadata: meta}
@@ -3198,7 +3206,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 		}
 	}
 
-	slog.Warn("max tool iterations reached — streaming forced final delivery", "agent", a.name, "max", a.maxToolIterations)
+	logx.Warn(ctx, "max tool iterations reached — streaming forced final delivery", "agent", a.name, "max", a.maxToolIterations)
 	return a.streamFinalDeliveryAfterCap(ctx, msg, messages, sess, totalToolCalls, chatterMem, terminationReason, streamTurnHandle)
 }
 
@@ -3252,7 +3260,7 @@ func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				endErr = fmt.Errorf("panic recovered: %v", recovered)
-				slog.Error("recovered panic in streamFinalDeliveryAfterCap goroutine",
+				logx.Error(ctx, "recovered panic in streamFinalDeliveryAfterCap goroutine",
 					"agent", a.name,
 					"channel", inboundMsg.Channel,
 					"chat_id", inboundMsg.ChatID,
@@ -3748,14 +3756,14 @@ func (a *Agent) refreshSkillsFromStoreWithContext(ctx context.Context, userID, r
 		// agent, the chatter's UserSpace was built without a workspace
 		// store, so agent-scope OSS skills never hydrate. Warn (not
 		// debug) so it surfaces in default-level prod logs.
-		slog.Warn("refresh skills skipped: no workspace store",
+		logx.Warn(ctx, "refresh skills skipped: no workspace store",
 			"agent", a.name, "agentID", a.agentID, "user", userID)
 		return "", nil, nil
 	}
 	loader := NewSkillsLoaderWithGlobal(a.homeDir, a.homePath, "", a.skillsCfg, a.globalSkillsCfg).
 		WithWorkspaceStore(a.workspaceStore, a.agentID).
 		WithUserID(userID)
-	skills := loader.LoadSkills()
+	skills := loader.LoadSkillsContext(ctx)
 	summary := loader.BuildSkillsSummary(skills)
 	skillDirs := loader.AllSkillDirs()
 	disabledSkills := loader.DisabledSkills()
@@ -3768,7 +3776,7 @@ func (a *Agent) refreshSkillsFromStoreWithContext(ctx context.Context, userID, r
 	for _, s := range skills {
 		names = append(names, s.Name)
 	}
-	slog.Info("skills summary refreshed",
+	logx.Info(ctx, "skills summary refreshed",
 		"agent", a.name, "agentID", a.agentID, "user", userID,
 		"count", len(skills), "summary_bytes", len(summary), "names", names)
 
@@ -3847,7 +3855,7 @@ func extractMediaPaths(output string) []string {
 }
 
 // sendMediaFiles sends extracted MEDIA: files to the outbound bus.
-func (a *Agent) sendMediaFiles(msg bus.InboundMessage, mediaPaths []string) {
+func (a *Agent) sendMediaFiles(ctx context.Context, msg bus.InboundMessage, mediaPaths []string) {
 	if len(mediaPaths) == 0 || a.messageBus == nil {
 		return
 	}
@@ -3861,6 +3869,6 @@ func (a *Agent) sendMediaFiles(msg bus.InboundMessage, mediaPaths []string) {
 	select {
 	case a.messageBus.Outbound <- outMsg:
 	default:
-		slog.Warn("outbound channel full, dropping media message", "agent", a.name)
+		logx.Warn(ctx, "outbound channel full, dropping media message", "agent", a.name)
 	}
 }

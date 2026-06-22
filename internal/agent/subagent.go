@@ -5,10 +5,10 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/observability"
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
 )
@@ -128,7 +128,7 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 	terminationReason := TurnTerminationReasonIterationCap
 
 	for i := 0; i < maxIterations; i++ {
-		slog.Info("subagent iteration",
+		logx.Info(ctx, "subagent iteration",
 			"agent", a.name,
 			"iteration", i+1,
 			"max", maxIterations,
@@ -155,7 +155,7 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 		callTools := toolDefs
 		llmMsgs := messages
 		if allFailedRounds >= failedRoundsLimit {
-			slog.Warn("subagent disabling tools after consecutive failed rounds",
+			logx.Warn(ctx, "subagent disabling tools after consecutive failed rounds",
 				"agent", a.name, "failed_rounds", allFailedRounds)
 			callTools = nil
 			llmMsgs = append(llmMsgs, provider.Message{
@@ -211,7 +211,7 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 				lastSig = s
 			}
 			if consecutiveCount >= 3 {
-				slog.Warn("subagent tool-loop detected", "agent", a.name, "tool", tc.Function.Name)
+				logx.Warn(ctx, "subagent tool-loop detected", "agent", a.name, "tool", tc.Function.Name)
 				messages = append(messages, provider.Message{
 					Role:    "system",
 					Content: "Loop detected: same tool with same arguments 3 times. Stop and produce the deliverable from what you have.",
@@ -265,7 +265,7 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 
 	// Cap reached — forced-delivery turn with tools off. Same nudge as
 	// HandleMessage; the system message reads naturally in both contexts.
-	slog.Warn("subagent max iterations reached — forcing final delivery",
+	logx.Warn(ctx, "subagent max iterations reached — forcing final delivery",
 		"agent", a.name, "max", maxIterations)
 	emitEvent(ctx, ChatEvent{Type: "subagent_progress", Data: map[string]any{
 		"iteration": maxIterations,

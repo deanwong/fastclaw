@@ -81,6 +81,7 @@ type otelTracerImpl struct {
 func (o *otelTracerImpl) Enabled() bool { return true }
 
 func (o *otelTracerImpl) StartTurn(ctx context.Context, meta TurnMeta) (context.Context, TurnHandle) {
+	ctx = ContextWithTurnMeta(ctx, meta)
 	ctx, span := o.tr.Start(ctx, SpanAgentTurn)
 
 	// Langfuse trace-level attributes.

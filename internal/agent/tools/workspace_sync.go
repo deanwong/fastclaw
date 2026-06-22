@@ -7,8 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"log/slog"
-
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
@@ -43,7 +42,7 @@ func (r *Registry) syncWorkingDirToWorkspaceStore(ctx context.Context, workDir, 
 		return r.workspaceStore.Put(ctx, r.agentID, projectID, sessionID, rel, strings.NewReader(string(data)), int64(len(data)), "")
 	})
 	if walkErr != nil {
-		slog.Warn("workspace sync after host exec failed",
+		logx.Warn(ctx, "workspace sync after host exec failed",
 			"agent", r.agentID, "project", projectID, "session", sessionID, "dir", workDir, "error", walkErr)
 		return
 	}

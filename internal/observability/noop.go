@@ -18,7 +18,7 @@ func (noopTurn) SetToolCallCount(_ int)    {}
 func (noopTurn) SetIterationCount(_ int)   {}
 
 // noopTracer is the RuntimeTracer returned when Enabled=false.
-// All operations are no-ops so zero allocation is incurred on the hot path.
+// It preserves turn metadata in context but does not export spans.
 type noopTracer struct{}
 
 // NewNoopTracer returns the shared no-op RuntimeTracer.
@@ -26,8 +26,8 @@ func NewNoopTracer() RuntimeTracer { return noopTracer{} }
 
 func (noopTracer) Enabled() bool { return false }
 
-func (noopTracer) StartTurn(ctx context.Context, _ TurnMeta) (context.Context, TurnHandle) {
-	return ctx, noopTurn{}
+func (noopTracer) StartTurn(ctx context.Context, meta TurnMeta) (context.Context, TurnHandle) {
+	return ContextWithTurnMeta(ctx, meta), noopTurn{}
 }
 
 func (noopTracer) StartChild(ctx context.Context, _ string, _ map[string]any) (context.Context, SpanHandle) {

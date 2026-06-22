@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
@@ -208,7 +209,7 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 	}
 	files, err := snapper.SnapshotWorkspace(ctx)
 	if err != nil {
-		slog.Warn("sandbox sync: snapshot failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "error", err)
+		logx.Warn(ctx, "sandbox sync: snapshot failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "error", err)
 		return
 	}
 	for path := range files {
@@ -228,7 +229,7 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 			continue
 		}
 		if err := p.workspace.Put(ctx, sc.agentID, sc.projectID, sc.sessionID, path, bytesReader(data), int64(len(data)), ""); err != nil {
-			slog.Warn("sandbox sync: put failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", path, "error", err)
+			logx.Warn(ctx, "sandbox sync: put failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", path, "error", err)
 			continue
 		}
 		written++
@@ -246,18 +247,18 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 			for _, obj := range existing {
 				if _, stillPresent := files[obj.Path]; !stillPresent {
 					if !p.catalogFileSafeToDelete(sc, obj) {
-						slog.Warn("sandbox sync: skipped deleting file outside sandbox hydrate watermark", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", obj.Path, "mod_time", obj.ModTime)
+						logx.Warn(ctx, "sandbox sync: skipped deleting file outside sandbox hydrate watermark", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", obj.Path, "mod_time", obj.ModTime)
 						continue
 					}
 					if err := p.workspace.Delete(ctx, sc.agentID, sc.projectID, sc.sessionID, obj.Path); err != nil {
-						slog.Warn("sandbox sync: delete failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", obj.Path, "error", err)
+						logx.Warn(ctx, "sandbox sync: delete failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", obj.Path, "error", err)
 						continue
 					}
 					deleted++
 				}
 			}
 			if deleted > 0 {
-				slog.Info("sandbox sync: removed deleted files from catalog", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "files", deleted)
+				logx.Info(ctx, "sandbox sync: removed deleted files from catalog", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "files", deleted)
 			}
 		}
 	} else {
@@ -270,12 +271,12 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 			}
 		}
 		if deleted > 0 {
-			slog.Warn("sandbox sync: skipped catalog delete after failed exec", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "files", deleted)
+			logx.Warn(ctx, "sandbox sync: skipped catalog delete after failed exec", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "files", deleted)
 		}
 	}
 
 	if written > 0 {
-		slog.Info("sandbox synced to workspace store", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "files", written)
+		logx.Info(ctx, "sandbox synced to workspace store", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "files", written)
 	}
 }
 
@@ -350,7 +351,7 @@ func (p *LifecyclePool) getInner(ctx context.Context, sc sandboxScope) (Executor
 		_, selfHydrates := p.inner.(workspaceAware)
 		switch {
 		case !hasHydrated:
-			slog.Debug("workspace hydrate watermark check",
+			logx.Debug(ctx, "workspace hydrate watermark check",
 				"agent", sc.agentID,
 				"project", sc.projectID,
 				"session", sc.sessionID,
@@ -364,7 +365,7 @@ func (p *LifecyclePool) getInner(ctx context.Context, sc sandboxScope) (Executor
 			}
 			p.markHydrated(k, latest)
 		case latest.After(lastHydrated):
-			slog.Debug("workspace hydrate watermark check",
+			logx.Debug(ctx, "workspace hydrate watermark check",
 				"agent", sc.agentID,
 				"project", sc.projectID,
 				"session", sc.sessionID,
@@ -376,7 +377,7 @@ func (p *LifecyclePool) getInner(ctx context.Context, sc sandboxScope) (Executor
 			hydrateWorkspace(ctx, p.workspace, ex, sc.agentID, sc.projectID, sc.sessionID, defaultSandboxRoot)
 			p.markHydrated(k, latest)
 		default:
-			slog.Debug("workspace hydrate watermark check",
+			logx.Debug(ctx, "workspace hydrate watermark check",
 				"agent", sc.agentID,
 				"project", sc.projectID,
 				"session", sc.sessionID,
@@ -400,7 +401,7 @@ func (p *LifecyclePool) workspaceWatermark(ctx context.Context, sc sandboxScope)
 	}
 	objs, err := p.workspace.List(ctx, sc.agentID, sc.projectID, sc.sessionID)
 	if err != nil {
-		slog.Warn("workspace hydrate watermark: list failed", "agent", sc.agentID, "project", sc.projectID, "session", sc.sessionID, "error", err)
+		logx.Warn(ctx, "workspace hydrate watermark: list failed", "agent", sc.agentID, "project", sc.projectID, "session", sc.sessionID, "error", err)
 		return time.Time{}
 	}
 	var latest time.Time
@@ -533,12 +534,12 @@ func (p *LifecyclePool) mirrorSandboxWrite(ctx context.Context, sc sandboxScope,
 	}
 	if err := p.workspace.Put(ctx, sc.agentID, sc.projectID, sc.sessionID, key,
 		bytesReader([]byte(content)), int64(len(content)), ""); err != nil {
-		slog.Warn("sandbox sync: write_file mirror failed",
+		logx.Warn(ctx, "sandbox sync: write_file mirror failed",
 			"agent", sc.agentID, "project", sc.projectID, "session", sc.sessionID,
 			"path", key, "error", err)
 		return
 	}
-	slog.Debug("sandbox synced to workspace store", "agent", sc.agentID, "session", sc.sessionID, "cause", "post-write", "path", key)
+	logx.Debug(ctx, "sandbox synced to workspace store", "agent", sc.agentID, "session", sc.sessionID, "cause", "post-write", "path", key)
 }
 
 func (l *lazyExecutor) ListDir(ctx context.Context, path string) (string, error) {

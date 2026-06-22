@@ -18,6 +18,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/daemon"
 	"github.com/fastclaw-ai/fastclaw/internal/enterpriseauth"
 	"github.com/fastclaw-ai/fastclaw/internal/gateway"
+	"github.com/fastclaw-ai/fastclaw/internal/observability"
 	"github.com/fastclaw-ai/fastclaw/internal/setup"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 )
@@ -129,9 +130,10 @@ func gatewayCmd() *cobra.Command {
 func runGateway(port int) error {
 	env := config.LoadEnv()
 	level, ok := parseLogLevel(env.Log.Level)
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
+	logHandler := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
 		Level: level,
-	})))
+	})
+	slog.SetDefault(slog.New(observability.NewLogContextHandler(logHandler)))
 	if env.Log.Level != "" && !ok {
 		slog.Warn("invalid FASTCLAW_LOG_LEVEL; falling back to info",
 			"value", env.Log.Level)

@@ -3,10 +3,10 @@ package sandbox
 import (
 	"context"
 	"io"
-	"log/slog"
 	"path"
 	"strings"
 
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
@@ -25,7 +25,7 @@ func hydrateWorkspace(ctx context.Context, ws workspace.Store, ex Executor, agen
 	}
 	objs, err := ws.List(ctx, agentID, projectID, sessionID)
 	if err != nil {
-		slog.Warn("workspace hydrate: list failed", "agent", agentID, "project", projectID, "session", sessionID, "error", err)
+		logx.Warn(ctx, "workspace hydrate: list failed", "agent", agentID, "project", projectID, "session", sessionID, "error", err)
 		return
 	}
 	if len(objs) == 0 {
@@ -36,24 +36,24 @@ func hydrateWorkspace(ctx context.Context, ws workspace.Store, ex Executor, agen
 		target := path.Join(sandboxRoot, obj.Path)
 		rc, getErr := ws.Get(ctx, agentID, projectID, sessionID, obj.Path)
 		if getErr != nil {
-			slog.Warn("workspace hydrate: get failed", "agent", agentID, "project", projectID, "session", sessionID, "path", obj.Path, "error", getErr)
+			logx.Warn(ctx, "workspace hydrate: get failed", "agent", agentID, "project", projectID, "session", sessionID, "path", obj.Path, "error", getErr)
 			continue
 		}
 		content, readErr := io.ReadAll(rc)
 		rc.Close()
 		if readErr != nil {
-			slog.Warn("workspace hydrate: read failed", "agent", agentID, "project", projectID, "session", sessionID, "path", obj.Path, "error", readErr)
+			logx.Warn(ctx, "workspace hydrate: read failed", "agent", agentID, "project", projectID, "session", sessionID, "path", obj.Path, "error", readErr)
 			continue
 		}
 		// Executor.WriteFile accepts the full sandbox path; all current
 		// implementations (docker/e2b) handle mkdir implicitly.
 		if _, wErr := ex.WriteFile(ctx, target, string(content)); wErr != nil {
-			slog.Warn("workspace hydrate: sandbox write failed", "agent", agentID, "project", projectID, "session", sessionID, "path", target, "error", wErr)
+			logx.Warn(ctx, "workspace hydrate: sandbox write failed", "agent", agentID, "project", projectID, "session", sessionID, "path", target, "error", wErr)
 			continue
 		}
 		copied++
 	}
-	slog.Info("workspace hydrated into sandbox", "agent", agentID, "project", projectID, "session", sessionID, "files", copied, "root", sandboxRoot)
+	logx.Info(ctx, "workspace hydrated into sandbox", "agent", agentID, "project", projectID, "session", sessionID, "files", copied, "root", sandboxRoot)
 }
 
 // defaultSandboxRoot is where hydrated files land inside the sandbox. Kept
