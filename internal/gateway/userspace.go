@@ -14,6 +14,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/agent"
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/observability"
 	"github.com/fastclaw-ai/fastclaw/internal/plugin"
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
@@ -526,7 +527,7 @@ func (sp *UserSpace) EnsureAgent(ctx context.Context, st store.Store, mb *bus.Me
 	ensureAgentHome(rc)
 	if ws != nil {
 		if err := skills.HydrateSkillsDown(ctx, ws, rc.ID, filepath.Join(rc.Home, "skills")); err != nil {
-			slog.Warn("skill hydrate failed", "agent", rc.ID, "error", err)
+			logx.Warn(ctx, "skill hydrate failed", "agent", rc.ID, "error", err)
 		}
 	}
 	// Build a one-shot skills cfg that injects this agent's own
@@ -592,7 +593,7 @@ func (sp *UserSpace) EnsureAgent(ctx context.Context, st store.Store, mb *bus.Me
 			registerHookPluginsForAgent(ctx, sp.PluginMgr, st, ag)
 		}
 	}
-	slog.Info("agent injected into foreign user space",
+	logx.Info(ctx, "agent injected into foreign user space",
 		"caller", sp.UserID, "agent", rc.ID, "owner", rec.UserID)
 	return nil
 }
@@ -625,7 +626,7 @@ func loadUserSpace(ctx context.Context, userID string, mb *bus.MessageBus, st st
 	env.ApplyToConfig(cfg)
 	config.ApplyDefaults(cfg)
 
-	prov := newProviderFromConfig(cfg)
+	prov := newProviderFromConfig(ctx, cfg)
 
 	// Pull the user's agents from the DB. ResolveAgents merges in the
 	// system+user defaults; per-agent overrides come from the configs
@@ -735,7 +736,7 @@ func loadUserSpace(ctx context.Context, userID string, mb *bus.MessageBus, st st
 			if err := skills.HydrateSkillsDown(
 				ctx, ws, rc.ID, filepath.Join(rc.Home, "skills"),
 			); err != nil {
-				slog.Warn("skill hydrate failed", "agent", rc.ID, "error", err)
+				logx.Warn(ctx, "skill hydrate failed", "agent", rc.ID, "error", err)
 			}
 		}
 	}
@@ -745,7 +746,7 @@ func loadUserSpace(ctx context.Context, userID string, mb *bus.MessageBus, st st
 				ctx, ws, skills.GlobalSkillOwner, dir,
 				agent.BundledSkillNames()...,
 			); err != nil {
-				slog.Warn("global skill hydrate failed", "error", err)
+				logx.Warn(ctx, "global skill hydrate failed", "error", err)
 			}
 		}
 	}
@@ -786,7 +787,7 @@ func loadUserSpace(ctx context.Context, userID string, mb *bus.MessageBus, st st
 		}
 	}
 
-	slog.Info("loaded user space", "user", userID, "agents", agentMgr.Names())
+	logx.Info(ctx, "loaded user space", "user", userID, "agents", agentMgr.Names())
 
 	return &UserSpace{
 		UserID:      userID,
@@ -832,12 +833,12 @@ func registerHookPluginsForAgent(ctx context.Context, pluginMgr *plugin.Manager,
 			continue
 		}
 		if inst.Process == nil || !inst.Process.IsRunning() {
-			slog.Warn("plugin: agent opted in but plugin not running",
+			logx.Warn(ctx, "plugin: agent opted in but plugin not running",
 				"plugin", id, "agent", ag.Name())
 			continue
 		}
 		if err := plugin.RegisterPluginHooks(ctx, pluginMgr, id, ag.HookRegistry(), ag.Name()); err != nil {
-			slog.Warn("plugin: hook register failed",
+			logx.Warn(ctx, "plugin: hook register failed",
 				"plugin", id, "agent", ag.Name(), "error", err)
 		}
 	}
@@ -869,28 +870,28 @@ func readAgentScopePluginsEnabled(ctx context.Context, st store.Store, agentID s
 // model. Returns nil (with a clear log line) when nothing matches; the
 // agent loop surfaces the missing-provider state as an error on the
 // first turn rather than silently making bogus calls.
-func newProviderFromConfig(cfg *config.Config) provider.Provider {
+func newProviderFromConfig(ctx context.Context, cfg *config.Config) provider.Provider {
 	defaultModel := cfg.Agents.Defaults.Model
 	parts := strings.SplitN(defaultModel, "/", 2)
 	if len(parts) != 2 {
-		slog.Warn("no provider configured: default model is missing the '<provider>/<model>' prefix",
+		logx.Warn(ctx, "no provider configured: default model is missing the '<provider>/<model>' prefix",
 			"defaultModel", defaultModel, "providerCount", len(cfg.Providers))
 		return nil
 	}
 	key := parts[0]
 	p, ok := cfg.Providers[key]
 	if !ok {
-		slog.Warn("no provider configured: default model references a provider key that isn't in cfg.Providers",
+		logx.Warn(ctx, "no provider configured: default model references a provider key that isn't in cfg.Providers",
 			"key", key, "defaultModel", defaultModel,
 			"availableKeys", providerKeyList(cfg.Providers))
 		return nil
 	}
 	if p.APIKey == "" {
-		slog.Warn("provider matched but its APIKey is empty",
+		logx.Warn(ctx, "provider matched but its APIKey is empty",
 			"key", key, "apiBase", p.APIBase)
 		return nil
 	}
-	slog.Info("provider selected",
+	logx.Info(ctx, "provider selected",
 		"key", key, "apiBase", p.APIBase, "apiType", p.APIType,
 		"defaultModel", defaultModel,
 	)
@@ -1002,7 +1003,7 @@ func (r *userSpaceRegistry) all() []*UserSpace {
 	return out
 }
 
-func (r *userSpaceRegistry) evictIdle() int {
+func (r *userSpaceRegistry) evictIdle(ctx context.Context) int {
 	if r.idleTTL <= 0 {
 		return 0
 	}
@@ -1014,7 +1015,7 @@ func (r *userSpaceRegistry) evictIdle() int {
 		if e.lastUsed.Before(cutoff) {
 			delete(r.spaces, uid)
 			evicted++
-			slog.Info("evicted idle user space", "user", uid,
+			logx.Info(ctx, "evicted idle user space", "user", uid,
 				"idle", time.Since(e.lastUsed).Round(time.Second))
 		}
 	}
@@ -1036,8 +1037,8 @@ func (r *userSpaceRegistry) startEvictor(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if n := r.evictIdle(); n > 0 {
-				slog.Info("user space eviction sweep", "evicted", n, "remaining", len(r.spaces))
+			if n := r.evictIdle(ctx); n > 0 {
+				logx.Info(ctx, "user space eviction sweep", "evicted", n, "remaining", len(r.spaces))
 			}
 		}
 	}

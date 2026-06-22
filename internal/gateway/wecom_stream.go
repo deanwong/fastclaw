@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/fastclaw-ai/fastclaw/internal/agent"
 	"github.com/fastclaw-ai/fastclaw/internal/channels"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/taskqueue"
 )
 
@@ -74,7 +74,7 @@ func (t *weComStreamTurn) run(ctx context.Context) {
 			return
 		}
 		if err := t.channel.SendStreamReply(ctx, t.reqID, t.streamID, t.chatID, text, finish); err != nil {
-			slog.Warn("wecom stream update failed", "chat", t.chatID, "error", err)
+			logx.Warn(ctx, "wecom stream update failed", "chat", t.chatID, "error", err)
 			return
 		}
 		lastSent = text
@@ -117,7 +117,7 @@ func (t *weComStreamTurn) Finish(ctx context.Context, text string) {
 			text = weComStreamPlaceholder
 		}
 		if err := t.channel.SendStreamReply(ctx, t.reqID, t.streamID, t.chatID, text, true); err != nil {
-			slog.Warn("wecom final stream update failed", "chat", t.chatID, "error", err)
+			logx.Warn(ctx, "wecom final stream update failed", "chat", t.chatID, "error", err)
 		}
 	})
 }

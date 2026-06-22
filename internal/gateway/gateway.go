@@ -29,6 +29,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/channels"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
 	"github.com/fastclaw-ai/fastclaw/internal/cron"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/observability"
 	"github.com/fastclaw-ai/fastclaw/internal/plugin"
 	"github.com/fastclaw-ai/fastclaw/internal/sandbox"
@@ -496,7 +497,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		select {
 		case mb.Outbound <- out:
 		case <-ctx.Done():
-			slog.Warn("outbound enqueue cancelled", "agent", task.AgentID, "chat", task.Message.ChatID)
+			logx.Warn(ctx, "outbound enqueue cancelled", "agent", task.AgentID, "chat", task.Message.ChatID)
 		}
 		return reply, nil
 	})
@@ -558,7 +559,7 @@ func (g *Gateway) Run() error {
 	signal.Notify(stopCh, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		sig := <-stopCh
-		slog.Info("received signal, shutting down", "signal", sig)
+		logx.Info(ctx, "received signal, shutting down", "signal", sig)
 		cancel()
 	}()
 
@@ -570,9 +571,9 @@ func (g *Gateway) Run() error {
 			case <-ctx.Done():
 				return
 			case <-reloadCh:
-				slog.Info("received reload signal, reloading agents")
+				logx.Info(ctx, "received reload signal, reloading agents")
 				if err := g.ReloadAgents(); err != nil {
-					slog.Warn("agent reload failed", "error", err)
+					logx.Warn(ctx, "agent reload failed", "error", err)
 				}
 			}
 		}
@@ -601,13 +602,13 @@ func (g *Gateway) Run() error {
 			}
 			addr := fmt.Sprintf(":%d", port)
 			if err := g.webhookSrv.ListenAndServe(ctx, addr); err != nil {
-				slog.Error("webhook server error", "error", err)
+				logx.Error(ctx, "webhook server error", "error", err)
 			}
 		}()
 	}
 	if g.pluginMgr != nil {
 		if err := g.pluginMgr.StartAll(ctx); err != nil {
-			slog.Error("plugin start error", "error", err)
+			logx.Error(ctx, "plugin start error", "error", err)
 		}
 		for _, inst := range g.pluginMgr.ChannelPlugins() {
 			adapter := plugin.NewChannelAdapter(g.pluginMgr, inst.Manifest.ID)
@@ -615,7 +616,7 @@ func (g *Gateway) Run() error {
 		}
 		plugin.RegisterPluginProviders(ctx, g.pluginMgr, toolProviderRegistry)
 	}
-	slog.Info("gateway started")
+	logx.Info(ctx, "gateway started")
 	wg.Wait()
 	if g.taskQueue != nil {
 		g.taskQueue.Stop()
@@ -631,10 +632,10 @@ func (g *Gateway) Run() error {
 		shutCtx, shutCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer shutCancel()
 		if err := g.tracer.Shutdown(shutCtx); err != nil {
-			slog.Warn("observability tracer shutdown error", "error", err)
+			logx.Warn(ctx, "observability tracer shutdown error", "error", err)
 		}
 	}
-	slog.Info("gateway stopped")
+	logx.Info(ctx, "gateway stopped")
 	return nil
 }
 
@@ -849,7 +850,7 @@ func splitMediaFromReply(ctx context.Context, ws workspace.Store, agentID, proje
 				if len(head) > 80 {
 					head = head[:80] + "…"
 				}
-				slog.Debug("data URL decode failed (LLM-fabricated bytes are expected — workspace fallback covers it)",
+				logx.Debug(ctx, "data URL decode failed (LLM-fabricated bytes are expected — workspace fallback covers it)",
 					"agent", agentID, "error", err, "len", len(path), "head", head)
 			} else {
 				bytes = b
@@ -862,12 +863,12 @@ func splitMediaFromReply(ctx context.Context, ws workspace.Store, agentID, proje
 			if key != "" {
 				rc, err := ws.Get(ctx, agentID, projectID, sessionID, key)
 				if err != nil {
-					slog.Warn("split media: workspace get failed", "agent", agentID, "project", projectID, "session", sessionID, "key", key, "error", err)
+					logx.Warn(ctx, "split media: workspace get failed", "agent", agentID, "project", projectID, "session", sessionID, "key", key, "error", err)
 				} else {
 					data, rerr := io.ReadAll(rc)
 					rc.Close()
 					if rerr != nil {
-						slog.Warn("split media: read failed", "key", key, "error", rerr)
+						logx.Warn(ctx, "split media: read failed", "key", key, "error", rerr)
 					} else {
 						bytes = data
 						filename = filepath.Base(key)
@@ -878,7 +879,7 @@ func splitMediaFromReply(ctx context.Context, ws workspace.Store, agentID, proje
 
 		if len(bytes) > 0 {
 			if len(bytes) > maxAttachmentBytes {
-				slog.Warn("split media: skipping oversize attachment",
+				logx.Warn(ctx, "split media: skipping oversize attachment",
 					"agent", agentID, "session", sessionID,
 					"filename", filename, "size", len(bytes), "cap", maxAttachmentBytes)
 			} else {
@@ -1070,7 +1071,7 @@ func appendRecentWorkspaceMedia(ctx context.Context, ws workspace.Store, agentID
 	}
 	objs, err := ws.List(ctx, agentID, projectID, sessionID)
 	if err != nil {
-		slog.Warn("workspace list failed for media fallback",
+		logx.Warn(ctx, "workspace list failed for media fallback",
 			"agent", agentID, "project", projectID, "session", sessionID, "error", err)
 		return existing
 	}
@@ -1107,14 +1108,14 @@ func appendRecentWorkspaceMedia(ctx context.Context, ws workspace.Store, agentID
 		// post-read check below.
 		if obj.Size > 0 && obj.Size > maxAttachmentBytes {
 			oversizeCount++
-			slog.Warn("workspace media fallback: skipping oversize file",
+			logx.Warn(ctx, "workspace media fallback: skipping oversize file",
 				"agent", agentID, "session", sessionID,
 				"path", obj.Path, "size", obj.Size, "cap", maxAttachmentBytes)
 			continue
 		}
 		rc, gerr := ws.Get(ctx, agentID, projectID, sessionID, obj.Path)
 		if gerr != nil {
-			slog.Warn("workspace get failed for media fallback",
+			logx.Warn(ctx, "workspace get failed for media fallback",
 				"path", obj.Path, "error", gerr)
 			continue
 		}
@@ -1125,7 +1126,7 @@ func appendRecentWorkspaceMedia(ctx context.Context, ws workspace.Store, agentID
 		}
 		if len(data) > maxAttachmentBytes {
 			oversizeCount++
-			slog.Warn("workspace media fallback: skipping oversize file (post-read)",
+			logx.Warn(ctx, "workspace media fallback: skipping oversize file (post-read)",
 				"agent", agentID, "session", sessionID,
 				"path", obj.Path, "size", len(data), "cap", maxAttachmentBytes)
 			continue
@@ -1138,7 +1139,7 @@ func appendRecentWorkspaceMedia(ctx context.Context, ws workspace.Store, agentID
 		have[base] = true
 		attached++
 	}
-	slog.Info("workspace media fallback",
+	logx.Info(ctx, "workspace media fallback",
 		"agent", agentID, "session", sessionID,
 		"total_objs", len(objs), "candidates", candidateCount,
 		"recent", recentCount, "oversize", oversizeCount,

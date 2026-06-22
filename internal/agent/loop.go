@@ -199,7 +199,7 @@ func (a *Agent) bindSession(ctx context.Context, ts *tools.TurnState, channel, c
 	}
 	ctx = tools.WithTurnState(ctx, ts)
 	if ctxWithUnitToken, err := a.withUnitTokenEnv(ctx); err != nil {
-		slog.Error("sandbox unit token unavailable; exec will refuse host fallback",
+		logx.Error(ctx, "sandbox unit token unavailable; exec will refuse host fallback",
 			"agent", a.name, "session", workspaceSessionID, "error", err)
 		return ts
 	} else {
@@ -213,7 +213,7 @@ func (a *Agent) bindSession(ctx context.Context, ts *tools.TurnState, channel, c
 		// "sandboxRequired but no executor" message; log here so the
 		// upstream cause (docker daemon down, image pull failed, …) is
 		// captured next to the user-facing error.
-		slog.Error("sandbox executor unavailable; exec will refuse host fallback",
+		logx.Error(ctx, "sandbox executor unavailable; exec will refuse host fallback",
 			"agent", a.name, "session", workspaceSessionID, "error", err)
 		return ts
 	}
@@ -230,7 +230,7 @@ func (a *Agent) withUnitTokenEnv(ctx context.Context) (context.Context, error) {
 		return ctx, fmt.Errorf("resolve enterprise identity for unit token: %w", err)
 	}
 	if !identity.Found {
-		slog.Info("skip unit token injection: enterprise workcode not found")
+		logx.Info(ctx, "skip unit token injection: enterprise workcode not found")
 		return ctx, nil
 	}
 	token, err := a.unitTokenClient.Token(ctx, identity.ExternalID)
@@ -241,7 +241,7 @@ func (a *Agent) withUnitTokenEnv(ctx context.Context) (context.Context, error) {
 		return ctx, nil
 	}
 	envKey := a.unitTokenClient.EnvKey()
-	slog.Info("sandbox unit token env prepared",
+	logx.Info(ctx, "sandbox unit token env prepared",
 		"agent", a.name,
 		"workcode", identity.ExternalID,
 		"envKey", envKey,

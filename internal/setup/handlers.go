@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -22,6 +21,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/buildinfo"
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
 	"github.com/fastclaw-ai/fastclaw/internal/scope"
 	"github.com/fastclaw-ai/fastclaw/internal/session"
@@ -1224,13 +1224,13 @@ func emitTerminationFallback(ctx context.Context, st store.Store, hub *agent.Eve
 				rec.Messages = append(rec.Messages, msg)
 				rec.UpdatedAt = now
 				if err := st.SaveSession(ctx, userID, agentID, sessionKey, rec); err != nil {
-					slog.Warn("save timeout fallback session failed", "agent", agentID, "session", sessionKey, "error", err)
+					logx.Warn(ctx, "save timeout fallback session failed", "agent", agentID, "session", sessionKey, "error", err)
 				} else if err := st.AppendSessionMessage(ctx, userID, agentID, sessionKey, msg); err != nil {
-					slog.Warn("append timeout fallback session message failed", "agent", agentID, "session", sessionKey, "error", err)
+					logx.Warn(ctx, "append timeout fallback session message failed", "agent", agentID, "session", sessionKey, "error", err)
 				}
 			}
 		case err != nil && !errors.Is(err, store.ErrNotFound):
-			slog.Warn("load timeout fallback session failed", "agent", agentID, "session", sessionKey, "error", err)
+			logx.Warn(ctx, "load timeout fallback session failed", "agent", agentID, "session", sessionKey, "error", err)
 		}
 	}
 
@@ -1262,7 +1262,7 @@ func persistTerminationEvent(ctx context.Context, st store.Store, hub *agent.Eve
 		blob, _ := json.Marshal(evt.Data)
 		persistedSeq, err := st.AppendSessionEvent(ctx, userID, agentID, sessionKey, evt.Type, blob)
 		if err != nil {
-			slog.Warn("persist timeout fallback event failed", "agent", agentID, "session", sessionKey, "type", evt.Type, "error", err)
+			logx.Warn(ctx, "persist timeout fallback event failed", "agent", agentID, "session", sessionKey, "type", evt.Type, "error", err)
 		} else {
 			seq = persistedSeq
 		}
@@ -1372,7 +1372,7 @@ func (s *Server) handleChatSubscribe(w http.ResponseWriter, r *http.Request) {
 	if s.dataStore != nil {
 		rows, err := s.dataStore.ListSessionEventsSince(r.Context(), uid, agentID, sessionID, sinceSeq)
 		if err != nil {
-			slog.Warn("session_events replay failed", "agent", agentID, "session", sessionID, "since", sinceSeq, "error", err)
+			logx.Warn(r.Context(), "session_events replay failed", "agent", agentID, "session", sessionID, "since", sinceSeq, "error", err)
 		}
 		for _, rec := range rows {
 			fmt.Fprintf(w, "id: %d\n", rec.Seq)
@@ -1805,7 +1805,7 @@ func (s *Server) handleFeishuWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	respBody, status, derr := d.DispatchFeishuWebhook(appID, body)
 	if derr != nil {
-		slog.Warn("feishu webhook dispatch error", "appId", appID, "status", status, "error", derr)
+		logx.Warn(r.Context(), "feishu webhook dispatch error", "appId", appID, "status", status, "error", derr)
 		if respBody == nil {
 			respBody = []byte(`{"ok":false}`)
 		}
@@ -1845,7 +1845,7 @@ func (s *Server) handleLINEWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	respBody, status, derr := d.DispatchLINEWebhook(accountID, body, signature)
 	if derr != nil {
-		slog.Warn("line webhook dispatch error", "accountId", accountID, "status", status, "error", derr)
+		logx.Warn(r.Context(), "line webhook dispatch error", "accountId", accountID, "status", status, "error", derr)
 		if respBody == nil {
 			respBody = []byte(`{"ok":false}`)
 		}
@@ -1952,4 +1952,3 @@ func generateRandomToken(length int) string {
 
 // debugLog is used from various handlers for diagnostic events; kept as a
 // thin wrapper so handler files don't import slog directly.
-func debugLog(msg string, kv ...any) { slog.Debug(msg, kv...) }

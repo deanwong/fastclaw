@@ -3,9 +3,10 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 // ChatEvent represents a real-time event emitted during the agent ReAct loop.
@@ -133,7 +134,7 @@ func emitEvent(ctx context.Context, evt ChatEvent) {
 		blob, _ := json.Marshal(evt.Data)
 		s, err := stream.sink.AppendSessionEvent(ctx, stream.userID, stream.agentID, stream.sessionKey, evt.Type, blob)
 		if err != nil {
-			slog.Warn("persist chat event failed",
+			logx.Warn(ctx, "persist chat event failed",
 				"agent", stream.agentID, "session", stream.sessionKey,
 				"type", evt.Type, "error", err)
 		} else {

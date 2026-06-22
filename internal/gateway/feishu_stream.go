@@ -2,13 +2,13 @@ package gateway
 
 import (
 	"context"
-	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/agent"
 	"github.com/fastclaw-ai/fastclaw/internal/channels"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/taskqueue"
 )
 
@@ -36,7 +36,7 @@ func beginFeishuCardStream(ctx context.Context, chanMgr *channels.Manager, task 
 	}
 	stream, err := streaming.BeginCardStream(ctx, task.Message.ChatID)
 	if err != nil {
-		slog.Warn("feishu card stream unavailable; falling back to final text",
+		logx.Warn(ctx, "feishu card stream unavailable; falling back to final text",
 			"account", task.AccountID, "chat", task.Message.ChatID, "error", err)
 		return ctx, nil
 	}
@@ -65,7 +65,7 @@ func (t *feishuCardStreamTurn) run(ctx context.Context) {
 			return
 		}
 		if err := t.stream.Update(ctx, text); err != nil {
-			slog.Warn("feishu card stream update failed", "chat", t.chatID, "error", err)
+			logx.Warn(ctx, "feishu card stream update failed", "chat", t.chatID, "error", err)
 			return
 		}
 		lastSent = text
@@ -106,7 +106,7 @@ func (t *feishuCardStreamTurn) Finish(ctx context.Context, text string) error {
 			text = feishuCardStreamPlaceholder
 		}
 		if err := t.stream.Finish(ctx, text); err != nil {
-			slog.Warn("feishu final card stream update failed", "chat", t.chatID, "error", err)
+			logx.Warn(ctx, "feishu final card stream update failed", "chat", t.chatID, "error", err)
 			finishErr = err
 		}
 	})

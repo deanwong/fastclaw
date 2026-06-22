@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -11,6 +10,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/agent"
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 // chatCompletionRequest mirrors the OpenAI chat completion request.
@@ -309,7 +309,7 @@ func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		PhotoURLs: req.inlineImageURLs(),
 	}
 
-	slog.Info("chat completion request",
+	logx.Info(r.Context(), "chat completion request",
 		"agent", ag.Name(),
 		"session", sessionKey,
 		"stream", req.Stream != nil && *req.Stream,

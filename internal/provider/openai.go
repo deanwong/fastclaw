@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"strings"
 
@@ -304,7 +303,7 @@ func (p *OpenAIProvider) Chat(ctx context.Context, messages []Message, tools []T
 		defer dump.Close()
 		reader = io.TeeReader(resp.Body, dump)
 	}
-	return p.parseSSE(reader, model)
+	return p.parseSSE(ctx, reader, model)
 }
 
 // ChatStream returns a StreamReader that yields chunks as they arrive from the LLM.
@@ -400,7 +399,7 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, messages []Message, too
 
 			var chunk sseResponse
 			if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-				slog.Warn("parse SSE chunk", "error", err, "data", data)
+				logx.Warn(ctx, "parse SSE chunk", "error", err, "data", data)
 				continue
 			}
 
@@ -466,7 +465,7 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, messages []Message, too
 	return reader, nil
 }
 
-func (p *OpenAIProvider) parseSSE(reader io.Reader, model string) (*Response, error) {
+func (p *OpenAIProvider) parseSSE(ctx context.Context, reader io.Reader, model string) (*Response, error) {
 	scanner := bufio.NewScanner(reader)
 	// Increase buffer size for large SSE chunks
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -488,7 +487,7 @@ func (p *OpenAIProvider) parseSSE(reader io.Reader, model string) (*Response, er
 
 		var chunk sseResponse
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			slog.Warn("parse SSE chunk", "error", err, "data", data)
+			logx.Warn(ctx, "parse SSE chunk", "error", err, "data", data)
 			continue
 		}
 
@@ -563,11 +562,11 @@ func (p *OpenAIProvider) parseSSE(reader io.Reader, model string) (*Response, er
 	if cleaned, calls := extractLeakedToolCalls(result.Content); cleaned != result.Content {
 		result.Content = cleaned
 		if len(result.ToolCalls) == 0 && len(calls) > 0 {
-			slog.Warn("recovered leaked tool-call XML from text content (openai-chat)",
+			logx.Warn(ctx, "recovered leaked tool-call XML from text content (openai-chat)",
 				"count", len(calls))
 			result.ToolCalls = calls
 		} else if len(calls) > 0 {
-			slog.Debug("stripped leaked tool-call XML echoing a structured tool_use (openai-chat)",
+			logx.Debug(ctx, "stripped leaked tool-call XML echoing a structured tool_use (openai-chat)",
 				"echo_count", len(calls), "structured_count", len(result.ToolCalls))
 		}
 	}

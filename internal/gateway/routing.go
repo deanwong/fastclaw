@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 
 	"github.com/fastclaw-ai/fastclaw/internal/agent"
 	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 )
 
@@ -43,7 +43,7 @@ func (g *Gateway) processInbound(ctx context.Context) {
 				ownerID = g.resolveChannelOwner(ctx, msg)
 			}
 			if ownerID == "" {
-				slog.Warn("dropping inbound: cannot resolve owner",
+				logx.Warn(ctx, "dropping inbound: cannot resolve owner",
 					"channel", msg.Channel, "chat_id", msg.ChatID, "account", msg.AccountID)
 				continue
 			}
@@ -55,7 +55,7 @@ func (g *Gateway) processInbound(ctx context.Context) {
 			// such tracking). Covers both DM and group — see
 			// isDuplicate for the per-kind keying.
 			if g.isDuplicate(msg) {
-				slog.Info("dropping duplicate inbound",
+				logx.Info(ctx, "dropping duplicate inbound",
 					"channel", msg.Channel, "chat_id", msg.ChatID,
 					"message_id", msg.MessageID, "peer_kind", msg.PeerKind,
 					"account", msg.AccountID)
@@ -77,7 +77,7 @@ func (g *Gateway) processInbound(ctx context.Context) {
 				g.routeDM(ctx, msg)
 				continue
 			}
-			slog.Info("group message accepted",
+			logx.Info(ctx, "group message accepted",
 				"message_id", msg.MessageID, "account", msg.AccountID,
 				"chat_id", msg.ChatID, "is_bot", msg.IsBotMessage, "owner", ownerID)
 			g.routeGroup(ctx, msg)
@@ -95,7 +95,7 @@ func (g *Gateway) resolveChannelOwner(ctx context.Context, msg bus.InboundMessag
 	rec, err := g.store.LookupChannelByCredential(ctx, msg.Channel, msg.AccountID)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
-			slog.Warn("channel lookup failed", "channel", msg.Channel, "error", err)
+			logx.Warn(ctx, "channel lookup failed", "channel", msg.Channel, "error", err)
 		}
 		return ""
 	}
@@ -157,7 +157,7 @@ func (g *Gateway) resolveChatter(ctx context.Context, ownerID string, msg bus.In
 	}
 	owner, err := g.store.GetUser(ctx, ownerID)
 	if err != nil {
-		slog.Warn("resolveChatter: owner lookup failed",
+		logx.Warn(ctx, "resolveChatter: owner lookup failed",
 			"owner", ownerID, "channel", msg.Channel, "error", err)
 		return ""
 	}
@@ -168,7 +168,7 @@ func (g *Gateway) resolveChatter(ctx context.Context, ownerID string, msg bus.In
 	extID := msg.Channel + ":" + msg.AccountID + ":" + msg.UserID
 	acc, err := g.accounts.EnsureAppUser(ctx, namespace, extID, msg.SenderName)
 	if err != nil {
-		slog.Warn("resolveChatter: EnsureAppUser failed",
+		logx.Warn(ctx, "resolveChatter: EnsureAppUser failed",
 			"owner", ownerID, "namespace", namespace, "ext", extID, "error", err)
 		return ""
 	}
@@ -180,14 +180,14 @@ func (g *Gateway) resolveChatter(ctx context.Context, ownerID string, msg bus.In
 // delivered. Returns true when the message was folded into a running
 // turn — the caller must then NOT also Submit. False means no turn is
 // active; fall back to taskQueue.Submit.
-func (g *Gateway) trySteer(target *agent.Agent, msg bus.InboundMessage, text string) bool {
+func (g *Gateway) trySteer(ctx context.Context, target *agent.Agent, msg bus.InboundMessage, text string) bool {
 	if len(msg.Attachments) > 0 {
 		return false
 	}
 	if target == nil || !target.SteerInbound(msg, text) {
 		return false
 	}
-	slog.Info("message steered into in-flight turn",
+	logx.Info(ctx, "message steered into in-flight turn",
 		"agent", target.Name(), "channel", msg.Channel, "chat_id", msg.ChatID)
 	return true
 }
@@ -205,20 +205,20 @@ func groupSteerText(msg bus.InboundMessage) string {
 func (g *Gateway) routeDM(ctx context.Context, msg bus.InboundMessage) {
 	space, err := g.users.getOrLoad(ctx, msg.OwnerUserID)
 	if err != nil {
-		slog.Warn("user space load failed", "user", msg.OwnerUserID, "error", err)
+		logx.Warn(ctx, "user space load failed", "user", msg.OwnerUserID, "error", err)
 		return
 	}
 	ag := g.matchAgent(ctx, space, msg)
 	if ag == nil {
-		slog.Warn("no agent matched for DM, dropping",
+		logx.Warn(ctx, "no agent matched for DM, dropping",
 			"user", msg.OwnerUserID, "channel", msg.Channel,
 			"account", msg.AccountID, "chat_id", msg.ChatID)
 		return
 	}
-	slog.Info("routing DM",
+	logx.Info(ctx, "routing DM",
 		"user", msg.OwnerUserID, "channel", msg.Channel,
 		"chat_id", msg.ChatID, "agent", ag.Name())
-	if g.trySteer(ag, msg, msg.Text) {
+	if g.trySteer(ctx, ag, msg, msg.Text) {
 		return
 	}
 	g.taskQueue.Submit(ag.Name(), chatKey(msg.Channel, msg.AccountID, msg.ChatID), msg, msg.AccountID)
@@ -227,12 +227,12 @@ func (g *Gateway) routeDM(ctx context.Context, msg bus.InboundMessage) {
 func (g *Gateway) routeGroup(ctx context.Context, msg bus.InboundMessage) {
 	space, err := g.users.getOrLoad(ctx, msg.OwnerUserID)
 	if err != nil {
-		slog.Warn("user space load failed", "user", msg.OwnerUserID, "error", err)
+		logx.Warn(ctx, "user space load failed", "user", msg.OwnerUserID, "error", err)
 		return
 	}
 	boundAgents := g.agentsBoundToMessage(ctx, space, msg)
 	if len(boundAgents) == 0 {
-		slog.Warn("no agents bound for group message, dropping",
+		logx.Warn(ctx, "no agents bound for group message, dropping",
 			"user", msg.OwnerUserID, "chat_id", msg.ChatID)
 		return
 	}
@@ -241,11 +241,11 @@ func (g *Gateway) routeGroup(ctx context.Context, msg bus.InboundMessage) {
 			ag.InjectGroupMessage(ctx, msg)
 		}
 		if len(msg.Mentions) > 0 {
-			if target := g.agentByMention(space, msg, boundAgents); target != nil {
+			if target := g.agentByMention(ctx, space, msg, boundAgents); target != nil {
 				triggerMsg := msg
 				triggerMsg.Text = fmt.Sprintf("\\[%s\\]: %s", msg.SenderName, msg.Text)
 				triggerMsg.IsBotMessage = false
-				if !g.trySteer(target, triggerMsg, triggerMsg.Text) {
+				if !g.trySteer(ctx, target, triggerMsg, triggerMsg.Text) {
 					g.taskQueue.Submit(target.Name(), chatKey(triggerMsg.Channel, triggerMsg.AccountID, triggerMsg.ChatID), triggerMsg, g.accountIDForAgent(space, target.Name(), triggerMsg.Channel))
 				}
 			}
@@ -253,16 +253,16 @@ func (g *Gateway) routeGroup(ctx context.Context, msg bus.InboundMessage) {
 		return
 	}
 	if len(msg.Mentions) > 0 {
-		if target := g.agentByMention(space, msg, boundAgents); target != nil {
+		if target := g.agentByMention(ctx, space, msg, boundAgents); target != nil {
 			for _, ag := range boundAgents {
 				if ag.Name() != target.Name() {
 					ag.InjectGroupMessage(ctx, msg)
 				}
 			}
-			slog.Info("routing group mention",
+			logx.Info(ctx, "routing group mention",
 				"user", msg.OwnerUserID, "channel", msg.Channel,
 				"chat_id", msg.ChatID, "agent", target.Name())
-			if !g.trySteer(target, msg, groupSteerText(msg)) {
+			if !g.trySteer(ctx, target, msg, groupSteerText(msg)) {
 				g.taskQueue.Submit(target.Name(), chatKey(msg.Channel, msg.AccountID, msg.ChatID), msg, g.accountIDForAgent(space, target.Name(), msg.Channel))
 			}
 			return
@@ -280,7 +280,7 @@ func (g *Gateway) routeGroup(ctx context.Context, msg bus.InboundMessage) {
 				ag.InjectGroupMessage(ctx, msg)
 			}
 		}
-		if !g.trySteer(target, msg, groupSteerText(msg)) {
+		if !g.trySteer(ctx, target, msg, groupSteerText(msg)) {
 			g.taskQueue.Submit(target.Name(), chatKey(msg.Channel, msg.AccountID, msg.ChatID), msg, g.accountIDForAgent(space, target.Name(), msg.Channel))
 		}
 	default:
@@ -405,12 +405,12 @@ func (g *Gateway) agentsBoundToMessage(ctx context.Context, space *UserSpace, ms
 // the second binding overwrote the first, so mentioning the bot on the
 // "loser" channel never matched. See git history if you're tempted to
 // reintroduce a per-agent cache.
-func (g *Gateway) agentByMention(space *UserSpace, msg bus.InboundMessage, candidates []*agent.Agent) *agent.Agent {
+func (g *Gateway) agentByMention(ctx context.Context, space *UserSpace, msg bus.InboundMessage, candidates []*agent.Agent) *agent.Agent {
 	if g.chanMgr == nil {
 		return nil
 	}
 	botUsername := g.chanMgr.BotUsername(msg.Channel, msg.AccountID)
-	slog.Info("agentByMention probe",
+	logx.Info(ctx, "agentByMention probe",
 		"channel", msg.Channel,
 		"account", msg.AccountID,
 		"bot_username", botUsername,

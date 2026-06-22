@@ -9,7 +9,6 @@ import (
 	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
-	"log/slog"
 	"mime"
 	"net/http"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/fastclaw-ai/fastclaw/internal/agent"
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 const (
@@ -76,7 +76,7 @@ func (g *Gateway) materializeInboundAttachments(ctx context.Context, ag *agent.A
 	sess := ag.Sessions().Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
 	paths, err := ag.WriteSessionAttachments(ctx, sess.SessionKey(), msg.ProjectID, atts)
 	if err != nil {
-		slog.Warn("inbound attachment materialize failed",
+		logx.Warn(ctx, "inbound attachment materialize failed",
 			"agent", ag.Name(), "channel", msg.Channel, "chat_id", msg.ChatID, "error", err)
 		msg.Text = appendInboundAttachmentNote(msg.Text, "用户上传了附件，但写入 workspace 失败，当前无法读取。")
 		return msg

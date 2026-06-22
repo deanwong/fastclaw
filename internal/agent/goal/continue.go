@@ -3,10 +3,10 @@ package goal
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 // TryFireContinuation runs the gate cascade for one (agent, session)
@@ -35,7 +35,7 @@ func TryFireContinuation(ctx context.Context, st Store, mb *bus.MessageBus, agen
 		return
 	}
 	if err != nil {
-		slog.Warn("goal continue: load goal failed",
+		logx.Warn(ctx, "goal continue: load goal failed",
 			"agent_id", agentID, "session_key", sessionKey, "error", err)
 		return
 	}
@@ -43,12 +43,12 @@ func TryFireContinuation(ctx context.Context, st Store, mb *bus.MessageBus, agen
 		return
 	}
 	if g.Channel == "" && g.ChatID == "" {
-		slog.Warn("goal continue: skipping — goal has no routing info",
+		logx.Warn(ctx, "goal continue: skipping — goal has no routing info",
 			"agent_id", agentID, "session_key", sessionKey, "goal_id", g.ID)
 		return
 	}
 	if !Publish(mb, g, ContinuationPrompt(g)) {
-		slog.Warn("goal continue: bus full, dropped continuation",
+		logx.Warn(ctx, "goal continue: bus full, dropped continuation",
 			"agent_id", agentID, "session_key", sessionKey)
 	}
 }

@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -18,7 +19,7 @@ func TestOpenAIParseSSEUsage(t *testing.T) {
 	}, "\n")
 
 	p := &OpenAIProvider{}
-	resp, err := p.parseSSE(strings.NewReader(sse), "gpt-test")
+	resp, err := p.parseSSE(context.Background(), strings.NewReader(sse), "gpt-test")
 	if err != nil {
 		t.Fatalf("parseSSE: %v", err)
 	}
@@ -51,7 +52,7 @@ func TestOpenAIParseSSENoUsage(t *testing.T) {
 		``,
 	}, "\n")
 	p := &OpenAIProvider{}
-	resp, err := p.parseSSE(strings.NewReader(sse), "gpt-test")
+	resp, err := p.parseSSE(context.Background(), strings.NewReader(sse), "gpt-test")
 	if err != nil {
 		t.Fatalf("parseSSE: %v", err)
 	}

@@ -1,7 +1,6 @@
 package setup
 
 import (
-	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -9,6 +8,7 @@ import (
 
 	"github.com/fastclaw-ai/fastclaw/internal/agent"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/skills"
 )
 
@@ -32,7 +32,7 @@ func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
 			r.Context(), s.workspaceStore, skills.GlobalSkillOwner, skillsDir,
 			agent.BundledSkillNames()...,
 		); err != nil {
-			slog.Warn("failed to hydrate global skills from workspace store", "error", err)
+			logx.Warn(r.Context(), "failed to hydrate global skills from workspace store", "error", err)
 		}
 	}
 	out := scanSkillsDir(skillsDir)
@@ -60,7 +60,7 @@ func (s *Server) handleListUserSkills(w http.ResponseWriter, r *http.Request) {
 	userSkillsDir := filepath.Join(homeDir, "users", uid, "skills")
 	if s.workspaceStore != nil {
 		if err := skills.HydrateSkillsDown(r.Context(), s.workspaceStore, skills.UserSkillOwner(uid), userSkillsDir); err != nil {
-			slog.Warn("failed to hydrate user skills from workspace store",
+			logx.Warn(r.Context(), "failed to hydrate user skills from workspace store",
 				"user", uid, "error", err)
 		}
 	}
@@ -175,7 +175,7 @@ func (s *Server) handleListAgentSkills(w http.ResponseWriter, r *http.Request) {
 		agentSkillsDir = filepath.Join(homePath, "skills")
 		if s.workspaceStore != nil {
 			if err := skills.HydrateSkillsDown(r.Context(), s.workspaceStore, id, agentSkillsDir); err != nil {
-				slog.Warn("failed to hydrate agent skills from workspace store",
+				logx.Warn(r.Context(), "failed to hydrate agent skills from workspace store",
 					"agent", id, "error", err)
 			}
 		}
@@ -189,7 +189,7 @@ func (s *Server) handleListAgentSkills(w http.ResponseWriter, r *http.Request) {
 			userSkillsDir = filepath.Join(home, "users", uid, "skills")
 			if s.workspaceStore != nil {
 				if err := skills.HydrateSkillsDown(r.Context(), s.workspaceStore, skills.UserSkillOwner(uid), userSkillsDir); err != nil {
-					slog.Warn("failed to hydrate user skills from workspace store",
+					logx.Warn(r.Context(), "failed to hydrate user skills from workspace store",
 						"user", uid, "error", err)
 				}
 			}
@@ -200,7 +200,7 @@ func (s *Server) handleListAgentSkills(w http.ResponseWriter, r *http.Request) {
 				r.Context(), s.workspaceStore, skills.GlobalSkillOwner, globalSkillsDir,
 				agent.BundledSkillNames()...,
 			); err != nil {
-				slog.Warn("failed to hydrate global skills from workspace store", "error", err)
+				logx.Warn(r.Context(), "failed to hydrate global skills from workspace store", "error", err)
 			}
 		}
 	}

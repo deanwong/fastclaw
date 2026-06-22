@@ -1,13 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
-	"log/slog"
 	"net/http"
 
 	"github.com/gorilla/websocket"
 
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 var upgrader = websocket.Upgrader{
@@ -38,14 +39,15 @@ type connectParams struct {
 
 // HandleWebSocket handles WebSocket connections for the OpenClaw protocol.
 func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
-		slog.Error("websocket upgrade failed", "error", err)
+		logx.Error(ctx, "websocket upgrade failed", "error", err)
 		return
 	}
 	defer conn.Close()
 
-	slog.Info("websocket client connected", "remote", r.RemoteAddr)
+	logx.Info(ctx, "websocket client connected", "remote", r.RemoteAddr)
 
 	// Send connect challenge
 	challenge := wsFrame{
@@ -53,7 +55,7 @@ func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		Event: "connect.challenge",
 	}
 	if err := conn.WriteJSON(challenge); err != nil {
-		slog.Error("websocket write challenge failed", "error", err)
+		logx.Error(ctx, "websocket write challenge failed", "error", err)
 		return
 	}
 
@@ -64,16 +66,16 @@ func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
 			if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-				slog.Info("websocket client disconnected", "remote", r.RemoteAddr)
+				logx.Info(ctx, "websocket client disconnected", "remote", r.RemoteAddr)
 			} else {
-				slog.Error("websocket read error", "error", err)
+				logx.Error(ctx, "websocket read error", "error", err)
 			}
 			return
 		}
 
 		var frame wsFrame
 		if err := json.Unmarshal(raw, &frame); err != nil {
-			slog.Warn("websocket invalid frame", "error", err)
+			logx.Warn(ctx, "websocket invalid frame", "error", err)
 			continue
 		}
 
@@ -85,13 +87,13 @@ func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		case "connect":
 			var params connectParams
 			if err := json.Unmarshal(frame.Params, &params); err != nil {
-				s.wsRespondError(conn, frame.ID, "invalid connect params")
+				s.wsRespondError(ctx, conn, frame.ID, "invalid connect params")
 				continue
 			}
 
 			ident, err := s.authResolver.ResolveBearer(r.Context(), params.Auth.Token)
 			if err != nil {
-				s.wsRespondError(conn, frame.ID, "authentication failed")
+				s.wsRespondError(ctx, conn, frame.ID, "authentication failed")
 				continue
 			}
 			// Stash the full resolved identity — type + ACL + everything
@@ -103,29 +105,29 @@ func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 			// back empty regardless of scope.
 			wsIdent = ident
 			authenticated = true
-			s.wsRespondOK(conn, frame.ID, json.RawMessage(`{}`))
+			s.wsRespondOK(ctx, conn, frame.ID, json.RawMessage(`{}`))
 
 		case "agents.list":
 			if !authenticated {
-				s.wsRespondError(conn, frame.ID, "not authenticated")
+				s.wsRespondError(ctx, conn, frame.ID, "not authenticated")
 				continue
 			}
 
 			space, err := s.resolver.UserSpaceFor(wsIdent.UserID)
 			if err != nil {
-				s.wsRespondError(conn, frame.ID, "user space unavailable: "+err.Error())
+				s.wsRespondError(ctx, conn, frame.ID, "user space unavailable: "+err.Error())
 				continue
 			}
 			payload, _ := json.Marshal(map[string]any{"agents": buildAgentList(space, wsIdent)})
-			s.wsRespondOK(conn, frame.ID, payload)
+			s.wsRespondOK(ctx, conn, frame.ID, payload)
 
 		default:
-			s.wsRespondError(conn, frame.ID, "unknown method: "+frame.Method)
+			s.wsRespondError(ctx, conn, frame.ID, "unknown method: "+frame.Method)
 		}
 	}
 }
 
-func (s *Server) wsRespondOK(conn *websocket.Conn, id string, payload json.RawMessage) {
+func (s *Server) wsRespondOK(ctx context.Context, conn *websocket.Conn, id string, payload json.RawMessage) {
 	ok := true
 	resp := wsFrame{
 		Type:    "res",
@@ -134,11 +136,11 @@ func (s *Server) wsRespondOK(conn *websocket.Conn, id string, payload json.RawMe
 		Payload: payload,
 	}
 	if err := conn.WriteJSON(resp); err != nil {
-		slog.Error("websocket write error", "error", err)
+		logx.Error(ctx, "websocket write error", "error", err)
 	}
 }
 
-func (s *Server) wsRespondError(conn *websocket.Conn, id string, msg string) {
+func (s *Server) wsRespondError(ctx context.Context, conn *websocket.Conn, id string, msg string) {
 	ok := false
 	resp := wsFrame{
 		Type:  "res",
@@ -147,6 +149,6 @@ func (s *Server) wsRespondError(conn *websocket.Conn, id string, msg string) {
 		Error: &wsError{Message: msg},
 	}
 	if err := conn.WriteJSON(resp); err != nil {
-		slog.Error("websocket write error", "error", err)
+		logx.Error(ctx, "websocket write error", "error", err)
 	}
 }

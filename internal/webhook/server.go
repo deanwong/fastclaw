@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 // AgentHandler processes messages and returns responses.
@@ -32,9 +32,9 @@ type WebhookRequest struct {
 
 // WebhookResponse is the JSON response returned to webhook callers.
 type WebhookResponse struct {
-	OK      bool   `json:"ok"`
-	Reply   string `json:"reply,omitempty"`
-	Error   string `json:"error,omitempty"`
+	OK    bool   `json:"ok"`
+	Reply string `json:"reply,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 // Server is the webhook HTTP server.
@@ -136,7 +136,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		PeerKind:    "dm",
 	}
 
-	slog.Info("webhook received",
+	logx.Info(r.Context(), "webhook received",
 		"agent", req.AgentID,
 		"channel", channel,
 		"chat_id", chatID,
@@ -144,7 +144,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 
 	reply, err := s.handler.HandleMessage(r.Context(), req.AgentID, msg)
 	if err != nil {
-		slog.Error("webhook handler error", "agent", req.AgentID, "error", err)
+		logx.Error(r.Context(), "webhook handler error", "agent", req.AgentID, "error", err)
 		writeJSON(w, http.StatusInternalServerError, WebhookResponse{Error: err.Error()})
 		return
 	}
@@ -170,7 +170,7 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 		srv.Close()
 	}()
 
-	slog.Info("webhook server started", "addr", addr, "path", s.path)
+	logx.Info(ctx, "webhook server started", "addr", addr, "path", s.path)
 	err := srv.ListenAndServe()
 	if err == http.ErrServerClosed {
 		return nil

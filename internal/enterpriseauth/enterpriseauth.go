@@ -7,13 +7,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/scope"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 	"github.com/fastclaw-ai/fastclaw/internal/users"
@@ -257,7 +257,7 @@ func logResolvedWorkcode(req *http.Request, headerName, workcode string) {
 	if !shouldLogResolvedWorkcode(key, time.Now()) {
 		return
 	}
-	slog.Info("enterprise auth workcode resolved", resolverLogAttrs(req, headerName, workcode)...)
+	logx.Info(req.Context(), "enterprise auth workcode resolved", resolverLogAttrs(req, headerName, workcode)...)
 }
 
 func shouldLogResolvedWorkcode(key string, now time.Time) bool {

@@ -3,10 +3,10 @@ package agent
 import (
 	"context"
 	"errors"
-	"log/slog"
 
 	"github.com/fastclaw-ai/fastclaw/internal/agent/goal"
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 // NewTokenAccountingHook returns an AfterModelCall hook that folds
@@ -62,7 +62,7 @@ func NewTokenAccountingHook(st goal.Store, mb *bus.MessageBus, agentID string) H
 			return
 		}
 		if err != nil {
-			slog.Warn("goal accounting: load goal failed",
+			logx.Warn(ctx, "goal accounting: load goal failed",
 				"agent", agentID, "session_key", hc.GoalSessionKey, "error", err)
 			return
 		}
@@ -82,18 +82,18 @@ func NewTokenAccountingHook(st goal.Store, mb *bus.MessageBus, agentID string) H
 		}
 
 		if err := st.UpdateGoal(ctx, g); err != nil {
-			slog.Warn("goal accounting: persist failed",
+			logx.Warn(ctx, "goal accounting: persist failed",
 				"agent", agentID, "session_key", hc.GoalSessionKey,
 				"delta", delta, "exhausted", exhausted, "error", err)
 			return
 		}
 		if exhausted {
-			slog.Info("goal budget exhausted",
+			logx.Info(ctx, "goal budget exhausted",
 				"agent", agentID, "session_key", hc.GoalSessionKey,
 				"tokens_used", g.TokensUsed, "token_budget", *g.TokenBudget)
 			prompt := goal.BudgetLimitPrompt(g)
 			if !goal.Publish(mb, g, prompt) {
-				slog.Warn("goal accounting: bus full, budget_limit prompt dropped",
+				logx.Warn(ctx, "goal accounting: bus full, budget_limit prompt dropped",
 					"agent", agentID, "session_key", hc.GoalSessionKey)
 			}
 		}
