@@ -53,6 +53,7 @@ type LifecyclePool struct {
 	// to produce files the agent later reads via read_file.
 	workspace workspace.Store
 	runtime   *dockerRuntimeManager
+	gcWorker  *dockerRuntimeGCWorker
 
 	stopCh chan struct{}
 	done   chan struct{}
@@ -105,6 +106,7 @@ func (p *LifecyclePool) SetWorkspace(ws workspace.Store) {
 	}
 	if pool, ok := p.inner.(*DockerExecutorPool); ok {
 		p.runtime = pool.runtime
+		p.gcWorker = newDockerRuntimeGCWorker(pool.runtime)
 	}
 }
 
@@ -119,11 +121,21 @@ type runtimeManagedWorkspace interface {
 	managesWorkspaceHydration() bool
 }
 
+type syncSnapshotResult struct {
+	Attempted bool
+	Written   int
+	Deleted   int
+	Err       error
+}
+
 // Start the idle sweep goroutine. Safe to call multiple times; only the
 // first start actually kicks off the loop.
 func (p *LifecyclePool) Start() {
+	if p.gcWorker != nil {
+		p.gcWorker.Start()
+	}
 	if p.idleTTL <= 0 {
-		close(p.done) // nothing to do; keep Shutdown() cheap
+		close(p.done) // no idle sweeper; GC, if enabled, owns its own goroutine.
 		return
 	}
 	go p.loop()
@@ -207,18 +219,26 @@ func (p *LifecyclePool) flushIfSupported(sc sandboxScope) {
 // command failed before it could observe the expected path. Treating a missing
 // snapshot entry as a user delete would erase the durable catalog record for a
 // file the user just uploaded.
-func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Executor, cause string, allowDelete bool) {
+func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Executor, cause string, allowDelete bool) syncSnapshotResult {
+	result := syncSnapshotResult{}
 	if p.workspace == nil {
-		return
+		return result
 	}
 	snapper, ok := ex.(WorkspaceSnapshotter)
 	if !ok {
-		return
+		return result
 	}
+	result.Attempted = true
+	defer func() {
+		if p.runtime != nil {
+			_ = p.runtime.markSnapshotSync(sc.agentID, sc.projectID, sc.sessionID, time.Now(), result.Err)
+		}
+	}()
 	files, err := snapper.SnapshotWorkspace(ctx)
 	if err != nil {
 		logx.Warn(ctx, "sandbox sync: snapshot failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "error", err)
-		return
+		result.Err = err
+		return result
 	}
 	for path := range files {
 		if workspace.IsMaterializedInternalFile(path) {
@@ -228,6 +248,8 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 	if p.runtime != nil {
 		if err := p.runtime.clearTombstonesMissingFromSnapshot(sc.agentID, sc.projectID, sc.sessionID, files); err != nil {
 			logx.Warn(ctx, "sandbox sync: clear tombstones failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "error", err)
+			result.Err = err
+			return result
 		}
 	}
 
@@ -235,7 +257,7 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 	written := 0
 	for path, data := range files {
 		if p.runtime != nil {
-			if tombstone, ok, err := p.runtime.tombstoneFor(sc.agentID, sc.projectID, sc.sessionID, path); err == nil && ok && tombstone.TombstoneSize == int64(len(data)) {
+			if _, ok, err := p.runtime.tombstoneFor(sc.agentID, sc.projectID, sc.sessionID, path); err == nil && ok {
 				continue
 			}
 		}
@@ -244,17 +266,31 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 		// Content equality would be stricter but requires a full
 		// round-trip per file; size is usually enough.
 		if info, err := p.workspace.Stat(ctx, sc.agentID, sc.projectID, sc.sessionID, path); err == nil && info.Size == int64(len(data)) {
-			continue
+			needsUpload := false
+			if p.runtime != nil {
+				var runtimeErr error
+				needsUpload, runtimeErr = p.runtime.runtimeFileNeedsCatalogUpload(sc.agentID, sc.projectID, sc.sessionID, path, int64(len(data)))
+				if runtimeErr != nil {
+					logx.Warn(ctx, "sandbox sync: runtime state check failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", path, "error", runtimeErr)
+				}
+			}
+			if !needsUpload {
+				continue
+			}
 		}
 		if err := p.workspace.Put(ctx, sc.agentID, sc.projectID, sc.sessionID, path, bytesReader(data), int64(len(data)), ""); err != nil {
 			logx.Warn(ctx, "sandbox sync: put failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", path, "error", err)
+			if result.Err == nil {
+				result.Err = err
+			}
 			continue
 		}
 		if p.runtime != nil {
-			_ = p.runtime.noteSandboxWrite(sc.agentID, sc.projectID, sc.sessionID, path, int64(len(data)))
+			_ = p.runtime.markCatalogSynced(sc.agentID, sc.projectID, sc.sessionID, path, data)
 		}
 		written++
 	}
+	result.Written = written
 
 	// --- delete catalog entries for files removed from the sandbox ---
 	// SnapshotWorkspace only returns files that currently exist. Any
@@ -264,7 +300,6 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 	if allowDelete {
 		existing, listErr := p.workspace.List(ctx, sc.agentID, sc.projectID, sc.sessionID)
 		if listErr == nil {
-			deleted := 0
 			for _, obj := range existing {
 				if _, stillPresent := files[obj.Path]; !stillPresent {
 					if !p.catalogFileSafeToDelete(sc, obj) {
@@ -273,17 +308,22 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 					}
 					if err := p.workspace.Delete(ctx, sc.agentID, sc.projectID, sc.sessionID, obj.Path); err != nil {
 						logx.Warn(ctx, "sandbox sync: delete failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", obj.Path, "error", err)
+						if result.Err == nil {
+							result.Err = err
+						}
 						continue
 					}
 					if p.runtime != nil {
 						_ = p.runtime.removeRuntimePath(sc.agentID, sc.projectID, sc.sessionID, obj.Path)
 					}
-					deleted++
+					result.Deleted++
 				}
 			}
-			if deleted > 0 {
-				logx.Info(ctx, "sandbox sync: removed deleted files from catalog", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "files", deleted)
+			if result.Deleted > 0 {
+				logx.Info(ctx, "sandbox sync: removed deleted files from catalog", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "files", result.Deleted)
 			}
+		} else if result.Err == nil {
+			result.Err = listErr
 		}
 	} else {
 		deleted := 0
@@ -302,6 +342,7 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 	if written > 0 {
 		logx.Info(ctx, "sandbox synced to workspace store", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "files", written)
 	}
+	return result
 }
 
 // Get returns a lazy proxy: tool calls on it will fetch the underlying
@@ -349,6 +390,9 @@ func (p *LifecyclePool) CloseAll() {
 		close(p.stopCh)
 	}
 	<-p.done
+	if p.gcWorker != nil {
+		p.gcWorker.Stop()
+	}
 	p.mu.Lock()
 	scopes := make([]sandboxScope, 0, len(p.scopes))
 	for _, sc := range p.scopes {
@@ -542,6 +586,9 @@ func (l *lazyExecutor) Exec(ctx context.Context, command string, timeout time.Du
 	if _, ok := ex.(WorkspaceSnapshotter); ok {
 		l.pool.syncSnapshot(ctx, l.scope, ex, "post-exec", execErr == nil)
 	}
+	if l.pool.runtime != nil {
+		_ = l.pool.runtime.markUsed(l.scope.agentID, l.scope.projectID, l.scope.sessionID, time.Now())
+	}
 	return out, execErr
 }
 
@@ -550,7 +597,11 @@ func (l *lazyExecutor) ReadFile(ctx context.Context, path string) (string, error
 	if err != nil {
 		return "", err
 	}
-	return ex.ReadFile(ctx, path)
+	out, err := ex.ReadFile(ctx, path)
+	if l.pool.runtime != nil {
+		_ = l.pool.runtime.markUsed(l.scope.agentID, l.scope.projectID, l.scope.sessionID, time.Now())
+	}
+	return out, err
 }
 
 func (l *lazyExecutor) WriteFile(ctx context.Context, path, content string) (string, error) {
@@ -581,6 +632,9 @@ func (l *lazyExecutor) WriteFile(ctx context.Context, path, content string) (str
 			l.pool.mirrorSandboxWrite(ctx, l.scope, path, content)
 		}
 	}
+	if l.pool.runtime != nil {
+		_ = l.pool.runtime.markUsed(l.scope.agentID, l.scope.projectID, l.scope.sessionID, time.Now())
+	}
 	return out, writeErr
 }
 
@@ -609,7 +663,7 @@ func (p *LifecyclePool) mirrorSandboxWrite(ctx context.Context, sc sandboxScope,
 		return
 	}
 	if p.runtime != nil {
-		_ = p.runtime.noteSandboxWrite(sc.agentID, sc.projectID, sc.sessionID, key, int64(len(content)))
+		_ = p.runtime.markCatalogSynced(sc.agentID, sc.projectID, sc.sessionID, key, []byte(content))
 	}
 	logx.Debug(ctx, "sandbox synced to workspace store", "agent", sc.agentID, "session", sc.sessionID, "cause", "post-write", "path", key)
 }
@@ -619,7 +673,11 @@ func (l *lazyExecutor) ListDir(ctx context.Context, path string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	return ex.ListDir(ctx, path)
+	out, err := ex.ListDir(ctx, path)
+	if l.pool.runtime != nil {
+		_ = l.pool.runtime.markUsed(l.scope.agentID, l.scope.projectID, l.scope.sessionID, time.Now())
+	}
+	return out, err
 }
 
 // Close on a lazy proxy is a no-op — the underlying executor's lifetime is

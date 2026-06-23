@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -169,6 +170,129 @@ func (m *dockerRuntimeManager) tombstoneFor(agentID, projectID, sessionID, path 
 		return dockerRuntimeFileState{}, false, nil
 	}
 	return fileState, true, nil
+}
+
+func (m *dockerRuntimeManager) markUsed(agentID, projectID, sessionID string, when time.Time) error {
+	if m == nil {
+		return nil
+	}
+	view := m.runtimeView(agentID, projectID, sessionID)
+	unlock := m.lock(view)
+	defer unlock()
+	return updateDockerRuntimeState(m.resolver.runtimeStatePath(view), func(state *dockerRuntimeState) {
+		state.LastUsedAt = when.UTC()
+	})
+}
+
+func (m *dockerRuntimeManager) markSnapshotSync(agentID, projectID, sessionID string, when time.Time, syncErr error) error {
+	if m == nil {
+		return nil
+	}
+	view := m.runtimeView(agentID, projectID, sessionID)
+	unlock := m.lock(view)
+	defer unlock()
+	return updateDockerRuntimeState(m.resolver.runtimeStatePath(view), func(state *dockerRuntimeState) {
+		if syncErr != nil {
+			state.LastSyncError = syncErr.Error()
+			return
+		}
+		state.LastSnapshotSyncAt = when.UTC()
+		state.LastSyncError = ""
+	})
+}
+
+func (m *dockerRuntimeManager) runtimeFileNeedsCatalogUpload(agentID, projectID, sessionID, path string, size int64) (bool, error) {
+	if m == nil {
+		return false, nil
+	}
+	view := m.runtimeView(agentID, projectID, sessionID)
+	unlock := m.lock(view)
+	defer unlock()
+
+	state, _, err := loadDockerRuntimeState(m.resolver.runtimeStatePath(view))
+	if err != nil {
+		return true, err
+	}
+	if state == nil {
+		return true, nil
+	}
+	fileState, ok := state.Files[path]
+	if !ok {
+		return true, nil
+	}
+	if fileState.Source == dockerRuntimeFileSourceSandbox {
+		return true, nil
+	}
+	runtimePath := filepath.Join(m.resolver.runtimeRoot(view), filepath.FromSlash(path))
+	info, err := os.Stat(runtimePath)
+	if err != nil {
+		return true, err
+	}
+	if info.Size() != size {
+		return true, nil
+	}
+	return info.Size() != fileState.Size || info.ModTime().Unix() != fileState.ModTimeUnix, nil
+}
+
+func (m *dockerRuntimeManager) markCatalogSynced(agentID, projectID, sessionID, path string, data []byte) error {
+	if m == nil {
+		return nil
+	}
+	view := m.runtimeView(agentID, projectID, sessionID)
+	unlock := m.lock(view)
+	defer unlock()
+
+	statePath := m.resolver.runtimeStatePath(view)
+	runtimePath := filepath.Join(m.resolver.runtimeRoot(view), filepath.FromSlash(path))
+	state, _, err := loadDockerRuntimeState(statePath)
+	if err != nil {
+		return err
+	}
+	if state == nil {
+		state = &dockerRuntimeState{
+			ViewKind:   string(view.Kind),
+			AgentID:    view.AgentID,
+			ProjectID:  view.ProjectID,
+			SessionID:  view.SessionID,
+			ScopeTuple: runtimeScopeTuple(view),
+			Files:      make(map[string]dockerRuntimeFileState),
+		}
+	}
+	fileState := state.Files[path]
+	current, readErr := os.ReadFile(runtimePath)
+	if readErr == nil && !bytes.Equal(current, data) {
+		fileState.Source = dockerRuntimeFileSourceSandbox
+		fileState.Size = int64(len(current))
+		if info, statErr := os.Stat(runtimePath); statErr == nil {
+			fileState.ModTimeUnix = info.ModTime().Unix()
+		}
+		fileState.DeletedFromCatalog = false
+		fileState.DeletedAtRevision = 0
+		fileState.TombstoneSize = 0
+		fileState.TombstoneModTimeUnix = 0
+		state.Files[path] = fileState
+		return saveDockerRuntimeState(statePath, state)
+	}
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return readErr
+	}
+	fileState.Source = dockerRuntimeFileSourceCatalog
+	fileState.Size = int64(len(data))
+	if readErr == nil {
+		fileState.Size = int64(len(current))
+		if info, statErr := os.Stat(runtimePath); statErr == nil {
+			fileState.ModTimeUnix = info.ModTime().Unix()
+		}
+	} else {
+		fileState.ModTimeUnix = 0
+	}
+	fileState.CatalogRevision = state.LastCatalogRevision
+	fileState.DeletedFromCatalog = false
+	fileState.DeletedAtRevision = 0
+	fileState.TombstoneSize = 0
+	fileState.TombstoneModTimeUnix = 0
+	state.Files[path] = fileState
+	return saveDockerRuntimeState(statePath, state)
 }
 
 func (m *dockerRuntimeManager) noteSandboxWrite(agentID, projectID, sessionID, path string, size int64) error {
@@ -406,6 +530,7 @@ func (m *dockerRuntimeManager) reconcileRuntimeRoot(ctx context.Context, view wo
 
 	state.LastCatalogRevision = revision
 	state.LastCatalogWatermark = rev.Watermark.UTC()
+	state.LastUsedAt = time.Now().UTC()
 	logx.Debug(ctx, "docker runtime reconcile complete",
 		"view_kind", view.Kind,
 		"agent", view.AgentID,

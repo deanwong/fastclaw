@@ -48,7 +48,22 @@ type dockerRuntimeState struct {
 	ScopeTuple           string                            `json:"scope_tuple"`
 	LastCatalogRevision  int64                             `json:"last_catalog_revision"`
 	LastCatalogWatermark time.Time                         `json:"last_catalog_watermark"`
+	LastUsedAt           time.Time                         `json:"last_used_at"`
+	LastSnapshotSyncAt   time.Time                         `json:"last_snapshot_sync_at"`
+	LastSyncError        string                            `json:"last_sync_error,omitempty"`
 	Files                map[string]dockerRuntimeFileState `json:"files"`
+}
+
+func (s *dockerRuntimeState) viewRef() workspace2.ViewRef {
+	if s == nil {
+		return workspace2.ViewRef{}
+	}
+	return workspace2.ViewRef{
+		Kind:      workspace2.ViewKind(s.ViewKind),
+		AgentID:   s.AgentID,
+		ProjectID: s.ProjectID,
+		SessionID: s.SessionID,
+	}
 }
 
 type dockerRuntimeResolver struct {
@@ -66,6 +81,12 @@ func newDockerRuntimeResolver(home string) dockerRuntimeResolver {
 func (r dockerRuntimeResolver) runtimeRoot(view workspace2.ViewRef) string {
 	parts := append([]string{r.root, "docker"}, runtimeRelativePath(view)...)
 	return filepath.Join(parts...)
+}
+
+func (r dockerRuntimeResolver) ownsRuntimeRoot(path string) bool {
+	root := cleanPath(filepath.Join(r.root, "docker"))
+	target := cleanPath(path)
+	return target != "" && (target == root || strings.HasPrefix(target, root+string(filepath.Separator)))
 }
 
 func (r dockerRuntimeResolver) runtimeStatePath(view workspace2.ViewRef) string {
@@ -163,6 +184,18 @@ func saveDockerRuntimeState(path string, state *dockerRuntimeState) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+func updateDockerRuntimeState(path string, fn func(*dockerRuntimeState)) error {
+	state, _, err := loadDockerRuntimeState(path)
+	if err != nil {
+		return err
+	}
+	if state == nil {
+		return nil
+	}
+	fn(state)
+	return saveDockerRuntimeState(path, state)
 }
 
 func collectRegularFiles(root string) (map[string]os.FileInfo, error) {

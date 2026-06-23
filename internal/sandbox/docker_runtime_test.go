@@ -261,6 +261,142 @@ func TestDockerRuntimeManagerKeepsSandboxSourceOnCatalogConflict(t *testing.T) {
 	}
 }
 
+func TestDockerRuntimeManagerCatalogSyncedFileCanReconcileFromCatalog(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	t.Setenv(envFastclawWorkspaceRuntimeRoot, filepath.Join(root, "runtime"))
+
+	st := openSandboxTestCatalogStore(t, root)
+	blobStore := workspace2.NewLocalBlobStore(filepath.Join(root, "blobs"))
+	files := workspace2.NewFileService(st, blobStore)
+	mat := workspace2.NewMaterializer(filepath.Join(root, "materialized"), files)
+	files.SetSnapshotWorker(nil)
+	rt := &workspace2.WorkspaceRuntime{
+		Files:        files,
+		Store:        workspace2.NewCatalogBackedStore(files, mat),
+		Materializer: mat,
+	}
+	if _, err := files.Upload(ctx, workspace2.ScopeRef{Kind: workspace2.ScopeKindSession, AgentID: "agt", SessionID: "sess"}, "note.txt", []byte("catalog-v1"), "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := newDockerRuntimeManager(root, rt)
+	view := workspace2.ViewRef{Kind: workspace2.ViewKindSession, AgentID: "agt", SessionID: "sess"}
+	runtimeRoot, _, err := mgr.prepareRuntime(ctx, view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runtimeRoot, "note.txt"), []byte("sandbox-synced"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.noteSandboxWrite("agt", "", "sess", "note.txt", int64(len("sandbox-synced"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := files.Upload(ctx, workspace2.ScopeRef{Kind: workspace2.ScopeKindSession, AgentID: "agt", SessionID: "sess"}, "note.txt", []byte("sandbox-synced"), "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.markCatalogSynced("agt", "", "sess", "note.txt", []byte("sandbox-synced")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := files.Upload(ctx, workspace2.ScopeRef{Kind: workspace2.ScopeKindSession, AgentID: "agt", SessionID: "sess"}, "note.txt", []byte("catalog-v2"), "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.reconcileIfStale(ctx, view); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(runtimeRoot, "note.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "catalog-v2" {
+		t.Fatalf("catalog-synced file did not reconcile from catalog: %q", string(data))
+	}
+}
+
+func TestDockerRuntimeManagerSandboxSourceNeedsCatalogUploadEvenWithSameSize(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	t.Setenv(envFastclawWorkspaceRuntimeRoot, filepath.Join(root, "runtime"))
+
+	st := openSandboxTestCatalogStore(t, root)
+	blobStore := workspace2.NewLocalBlobStore(filepath.Join(root, "blobs"))
+	files := workspace2.NewFileService(st, blobStore)
+	mat := workspace2.NewMaterializer(filepath.Join(root, "materialized"), files)
+	files.SetSnapshotWorker(nil)
+	rt := &workspace2.WorkspaceRuntime{
+		Files:        files,
+		Store:        workspace2.NewCatalogBackedStore(files, mat),
+		Materializer: mat,
+	}
+	if _, err := files.Upload(ctx, workspace2.ScopeRef{Kind: workspace2.ScopeKindSession, AgentID: "agt", SessionID: "sess"}, "note.txt", []byte("input"), "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := newDockerRuntimeManager(root, rt)
+	view := workspace2.ViewRef{Kind: workspace2.ViewKindSession, AgentID: "agt", SessionID: "sess"}
+	runtimeRoot, _, err := mgr.prepareRuntime(ctx, view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runtimeRoot, "note.txt"), []byte("other"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.noteSandboxWrite("agt", "", "sess", "note.txt", int64(len("other"))); err != nil {
+		t.Fatal(err)
+	}
+
+	needsUpload, err := mgr.runtimeFileNeedsCatalogUpload("agt", "", "sess", "note.txt", int64(len("other")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !needsUpload {
+		t.Fatalf("sandbox-sourced same-size rewrite should still upload to catalog")
+	}
+}
+
+func TestDockerRuntimeManagerDoesNotMarkCatalogSyncedWhenRuntimeChanged(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	t.Setenv(envFastclawWorkspaceRuntimeRoot, filepath.Join(root, "runtime"))
+
+	st := openSandboxTestCatalogStore(t, root)
+	blobStore := workspace2.NewLocalBlobStore(filepath.Join(root, "blobs"))
+	files := workspace2.NewFileService(st, blobStore)
+	mat := workspace2.NewMaterializer(filepath.Join(root, "materialized"), files)
+	files.SetSnapshotWorker(nil)
+	rt := &workspace2.WorkspaceRuntime{
+		Files:        files,
+		Store:        workspace2.NewCatalogBackedStore(files, mat),
+		Materializer: mat,
+	}
+	if _, err := files.Upload(ctx, workspace2.ScopeRef{Kind: workspace2.ScopeKindSession, AgentID: "agt", SessionID: "sess"}, "note.txt", []byte("input"), "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := newDockerRuntimeManager(root, rt)
+	view := workspace2.ViewRef{Kind: workspace2.ViewKindSession, AgentID: "agt", SessionID: "sess"}
+	runtimeRoot, _, err := mgr.prepareRuntime(ctx, view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runtimeRoot, "note.txt"), []byte("newer-runtime"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.markCatalogSynced("agt", "", "sess", "note.txt", []byte("older-synced")); err != nil {
+		t.Fatal(err)
+	}
+
+	state, _, err := loadDockerRuntimeState(mgr.resolver.runtimeStatePath(view))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileState := state.Files["note.txt"]
+	if fileState.Source != dockerRuntimeFileSourceSandbox {
+		t.Fatalf("changed runtime file should remain sandbox-sourced, got %v", fileState.Source)
+	}
+}
+
 func openSandboxTestCatalogStore(t *testing.T, dir string) *workspace2.CatalogStore {
 	t.Helper()
 	dsn := "file:" + filepath.Join(dir, "workspace.db")
