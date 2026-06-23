@@ -1212,7 +1212,7 @@ export function ChatScreen() {
         )}
 
         {/* Input */}
-        <div className="shrink-0 px-4 pb-6 pt-2">
+        <div className="shrink-0 px-4 pb-6 pt-4">
           <div className="mx-auto max-w-4xl relative">
             {isReadOnlyChannel && (
               // The web compose path can't deliver into upstream IM
@@ -1371,7 +1371,7 @@ export function ChatScreen() {
                     }
                     disabled={composerDisabled}
                     rows={3}
-                    className="block w-full resize-none bg-transparent text-[15px] placeholder:text-muted-foreground/50 outline-none disabled:opacity-50"
+                    className="block w-full resize-none bg-transparent text-base placeholder:text-muted-foreground/50 outline-none disabled:opacity-50"
                     style={{ maxHeight: 240, minHeight: 72 }}
                   />
                   <div className="mt-2 flex items-center justify-between">
@@ -1459,7 +1459,7 @@ export function ChatScreen() {
                     }
                     disabled={composerDisabled}
                     rows={1}
-                    className="flex-1 resize-none bg-transparent text-[15px] leading-10 placeholder:text-muted-foreground/50 outline-none disabled:opacity-50"
+                    className="flex-1 resize-none bg-transparent text-base leading-10 placeholder:text-muted-foreground/50 outline-none disabled:opacity-50"
                     style={{ maxHeight: 200, minHeight: 40 }}
                   />
                   {sending ? (

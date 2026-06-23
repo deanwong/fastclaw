@@ -293,13 +293,45 @@
   .chat-md :not(pre) > code::after { @apply hidden; }
 
   /* Wipe typography's <pre> defaults (a hardcoded dark bg that buries Shiki's
-     theme); keep ad-hoc <pre>/<img> bounded. */
-  .chat-md pre { @apply !bg-transparent !text-inherit !p-0 !my-0 !rounded-none max-w-full overflow-x-auto; }
+     theme); keep ad-hoc <pre>/<img> bounded. Fix font size to 13px to match
+     the prose container density — prose-sm would otherwise scale it down to ~12px. */
+  .chat-md pre { @apply !bg-transparent !p-0 !my-0 !rounded-none !text-[13px] max-w-full overflow-x-auto; }
+  
+  /* OVERRIDE TAILWIND PROSE SO PLAIN TEXT ISN'T WASHED OUT (Light Grey) */
+  html:not(.dark) .chat-md pre,
+  html:not(.dark) .chat-md pre code,
+  html:not(.dark) .chat-md [data-streamdown="code-block"] code {
+    color: #24292e !important; /* github-light foreground */
+  }
+  
+  html.dark .chat-md pre,
+  html.dark .chat-md pre code,
+  html.dark .chat-md [data-streamdown="code-block"] code {
+    color: #e1e4e8 !important; /* github-dark foreground */
+  }
+  
+  /* Link CSS variables outputted by dual-theme Shiki so syntax highlighting works.
+     Shiki 3.x stores light-mode color in htmlStyle.color → streamdown maps it to
+     --sdm-c (not --shiki-light). Dark-mode color is stored in --shiki-dark. */
+  html:not(.dark) .chat-md [data-streamdown="code-block"] span {
+    color: var(--sdm-c, inherit);
+  }
+  html.dark .chat-md [data-streamdown="code-block"] span {
+    color: var(--shiki-dark, inherit);
+  }
   .chat-md img { @apply max-w-full h-auto; }
 
-  /* Code block — strip card, bound width, anchor the floating pill. */
+  /* Code block — strip card, bound width, anchor the floating pill.
+     Also override streamdown's inline `contentVisibility: "auto"` (which
+     collapses blocks to 200px outside the browser viewport). Combined with
+     Virtuoso's increaseViewportBy pre-render zone this causes the scroll
+     position to snap every time a code block enters the screen viewport and
+     re-expands to its real height — producing the high-frequency up/down
+     flicker. Forcing `content-visibility: visible` keeps the height stable
+     so Virtuoso never sees a surprise size change while the user scrolls. */
   .chat-md [data-streamdown="code-block"] {
     @apply !border-0 !bg-transparent !p-0 !rounded-none !min-w-0 !max-w-full !overflow-x-auto relative;
+    content-visibility: visible !important;
   }
   .chat-md [data-streamdown="code-block"] pre { @apply !max-w-full !min-w-0 !overflow-x-auto; }
   .chat-md [data-streamdown="code-block"] > div { @apply !min-w-0 !max-w-full; }

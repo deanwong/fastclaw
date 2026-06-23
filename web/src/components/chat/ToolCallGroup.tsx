@@ -33,7 +33,7 @@ export const ToolCallGroup = memo(function ToolCallGroup({ msg, agentId, session
     <>
       {/* Content before tools */}
       {msg.content && (
-        <div className="w-full rounded-[22px] rounded-bl-md bg-[#f1f3f4] px-4 py-3 ring-1 ring-border/50 dark:bg-muted">
+        <div className="w-full rounded-[22px] rounded-bl-md bg-[#f1f3f4] px-4 py-3.5 ring-1 ring-border/50 dark:bg-muted">
           <ChatMarkdown text={msg.content} agentId={agentId} sessionId={sessionId} />
         </div>
       )}
@@ -41,7 +41,7 @@ export const ToolCallGroup = memo(function ToolCallGroup({ msg, agentId, session
       <div className="rounded-lg border border-border bg-card/50 overflow-hidden">
           <button
             onClick={() => setGroupOpen(!groupOpen)}
-            className="flex w-full items-center gap-2 px-3 py-2 text-xs hover:bg-muted/50 transition-colors"
+            className="flex w-full items-center gap-2 px-3.5 py-2.5 text-[13px] hover:bg-muted/50 transition-colors"
           >
             {!allDone ? (
               <div className="h-5 w-5 shrink-0 rounded-full border-2 border-blue-500 border-t-transparent animate-spin" />
@@ -61,7 +61,7 @@ export const ToolCallGroup = memo(function ToolCallGroup({ msg, agentId, session
                 ? `Executed ${tools.length} tool${tools.length > 1 ? "s" : ""}`
                 : `Running tools (${doneCount}/${tools.length})...`}
             </span>
-            <span className="text-muted-foreground/60 text-[11px] flex-1 text-left truncate">
+            <span className="text-muted-foreground/60 text-xs flex-1 text-left truncate">
               {tools.map((tc) => tc.name).join(", ")}
             </span>
             {groupOpen ? (
@@ -77,7 +77,7 @@ export const ToolCallGroup = memo(function ToolCallGroup({ msg, agentId, session
                 <div key={tc.id} className="border-b border-border last:border-b-0">
                   <button
                     onClick={() => toggleTool(tc.id)}
-                    className="flex w-full items-center gap-2 px-3 py-1.5 text-xs hover:bg-muted/30 transition-colors"
+                    className="flex w-full items-center gap-2 px-3.5 py-2 text-[13px] hover:bg-muted/30 transition-colors"
                   >
                     {tc.result === undefined ? (
                       <div className="h-3 w-3 shrink-0 rounded-full border-2 border-blue-500/60 border-t-transparent animate-spin" />
@@ -94,7 +94,7 @@ export const ToolCallGroup = memo(function ToolCallGroup({ msg, agentId, session
                         sandbox
                       </span>
                     )}
-                    <span className="text-muted-foreground/50 font-mono truncate flex-1 text-left text-[11px]">
+                    <span className="text-muted-foreground/50 font-mono truncate flex-1 text-left text-xs">
                       {(() => {
                         try {
                           const args = JSON.parse(tc.arguments);
@@ -124,10 +124,10 @@ export const ToolCallGroup = memo(function ToolCallGroup({ msg, agentId, session
                     )}
                   </button>
                   {expandedTool[tc.id] && (
-                    <div className="px-3 py-2 space-y-2 bg-muted/20">
+                    <div className="px-3.5 py-3 space-y-2.5 bg-muted/20">
                       <div>
-                        <p className="text-[10px] font-medium text-muted-foreground uppercase mb-1">Input</p>
-                        <pre className="text-xs font-mono bg-muted/50 rounded p-2 overflow-x-auto whitespace-pre-wrap break-all max-h-40">
+                        <p className="text-[11px] font-semibold text-muted-foreground uppercase mb-1.5">Input</p>
+                        <pre className="text-[13px] leading-6 font-medium font-mono text-foreground bg-muted/50 rounded p-3 overflow-x-auto whitespace-pre-wrap break-all max-h-48">
                           {(() => {
                             try { return JSON.stringify(JSON.parse(tc.arguments), null, 2); }
                             catch { return tc.arguments; }
@@ -136,13 +136,13 @@ export const ToolCallGroup = memo(function ToolCallGroup({ msg, agentId, session
                       </div>
                       {tc.result != null ? (
                         <div>
-                          <p className="text-[10px] font-medium text-muted-foreground uppercase mb-1">Output</p>
-                          <pre className="text-xs font-mono bg-muted/50 rounded p-2 overflow-x-auto whitespace-pre-wrap break-all max-h-60">
+                          <p className="text-[11px] font-semibold text-muted-foreground uppercase mb-1.5">Output</p>
+                          <pre className="text-[13px] leading-6 font-medium font-mono text-foreground bg-muted/50 rounded p-3 overflow-x-auto whitespace-pre-wrap break-all max-h-72">
                             {tc.result.length > 2000 ? tc.result.slice(0, 2000) + "..." : tc.result}
                           </pre>
                         </div>
                       ) : tc.name === "delegate_task" && tc.id === activeDelegateId && subagentProgress ? (
-                        <div className="text-xs text-muted-foreground/80 italic">
+                        <div className="text-[13px] text-muted-foreground/80 italic">
                           {(() => {
                             const it = subagentProgress.iteration;
                             const mx = subagentProgress.max;
@@ -157,9 +157,9 @@ export const ToolCallGroup = memo(function ToolCallGroup({ msg, agentId, session
                           })()}
                         </div>
                       ) : tc.name === "delegate_task" && tc.result == null && tc.id !== activeDelegateId ? (
-                        <p className="text-xs text-muted-foreground/60 italic">Queued (waiting on prior sub-agent)…</p>
+                        <p className="text-[13px] text-muted-foreground/60 italic">Queued (waiting on prior sub-agent)…</p>
                       ) : (
-                        <p className="text-xs text-muted-foreground/60 italic">Executing...</p>
+                        <p className="text-[13px] text-muted-foreground/60 italic">Executing...</p>
                       )}
                     </div>
                   )}
@@ -171,11 +171,11 @@ export const ToolCallGroup = memo(function ToolCallGroup({ msg, agentId, session
       </>
     );
   if (nested) {
-    return <div className="space-y-2">{inner}</div>;
+    return <div className="space-y-3">{inner}</div>;
   }
   return (
     <div className="flex justify-start">
-      <div className="w-full max-w-none space-y-2">{inner}</div>
+      <div className="w-full max-w-none space-y-3">{inner}</div>
     </div>
   );
 });
@@ -212,7 +212,7 @@ export const ToolRoundsBundle = memo(function ToolRoundsBundle({
         <div className="rounded-lg border border-border bg-card/50 overflow-hidden">
           <button
             onClick={() => setOpen(!open)}
-            className="flex w-full items-center gap-2 px-3 py-2 text-xs hover:bg-muted/50 transition-colors"
+            className="flex w-full items-center gap-2 px-3.5 py-2.5 text-[13px] hover:bg-muted/50 transition-colors"
           >
             {!allDone ? (
               <div className="h-3.5 w-3.5 shrink-0 rounded-full border-2 border-blue-500 border-t-transparent animate-spin" />
@@ -232,7 +232,7 @@ export const ToolRoundsBundle = memo(function ToolRoundsBundle({
             )}
           </button>
           {open && (
-            <div className="border-t border-border p-2 space-y-1.5 bg-background/30">
+            <div className="border-t border-border p-2.5 space-y-2 bg-background/30">
               {rounds.map((round, idx) => (
                 <ToolCallGroup
                   key={round.id || idx}
@@ -284,4 +284,3 @@ const LANG_MAP: Record<string, string> = {
   css: "css",
   sql: "sql",
 };
-

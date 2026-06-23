@@ -289,7 +289,7 @@ export const ChatMessageList = memo(function ChatMessageList({
             />
           ));
         return (
-          <div className="flex w-full justify-center px-4 py-1 min-w-0">
+          <div className="flex w-full justify-center px-4 py-2.5 min-w-0">
             <div className="w-full max-w-3xl min-w-0">
               {rounds.length === 1 ? (
                 <ToolCallGroup
@@ -322,7 +322,7 @@ export const ChatMessageList = memo(function ChatMessageList({
           metadata: isLast ? msg.metadata : undefined,
         };
         return (
-          <div className="py-1.5">
+          <div className="py-0">
             <ChatMessageBubble
               msg={syntheticMsg}
               agentId={agentId}
@@ -442,9 +442,6 @@ export const ChatMessageList = memo(function ChatMessageList({
       atBottomStateChange={(atBottom) => {
         stickToBottomRef.current = atBottom;
       }}
-      totalListHeightChanged={() => {
-        scheduleScrollToBottom(false);
-      }}
       /**
        * Header: indicate the top of the conversation.
        * Footer: typing indicator shown while a turn is in-flight.
@@ -459,30 +456,34 @@ export const ChatMessageList = memo(function ChatMessageList({
             </div>
           </div>
         ),
-        Footer: sending
-          ? () => (
-              <div className="flex w-full justify-center px-4 pb-3 pt-1 min-w-0">
-                <div className="w-full max-w-3xl min-w-0">
-                  <div className="flex w-full justify-start">
-                    <div className="flex items-center gap-1">
-                      <span
-                        className="typing-dot inline-block h-1.5 w-1.5 rounded-full bg-foreground/30"
-                        style={{ animationDelay: "0ms" }}
-                      />
-                      <span
-                        className="typing-dot inline-block h-1.5 w-1.5 rounded-full bg-foreground/30"
-                        style={{ animationDelay: "200ms" }}
-                      />
-                      <span
-                        className="typing-dot inline-block h-1.5 w-1.5 rounded-full bg-foreground/30"
-                        style={{ animationDelay: "400ms" }}
-                      />
-                    </div>
+        Footer: () => (
+          <div className="flex w-full justify-center px-4 pb-10 pt-2 min-w-0">
+            <div className="w-full max-w-3xl min-w-0">
+              {sending && (
+                <div className="mb-8 flex w-full justify-start">
+                  <div
+                    className="flex h-8 items-center gap-1.5"
+                    aria-label="Assistant is responding"
+                  >
+                    <span
+                      className="typing-dot inline-block h-2 w-2 rounded-full bg-foreground/45"
+                      style={{ animationDelay: "0ms" }}
+                    />
+                    <span
+                      className="typing-dot inline-block h-2 w-2 rounded-full bg-foreground/45"
+                      style={{ animationDelay: "200ms" }}
+                    />
+                    <span
+                      className="typing-dot inline-block h-2 w-2 rounded-full bg-foreground/45"
+                      style={{ animationDelay: "400ms" }}
+                    />
                   </div>
                 </div>
-              </div>
-            )
-          : undefined,
+              )}
+              <div className={sending ? "h-12" : "h-10"} />
+            </div>
+          </div>
+        ),
       }}
       style={{ height: "100%" }}
       // Padding is handled inside each bubble (px-4).
