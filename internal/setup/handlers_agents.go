@@ -511,6 +511,11 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		// To clear all overrides for this agent, send pluginsReset:true.
 		Plugins      map[string]bool `json:"plugins,omitempty"`
 		PluginsReset bool            `json:"pluginsReset,omitempty"`
+		// MCP servers are stored in agents.config with whole-map replace
+		// semantics. Pointer distinguishes "omitted" from an explicit {}
+		// clear request.
+		MCPServers      *map[string]config.MCPServerConfig `json:"mcpServers,omitempty"`
+		MCPServersReset bool                               `json:"mcpServersReset,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -563,6 +568,16 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 			delete(rec.Config, "shareModelConfig")
 		} else {
 			rec.Config["shareModelConfig"] = false
+		}
+	}
+	if req.MCPServersReset || req.MCPServers != nil {
+		if rec.Config == nil {
+			rec.Config = map[string]interface{}{}
+		}
+		if req.MCPServersReset || req.MCPServers == nil || len(*req.MCPServers) == 0 {
+			delete(rec.Config, "mcpServers")
+		} else {
+			rec.Config["mcpServers"] = *req.MCPServers
 		}
 	}
 	if err := s.dataStore.SaveAgent(r.Context(), rec); err != nil {
