@@ -158,6 +158,9 @@ type WorkspaceRuntime struct {
 }
 
 func NewRuntime(st store.Store, blobStore BlobStore, materializedRoot string) (*WorkspaceRuntime, error) {
+	if err := ConfigurePersistencePolicy(context.Background(), st); err != nil {
+		return nil, err
+	}
 	catalog, err := NewCatalogStore(st)
 	if err != nil {
 		return nil, err

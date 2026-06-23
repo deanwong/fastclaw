@@ -77,11 +77,15 @@ func (m *Materializer) materializeFromCatalog(ctx context.Context, view ViewRef,
 	}
 	defer os.RemoveAll(tmpRoot)
 	for _, file := range files {
+		rel := materializedPathForFile(&file, view)
+		if !ShouldPersistPathToCatalog(rel) {
+			continue
+		}
 		rc, err := m.openByRecord(ctx, &file)
 		if err != nil {
 			return err
 		}
-		target := filepath.Join(tmpRoot, filepath.FromSlash(materializedPathForFile(&file, view)))
+		target := filepath.Join(tmpRoot, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			rc.Close()
 			return err
@@ -237,10 +241,16 @@ func tarGzipDir(root string) ([]byte, error) {
 		if rel == "." {
 			return nil
 		}
-		if IsMaterializedInternalFile(rel) {
+		name := filepath.ToSlash(rel)
+		if !ShouldPersistPathToCatalog(name) {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
 			return nil
 		}
-		name := filepath.ToSlash(rel)
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
 		hdr, err := tar.FileInfoHeader(info, "")
 		if err != nil {
 			return err
@@ -302,6 +312,9 @@ func untarGzipToDir(r io.Reader, root string) error {
 		}
 		if err != nil {
 			return err
+		}
+		if !ShouldPersistPathToCatalog(hdr.Name) {
+			continue
 		}
 		target := filepath.Join(root, filepath.FromSlash(hdr.Name))
 		absTarget, err := filepath.Abs(target)

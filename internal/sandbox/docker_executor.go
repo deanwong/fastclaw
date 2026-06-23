@@ -158,15 +158,25 @@ func (d *DockerExecutor) SnapshotWorkspace(ctx context.Context) (map[string][]by
 			}
 			return walkErr
 		}
-		if entry.IsDir() {
-			return nil
-		}
 		rel, err := filepath.Rel(root, p)
 		if err != nil {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if workspace2.IsMaterializedInternalFile(rel) {
+		if entry.IsDir() {
+			if rel != "." && shouldSkipWorkspaceSnapshotPath(rel) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !workspace2.ShouldPersistPathToCatalog(rel) {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
 			return nil
 		}
 		data, err := os.ReadFile(p)

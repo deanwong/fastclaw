@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/logx"
@@ -239,7 +240,12 @@ func walkRuntimeFiles(root string, visit func(path, absPath string, info os.File
 			return walkErr
 		}
 		if entry.IsDir() {
-			if entry.Name() == ".fastclaw-conflicts" {
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			rel = filepath.ToSlash(rel)
+			if rel != "." && (workspace2.IsRuntimeOnlyPath(rel) || strings.HasPrefix(rel, ".fastclaw-conflicts/")) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -249,7 +255,7 @@ func walkRuntimeFiles(root string, visit func(path, absPath string, info os.File
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if workspace2.IsMaterializedInternalFile(rel) {
+		if !workspace2.ShouldPersistPathToCatalog(rel) {
 			return nil
 		}
 		info, err := entry.Info()

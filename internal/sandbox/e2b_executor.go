@@ -356,15 +356,21 @@ func (b *tarBundle) addLocalDir(localRoot, sandboxPrefix string) (int, error) {
 		if err != nil {
 			return err
 		}
+		rel, err := filepath.Rel(localRoot, p)
+		if err != nil {
+			return err
+		}
+		if strings.Trim(sandboxPrefix, "/") == "workspace" && workspace.IsRuntimeOnlyPath(rel) {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if info.IsDir() {
 			return nil
 		}
 		if !info.Mode().IsRegular() {
 			return nil
-		}
-		rel, err := filepath.Rel(localRoot, p)
-		if err != nil {
-			return err
 		}
 		data, err := os.ReadFile(p)
 		if err != nil {
@@ -769,7 +775,7 @@ func (e *E2BExecutor) SnapshotWorkspace(ctx context.Context) (map[string][]byte,
 		if name == "" {
 			continue
 		}
-		if workspace.IsMaterializedInternalFile(name) {
+		if !workspace.ShouldPersistPathToCatalog(name) {
 			continue
 		}
 		// Skip macOS resource forks (`._foo`) in case anyone ever runs

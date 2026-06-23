@@ -210,15 +210,21 @@ func collectRegularFiles(root string) (map[string]os.FileInfo, error) {
 		if walkErr != nil {
 			return walkErr
 		}
-		if info.IsDir() {
-			return nil
-		}
 		rel, err := filepath.Rel(root, path)
 		if err != nil {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if workspace2.IsMaterializedInternalFile(rel) || strings.HasPrefix(rel, ".fastclaw-conflicts/") {
+		if info.IsDir() {
+			if rel != "." && (workspace2.IsRuntimeOnlyPath(rel) || strings.HasPrefix(rel, ".fastclaw-conflicts/")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		if !workspace2.ShouldPersistPathToCatalog(rel) || strings.HasPrefix(rel, ".fastclaw-conflicts/") {
 			return nil
 		}
 		files[rel] = info

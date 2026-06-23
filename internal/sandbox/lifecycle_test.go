@@ -675,6 +675,43 @@ func TestLifecycle_SyncSnapshotSkipsInternalMaterializedFiles(t *testing.T) {
 	}
 }
 
+func TestLifecycle_SyncSnapshotSkipsDependencyAndCachePaths(t *testing.T) {
+	ws := newFakeWorkspace()
+	files := map[string][]byte{
+		"node_modules/pkg/index.js":        []byte("dependency"),
+		"nested/node_modules/pkg/index.js": []byte("nested dependency"),
+		".next/cache/file":                 []byte("next cache"),
+		".git/config":                      []byte("git config"),
+		".yarn/cache/pkg.zip":              []byte("yarn cache"),
+		"src/index.ts":                     []byte("source"),
+		"dist/app.js":                      []byte("artifact"),
+	}
+	pool := newSnappingPool(files)
+
+	lp := NewLifecyclePool(pool, 0, 0)
+	lp.SetWorkspace(ws)
+
+	ex, _ := lp.Get(context.Background(), "erin", "", "session-1")
+	ex.Exec(context.Background(), "npm test", time.Second)
+
+	for _, path := range []string{"src/index.ts", "dist/app.js"} {
+		if _, err := ws.Get(context.Background(), "erin", "", "session-1", path); err != nil {
+			t.Fatalf("expected %q in store: %v", path, err)
+		}
+	}
+	for _, path := range []string{
+		"node_modules/pkg/index.js",
+		"nested/node_modules/pkg/index.js",
+		".next/cache/file",
+		".git/config",
+		".yarn/cache/pkg.zip",
+	} {
+		if _, err := ws.Get(context.Background(), "erin", "", "session-1", path); err == nil {
+			t.Fatalf("dependency/cache file %q was synced into workspace store", path)
+		}
+	}
+}
+
 func TestLifecycle_FailedExecDoesNotDeleteMissingCatalogFiles(t *testing.T) {
 	ws := newFakeWorkspace()
 	const filename = "数智解决方案团队2023 Q1 OKR.pdf"

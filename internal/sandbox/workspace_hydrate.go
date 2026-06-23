@@ -39,6 +39,9 @@ func hydrateWorkspace(ctx context.Context, ws workspace.Store, ex Executor, agen
 		return result
 	}
 	for _, obj := range objs {
+		if !workspace.ShouldPersistPathToCatalog(obj.Path) {
+			continue
+		}
 		target := path.Join(sandboxRoot, obj.Path)
 		rc, getErr := ws.Get(ctx, agentID, projectID, sessionID, obj.Path)
 		if getErr != nil {

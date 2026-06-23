@@ -790,6 +790,7 @@ var systemSettingNamespaces = []string{
 	"privacy",
 	"hooks",
 	"teams",
+	"workspace.persistence",
 }
 
 // settingKey resolves a CLI key to (namespace, path-into-data, scope).

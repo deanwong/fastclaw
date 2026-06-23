@@ -404,15 +404,21 @@ func (b *plainTarBundle) addLocalDir(localRoot, prefix string) (int, error) {
 		if err != nil {
 			return err
 		}
+		rel, err := filepath.Rel(localRoot, p)
+		if err != nil {
+			return err
+		}
+		if strings.Trim(prefix, "/") == "workspace" && workspace.IsRuntimeOnlyPath(rel) {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if info.IsDir() {
 			return nil
 		}
 		if !info.Mode().IsRegular() {
 			return nil
-		}
-		rel, err := filepath.Rel(localRoot, p)
-		if err != nil {
-			return err
 		}
 		data, err := os.ReadFile(p)
 		if err != nil {
@@ -786,7 +792,7 @@ func (e *BoxliteExecutor) SnapshotWorkspace(ctx context.Context) (map[string][]b
 		if name == "" {
 			continue
 		}
-		if workspace.IsMaterializedInternalFile(name) {
+		if !workspace.ShouldPersistPathToCatalog(name) {
 			continue
 		}
 		data, err := io.ReadAll(tr)

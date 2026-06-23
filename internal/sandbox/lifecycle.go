@@ -129,6 +129,8 @@ type syncSnapshotResult struct {
 	Err       error
 }
 
+const postExecSnapshotSyncTimeout = 120 * time.Second
+
 // Start the idle sweep goroutine. Safe to call multiple times; only the
 // first start actually kicks off the loop.
 func (p *LifecyclePool) Start() {
@@ -237,14 +239,26 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 			_ = p.runtime.markSnapshotSync(sc.agentID, sc.projectID, sc.sessionID, time.Now(), result.Err)
 		}
 	}()
+	existing, runtimeOnlyDeleted, listErr := p.cleanupRuntimeOnlyCatalogPaths(ctx, sc, cause)
+	result.Deleted += runtimeOnlyDeleted
+	if listErr != nil {
+		if result.Err == nil {
+			result.Err = listErr
+		}
+	} else if runtimeOnlyDeleted > 0 {
+		logx.Info(ctx, "sandbox sync: removed runtime-only files from catalog", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "files", runtimeOnlyDeleted)
+	}
+
 	files, err := snapper.SnapshotWorkspace(ctx)
 	if err != nil {
 		logx.Warn(ctx, "sandbox sync: snapshot failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "error", err)
-		result.Err = err
+		if result.Err == nil {
+			result.Err = err
+		}
 		return result
 	}
 	for path := range files {
-		if workspace.IsMaterializedInternalFile(path) {
+		if !workspace.ShouldPersistPathToCatalog(path) {
 			delete(files, path)
 		}
 	}
@@ -301,7 +315,6 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 	// inside the sandbox (e.g. `rm /workspace/my-docs/space-facts.md`).
 	// Without this step the workspace panel shows ghost entries forever.
 	if allowDelete {
-		existing, listErr := p.workspace.List(ctx, sc.agentID, sc.projectID, sc.sessionID)
 		if listErr == nil {
 			for _, obj := range existing {
 				if _, stillPresent := files[obj.Path]; !stillPresent {
@@ -330,7 +343,7 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 		}
 	} else {
 		deleted := 0
-		if existing, listErr := p.workspace.List(ctx, sc.agentID, sc.projectID, sc.sessionID); listErr == nil {
+		if listErr == nil {
 			for _, obj := range existing {
 				if _, stillPresent := files[obj.Path]; !stillPresent {
 					deleted++
@@ -346,6 +359,30 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 		logx.Info(ctx, "sandbox synced to workspace store", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "files", written)
 	}
 	return result
+}
+
+func (p *LifecyclePool) cleanupRuntimeOnlyCatalogPaths(ctx context.Context, sc sandboxScope, cause string) ([]workspace.ObjectInfo, int, error) {
+	existing, listErr := p.workspace.List(ctx, sc.agentID, sc.projectID, sc.sessionID)
+	if listErr != nil {
+		return nil, 0, listErr
+	}
+	persisted := existing[:0]
+	deleted := 0
+	for _, obj := range existing {
+		if workspace.ShouldPersistPathToCatalog(obj.Path) {
+			persisted = append(persisted, obj)
+			continue
+		}
+		if err := p.workspace.Delete(ctx, sc.agentID, sc.projectID, sc.sessionID, obj.Path); err != nil {
+			logx.Warn(ctx, "sandbox sync: delete runtime-only catalog path failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", obj.Path, "error", err)
+			return persisted, deleted, err
+		}
+		if p.runtime != nil {
+			_ = p.runtime.removeRuntimePath(sc.agentID, sc.projectID, sc.sessionID, obj.Path)
+		}
+		deleted++
+	}
+	return persisted, deleted, nil
 }
 
 // Get returns a lazy proxy: tool calls on it will fetch the underlying
@@ -587,7 +624,9 @@ func (l *lazyExecutor) Exec(ctx context.Context, command string, timeout time.Du
 	// covers both Docker (bind-mount walk) and E2B/Boxlite (tar-over-exec).
 	// Best-effort — never overrides the exec result.
 	if _, ok := ex.(WorkspaceSnapshotter); ok {
-		l.pool.syncSnapshot(ctx, l.scope, ex, "post-exec", execErr == nil)
+		syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postExecSnapshotSyncTimeout)
+		l.pool.syncSnapshot(syncCtx, l.scope, ex, "post-exec", execErr == nil)
+		cancel()
 	}
 	if l.pool.runtime != nil {
 		_ = l.pool.runtime.markUsed(l.scope.agentID, l.scope.projectID, l.scope.sessionID, time.Now())
