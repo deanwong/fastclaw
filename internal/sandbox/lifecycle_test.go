@@ -292,6 +292,26 @@ func (w *fakeWorkspace) SignedURL(ctx context.Context, agentID, projectID, sessi
 	return "", workspace.ErrSignedURLUnsupported
 }
 
+type blockingWorkspace struct {
+	*fakeWorkspace
+	enter chan string
+	block chan struct{}
+}
+
+func newBlockingWorkspace() *blockingWorkspace {
+	return &blockingWorkspace{
+		fakeWorkspace: newFakeWorkspace(),
+		enter:         make(chan string, 10),
+		block:         make(chan struct{}),
+	}
+}
+
+func (w *blockingWorkspace) Put(ctx context.Context, agentID, projectID, sessionID, p string, r io.Reader, size int64, contentType string) error {
+	w.enter <- p
+	<-w.block
+	return w.fakeWorkspace.Put(ctx, agentID, projectID, sessionID, p, r, size, contentType)
+}
+
 // scopeForKey collapses the (project, session) tuple to a single string
 // the test fakes can use as a map sub-key. Project wins so all chats in
 // one project share a slot, mirroring production scopeDir logic.
@@ -517,6 +537,65 @@ func TestLifecycle_FlushOnEvict(t *testing.T) {
 		if string(data) != string(want) {
 			t.Fatalf("flushed %q content mismatch: got %q want %q", path, data, want)
 		}
+	}
+}
+
+func TestLifecycle_WorkspaceSyncSerializesSameScopeWrites(t *testing.T) {
+	ws := newBlockingWorkspace()
+	lp := NewLifecyclePool(newFakePool(), 0, 0)
+	lp.SetWorkspace(ws)
+	sc := sandboxScope{agentID: "erin", sessionID: "session-1"}
+	snapshotter := &snapshottingExecutor{
+		files: map[string][]byte{
+			"snapshot.txt": []byte("from snapshot"),
+		},
+	}
+
+	snapshotDone := make(chan struct{})
+	go func() {
+		lp.syncSnapshot(context.Background(), sc, snapshotter, "post-exec", true)
+		close(snapshotDone)
+	}()
+
+	select {
+	case got := <-ws.enter:
+		if got != "snapshot.txt" {
+			t.Fatalf("first put path = %q, want snapshot.txt", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("snapshot put did not start")
+	}
+
+	mirrorDone := make(chan struct{})
+	go func() {
+		lp.mirrorSandboxWrite(context.Background(), sc, "/workspace/mirror.txt", "from mirror")
+		close(mirrorDone)
+	}()
+
+	select {
+	case got := <-ws.enter:
+		t.Fatalf("mirror put entered while snapshot put was blocked: %q", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(ws.block)
+	select {
+	case <-snapshotDone:
+	case <-time.After(time.Second):
+		t.Fatalf("snapshot sync did not finish")
+	}
+	select {
+	case got := <-ws.enter:
+		if got != "mirror.txt" {
+			t.Fatalf("second put path = %q, want mirror.txt", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("expected mirror put after snapshot released")
+	}
+	select {
+	case <-mirrorDone:
+	case <-time.After(time.Second):
+		t.Fatalf("mirror sync did not finish")
 	}
 }
 

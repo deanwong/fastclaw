@@ -52,6 +52,7 @@ type LifecyclePool struct {
 	// write_file tool calls (which already write through workspace.Store)
 	// to produce files the agent later reads via read_file.
 	workspace workspace.Store
+	syncLocks sync.Map // map[poolKey]*sync.Mutex
 	runtime   *dockerRuntimeManager
 	gcWorker  *dockerRuntimeGCWorker
 
@@ -224,6 +225,8 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 	if p.workspace == nil {
 		return result
 	}
+	unlock := p.lockWorkspaceSync(sc)
+	defer unlock()
 	snapper, ok := ex.(WorkspaceSnapshotter)
 	if !ok {
 		return result
@@ -647,6 +650,8 @@ func (p *LifecyclePool) mirrorSandboxWrite(ctx context.Context, sc sandboxScope,
 	if p.workspace == nil {
 		return
 	}
+	unlock := p.lockWorkspaceSync(sc)
+	defer unlock()
 	const prefix = "/workspace/"
 	if !strings.HasPrefix(sandboxPath, prefix) {
 		return
@@ -666,6 +671,14 @@ func (p *LifecyclePool) mirrorSandboxWrite(ctx context.Context, sc sandboxScope,
 		_ = p.runtime.markCatalogSynced(sc.agentID, sc.projectID, sc.sessionID, key, []byte(content))
 	}
 	logx.Debug(ctx, "sandbox synced to workspace store", "agent", sc.agentID, "session", sc.sessionID, "cause", "post-write", "path", key)
+}
+
+func (p *LifecyclePool) lockWorkspaceSync(sc sandboxScope) func() {
+	key := poolKey(sc.agentID, sc.projectID, sc.sessionID)
+	muAny, _ := p.syncLocks.LoadOrStore(key, &sync.Mutex{})
+	mu := muAny.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 func (l *lazyExecutor) ListDir(ctx context.Context, path string) (string, error) {
