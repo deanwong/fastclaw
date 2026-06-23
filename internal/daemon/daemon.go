@@ -19,18 +19,14 @@ const (
 	defaultLogRotateBackups  = 5
 )
 
-// Paths returns the daemon directory paths under ~/.fastclaw.
+// Paths returns the daemon directory paths under FASTCLAW_HOME.
 func Paths() (pidFile, logFile, logDir string, err error) {
-	// Daemon management commands may call Paths before the gateway boot path,
-	// so load dotenv-backed FASTCLAW_* values here as well.
-	_ = config.LoadEnv()
-	home, err := os.UserHomeDir()
+	home, err := config.HomeDir()
 	if err != nil {
 		return "", "", "", err
 	}
-	base := filepath.Join(home, ".fastclaw")
-	pidFile = filepath.Join(base, "fastclaw.pid")
-	logFile = resolveLogFile(base)
+	pidFile = filepath.Join(home, "fastclaw.pid")
+	logFile = resolveLogFile(home)
 	logDir = filepath.Dir(logFile)
 	return
 }
