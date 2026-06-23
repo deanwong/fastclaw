@@ -58,6 +58,17 @@ export interface AgentUpdatePayload {
   autoPersistReset?: boolean;
   plugins?: Record<string, boolean>;
   pluginsReset?: boolean;
+  mcpServers?: Record<string, MCPServerConfig>;
+  mcpServersReset?: boolean;
+}
+
+export interface MCPServerConfig {
+  type: "http" | "stdio";
+  url?: string;
+  headers?: Record<string, string>;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
 }
 
 export interface AgentFileConfig {
@@ -68,6 +79,7 @@ export interface AgentFileConfig {
   workspace?: string;
   skills?: AgentSkillsConfig;
   providers?: Record<string, ProviderData>;
+  mcpServers?: Record<string, MCPServerConfig>;
 }
 
 export interface AgentACLItem {
