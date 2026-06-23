@@ -12,6 +12,7 @@ export interface ChatHistoryMessage {
   toolCallId?: string;
   metadata?: ToolResultMetadata;
   imageUrls?: string[];
+  timestamp?: number;
   senderName?: string;
   senderAvatarUrl?: string;
   senderId?: string;

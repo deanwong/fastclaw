@@ -321,9 +321,17 @@
   }
   .chat-md img { @apply max-w-full h-auto; }
 
-  /* Code block — strip card, bound width, anchor the floating pill. */
+  /* Code block — strip card, bound width, anchor the floating pill.
+     Also override streamdown's inline `contentVisibility: "auto"` (which
+     collapses blocks to 200px outside the browser viewport). Combined with
+     Virtuoso's increaseViewportBy pre-render zone this causes the scroll
+     position to snap every time a code block enters the screen viewport and
+     re-expands to its real height — producing the high-frequency up/down
+     flicker. Forcing `content-visibility: visible` keeps the height stable
+     so Virtuoso never sees a surprise size change while the user scrolls. */
   .chat-md [data-streamdown="code-block"] {
     @apply !border-0 !bg-transparent !p-0 !rounded-none !min-w-0 !max-w-full !overflow-x-auto relative;
+    content-visibility: visible !important;
   }
   .chat-md [data-streamdown="code-block"] pre { @apply !max-w-full !min-w-0 !overflow-x-auto; }
   .chat-md [data-streamdown="code-block"] > div { @apply !min-w-0 !max-w-full; }

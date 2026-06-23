@@ -279,6 +279,9 @@ func providerMessageFromStored(m store.SessionMessage) provider.Message {
 		RawAssistant: m.RawAssistant,
 		Origin:       m.Origin,
 	}
+	if !m.Timestamp.IsZero() {
+		out.Timestamp = m.Timestamp.UnixMilli()
+	}
 	if m.ToolCalls != nil {
 		if raw, err := json.Marshal(m.ToolCalls); err == nil {
 			var tcs []provider.ToolCall

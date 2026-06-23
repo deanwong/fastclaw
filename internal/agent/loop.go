@@ -1099,6 +1099,9 @@ func (a *Agent) WebChatHistory(sessionId string) []map[string]any {
 				continue
 			}
 			entry := map[string]any{"role": "user", "content": text}
+			if m.Timestamp > 0 {
+				entry["timestamp"] = m.Timestamp
+			}
 			if len(imageURLs) > 0 {
 				entry["imageUrls"] = imageURLs
 			}
@@ -1117,6 +1120,9 @@ func (a *Agent) WebChatHistory(sessionId string) []map[string]any {
 			history = append(history, entry)
 		case "assistant":
 			entry := map[string]any{"role": "assistant"}
+			if m.Timestamp > 0 {
+				entry["timestamp"] = m.Timestamp
+			}
 			if m.Content != "" {
 				entry["content"] = m.Content
 			}

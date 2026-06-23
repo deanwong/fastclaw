@@ -227,7 +227,7 @@ export function buildChatMessages(history: ChatHistoryMessage[]): ChatMessage[] 
             channel: h.senderChannel,
           }
         : undefined;
-      msgs.push({ id: `h-${i}`, role: "user", content: h.content || "", timestamp: 0, attachments, sender });
+      msgs.push({ id: `h-${i}`, role: "user", content: h.content || "", timestamp: h.timestamp ?? 0, attachments, sender });
       i++;
     } else if (h.role === "assistant" && h.toolCalls && h.toolCalls.length > 0) {
       // Group: assistant tool_calls + following tool results + final assistant content
@@ -266,7 +266,7 @@ export function buildChatMessages(history: ChatHistoryMessage[]): ChatMessage[] 
       // block; split, the model's actual answer stands as a first-class
       // reply.
       if (h.content) {
-        msgs.push({ id: `h-pre-${i}`, role: "agent", content: h.content, timestamp: 0, metadata: h.metadata });
+        msgs.push({ id: `h-pre-${i}`, role: "agent", content: h.content, timestamp: h.timestamp ?? 0, metadata: h.metadata });
       }
       msgs.push({
         id: `h-tool-${i}`,
@@ -287,11 +287,11 @@ export function buildChatMessages(history: ChatHistoryMessage[]): ChatMessage[] 
         history[i].content &&
         !(history[i].toolCalls && history[i].toolCalls!.length > 0)
       ) {
-        msgs.push({ id: `h-${i}`, role: "agent", content: history[i].content || "", timestamp: 0, metadata: history[i].metadata });
+        msgs.push({ id: `h-${i}`, role: "agent", content: history[i].content || "", timestamp: history[i].timestamp ?? 0, metadata: history[i].metadata });
         i++;
       }
     } else if (h.role === "assistant") {
-      msgs.push({ id: `h-${i}`, role: "agent", content: h.content || "", timestamp: 0, metadata: h.metadata });
+      msgs.push({ id: `h-${i}`, role: "agent", content: h.content || "", timestamp: h.timestamp ?? 0, metadata: h.metadata });
       i++;
     } else {
       i++; // skip unexpected
