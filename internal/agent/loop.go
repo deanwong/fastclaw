@@ -199,9 +199,8 @@ func (a *Agent) bindSession(ctx context.Context, ts *tools.TurnState, channel, c
 	}
 	ctx = tools.WithTurnState(ctx, ts)
 	if ctxWithUnitToken, err := a.withUnitTokenEnv(ctx); err != nil {
-		logx.Error(ctx, "sandbox unit token unavailable; exec will refuse host fallback",
+		logx.Error(ctx, "sandbox unit token unavailable; continuing without injected unit token",
 			"agent", a.name, "session", workspaceSessionID, "error", err)
-		return ts
 	} else {
 		ctx = ctxWithUnitToken
 	}

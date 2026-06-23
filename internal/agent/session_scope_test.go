@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
+	"github.com/fastclaw-ai/fastclaw/internal/config"
+	"github.com/fastclaw-ai/fastclaw/internal/sandbox"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
@@ -33,9 +35,69 @@ func TestBindSessionUsesSessionKeyForWorkspaceAndChatIDForRouting(t *testing.T) 
 	}
 }
 
+func TestBindSessionContinuesWhenUnitTokenUnavailable(t *testing.T) {
+	pool := &fakeExecutorPool{executor: &fakeExecutor{}}
+	client, err := newUnitTokenClient(config.UnitTokenCfg{
+		Enabled:         true,
+		Endpoint:        "http://127.0.0.1:1",
+		PermissionSetID: "153",
+		ScenarioKey:     "sk-123abc",
+	})
+	if err != nil {
+		t.Fatalf("newUnitTokenClient: %v", err)
+	}
+	ag := &Agent{
+		name:            "agent-1",
+		agentID:         "agent-1",
+		workspacePath:   t.TempDir(),
+		workspaceStore:  &sessionScopeStore{},
+		sandboxPool:     pool,
+		registry:        tools.NewRegistry("", ""),
+		unitTokenClient: client,
+		enterpriseIdentityResolver: func(context.Context, string) (tools.EnterpriseIdentityContext, error) {
+			return tools.EnterpriseIdentityContext{
+				Found:      true,
+				Provider:   "corp_gateway",
+				ExternalID: "W001",
+			}, nil
+		},
+	}
+	ts := ag.bindSession(context.Background(), &tools.TurnState{
+		ChatterUserID: "u-001",
+	}, "web", "chat-1", "s-123", "")
+	if ts.Executor == nil {
+		t.Fatal("expected sandbox executor to be bound even when unit token is unavailable")
+	}
+}
+
 type sessionScopeStore struct {
 	localSessionID string
 }
+
+type fakeExecutor struct{}
+
+func (f *fakeExecutor) Exec(context.Context, string, time.Duration) (string, error) { return "", nil }
+func (f *fakeExecutor) ReadFile(context.Context, string) (string, error)            { return "", nil }
+func (f *fakeExecutor) WriteFile(context.Context, string, string) (string, error)   { return "", nil }
+func (f *fakeExecutor) ListDir(context.Context, string) (string, error)             { return "", nil }
+func (f *fakeExecutor) Backend() string                                             { return "fake" }
+func (f *fakeExecutor) Close() error                                                { return nil }
+
+type fakeExecutorPool struct {
+	executor sandbox.Executor
+	err      error
+}
+
+func (p *fakeExecutorPool) Get(context.Context, string, string, string) (sandbox.Executor, error) {
+	if p.err != nil {
+		return nil, p.err
+	}
+	return p.executor, nil
+}
+
+func (p *fakeExecutorPool) Release(string, string, string) error { return nil }
+func (p *fakeExecutorPool) CloseAll()                            {}
+func (p *fakeExecutorPool) Backend() string                      { return "fake" }
 
 func (s *sessionScopeStore) Put(context.Context, string, string, string, string, io.Reader, int64, string) error {
 	return nil

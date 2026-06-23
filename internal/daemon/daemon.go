@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/fastclaw-ai/fastclaw/internal/config"
 )
 
 const (
@@ -19,6 +21,9 @@ const (
 
 // Paths returns the daemon directory paths under ~/.fastclaw.
 func Paths() (pidFile, logFile, logDir string, err error) {
+	// Daemon management commands may call Paths before the gateway boot path,
+	// so load dotenv-backed FASTCLAW_* values here as well.
+	_ = config.LoadEnv()
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", "", "", err
