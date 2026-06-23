@@ -181,7 +181,7 @@ through the dashboard or `fastclaw agents config`.
 | `FASTCLAW_BASE_PATH` | `/` | URL prefix for sub-path deployments, e.g. `/gru`. The same value must be set when building the web bundle and when running the gateway. |
 | `FASTCLAW_STORAGE_TYPE` | `sqlite` | `sqlite` or `postgres`. |
 | `FASTCLAW_STORAGE_DSN` | empty | Postgres DSN, e.g. `postgres://u:p@host:5432/db?sslmode=disable`. Empty = sqlite at `$FASTCLAW_HOME/fastclaw.db`. |
-| `FASTCLAW_STORAGE_AUTO_MIGRATE` | `true` | Apply schema migrations on boot. |
+| `FASTCLAW_STORAGE_AUTO_MIGRATE` | `true` | Apply schema migrations on boot. In production you can set this to `false` and run `fastclaw migrate-db` during deployment. |
 | `FASTCLAW_SANDBOX_ENABLED` | dashboard | Override the Settings → Runtime toggle. |
 | `FASTCLAW_SANDBOX_BACKEND` | dashboard | `docker` or `e2b`. |
 | `FASTCLAW_SANDBOX_IMAGE` | dashboard | Docker image (Docker backend) or template id (E2B). |

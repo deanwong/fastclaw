@@ -112,6 +112,7 @@ func main() {
 	rootCmd.AddCommand(agentsCmd())
 	rootCmd.AddCommand(enterpriseAuthCmd())
 	rootCmd.AddCommand(sessionCmd())
+	rootCmd.AddCommand(migrateDBCmd())
 	rootCmd.AddCommand(migrateChannelsCmd())
 
 	if err := rootCmd.Execute(); err != nil {
