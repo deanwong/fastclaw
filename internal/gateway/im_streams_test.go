@@ -82,7 +82,7 @@ func TestFinishIMStreamSendsFeishuAttachmentsAfterCardFinish(t *testing.T) {
 	}
 
 	ok := finishIMStream(context.Background(), streams, "done", []bus.MediaItem{
-		{Filename: "test.md", ContentType: "text/markdown", Bytes: []byte("hello")},
+		{Filename: "painting.png", ContentType: "image/png", Bytes: []byte("png data")},
 	})
 	if !ok {
 		t.Fatal("finishIMStream returned false")
@@ -121,7 +121,7 @@ func TestFinishIMStreamDoesNotFallbackWhenFeishuFinishFails(t *testing.T) {
 	}
 
 	ok := finishIMStream(context.Background(), streams, "done", []bus.MediaItem{
-		{Filename: "test.md", ContentType: "text/markdown", Bytes: []byte("hello")},
+		{Filename: "painting.png", ContentType: "image/png", Bytes: []byte("png data")},
 	})
 	if !ok {
 		t.Fatal("finishIMStream returned false; would trigger plain-text fallback")

@@ -106,43 +106,41 @@ func TestSplitMediaFromReplyDowngradesMissingWorkspaceImage(t *testing.T) {
 	}
 }
 
-func TestSplitMediaFromReplyAttachesMarkdownFileLink(t *testing.T) {
-	ws := mediaMemoryStore{files: map[string][]byte{"test.md": []byte("# hello")}}
+func TestSplitMediaFromReplyAttachesWorkspaceImageRef(t *testing.T) {
+	ws := mediaMemoryStore{files: map[string][]byte{"painting.png": []byte("png bytes")}}
 	text, items := splitMediaFromReply(context.Background(), ws, "agent", "", "session",
-		"已更新文件：[test.md](test.md)")
+		"看图：![painting](painting.png)")
 	if len(items) != 1 {
 		t.Fatalf("items = %d, want 1", len(items))
 	}
-	if items[0].Filename != "test.md" || string(items[0].Bytes) != "# hello" {
-		t.Fatalf("item = %#v, want test.md bytes", items[0])
+	if items[0].Filename != "painting.png" || string(items[0].Bytes) != "png bytes" {
+		t.Fatalf("item = %#v, want painting.png bytes", items[0])
 	}
-	if strings.Contains(text, "[test.md](test.md)") {
-		t.Fatalf("text still contains attached file link: %q", text)
+	if strings.Contains(text, "![painting](painting.png)") {
+		t.Fatalf("text still contains attached image ref: %q", text)
 	}
 }
 
-func TestSplitMediaFromReplyIgnoresProtocolLinks(t *testing.T) {
-	ws := mediaMemoryStore{files: map[string][]byte{"team@example.com": []byte("secret")}}
+func TestSplitMediaFromReplyIgnoresMarkdownFileLinks(t *testing.T) {
+	ws := mediaMemoryStore{files: map[string][]byte{"test.md": []byte("# hello")}}
 	text, items := splitMediaFromReply(context.Background(), ws, "agent", "", "session",
-		"联系：[team](mailto:team@example.com)")
+		"已更新文件：[test.md](test.md)")
 	if len(items) != 0 {
 		t.Fatalf("items = %d, want 0", len(items))
 	}
-	if !strings.Contains(text, "[team](mailto:team@example.com)") {
-		t.Fatalf("text = %q, want mailto link preserved", text)
+	if !strings.Contains(text, "[test.md](test.md)") {
+		t.Fatalf("text = %q, want file link preserved", text)
 	}
 }
 
-func TestExplicitAttachmentExtIncludesTextDeliverables(t *testing.T) {
-	for _, path := range []string{"test.md", "notes.txt", "data.csv", "result.json", "events.jsonl"} {
-		if !isExplicitAttachmentExt(path) {
-			t.Fatalf("%s should be explicit attachment", path)
-		}
+func TestSplitMediaFromReplySkipsImageSyntaxForNonImageFile(t *testing.T) {
+	ws := mediaMemoryStore{files: map[string][]byte{"test.md": []byte("# hello")}}
+	text, items := splitMediaFromReply(context.Background(), ws, "agent", "", "session",
+		"误写成图片：![test](test.md)")
+	if len(items) != 0 {
+		t.Fatalf("items = %d, want 0", len(items))
 	}
-}
-
-func TestWorkspaceFallbackDoesNotAutoShipMarkdownScratchpads(t *testing.T) {
-	if isShippableExt("todo.md") {
-		t.Fatal("todo.md should not be auto-shipped by workspace fallback")
+	if !strings.Contains(text, "[test](test.md)") {
+		t.Fatalf("text = %q, want non-image ref downgraded to link", text)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"mime"
+	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -416,14 +417,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		// much noise on multi-tool turns. Web UI subscribes to chat
 		// events directly via HandleWebChatStream and is unaffected.
 
-		// Record turn start. After ag.HandleMessage returns we list the
-		// workspace and attach every image whose ModTime >= turnStart —
-		// works regardless of whether the LLM's reply contains a usable
-		// markdown ref. Time-based is more robust than path-diff
-		// (pre-turn snapshot timing, store backends that don't preserve
-		// path stability, files overwritten in place, etc.).
 		task.Message = g.materializeInboundAttachments(ctx, ag, task.Message)
-		turnStart := time.Now()
 		sess := ag.Sessions().Get(task.Message.Channel, task.Message.AccountID, task.Message.ChatID, task.Message.ProjectID)
 		workspaceSessionKey := task.Message.ChatID
 		if sess != nil {
@@ -457,16 +451,6 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		// can upload as photos. The textual placeholders are stripped
 		// from the body so users don't see the raw `![](...)` syntax.
 		text, items := splitMediaFromReply(ctx, g.workspace.Store, task.AgentID, task.Message.ProjectID, workspaceSessionKey, reply)
-		// Workspace fallback: list the session's files and attach
-		// every image whose mtime falls in this turn's window. Catches
-		// the case where the LLM emits a broken data URL (with
-		// truncated base64 / literal "..." placeholders) but
-		// image-tool already saved the real file to /workspace. Dedupe
-		// by filename so we don't double-send anything
-		// splitMediaFromReply already resolved.
-		if len(items) == 0 {
-			items = appendRecentWorkspaceMedia(ctx, g.workspace.Store, task.AgentID, task.Message.ProjectID, workspaceSessionKey, turnStart, items)
-		}
 		if finishIMStream(ctx, imStreams, text, items) {
 			return reply, nil
 		}
@@ -780,29 +764,28 @@ func registerChannelsFromStore(st store.Store, mb *bus.MessageBus, chanMgr *chan
 	return nil
 }
 
-// markdownMediaRefRegex matches markdown image/file references. We keep
-// capture groups for marker, alt/label, and path so the helper below can
-// build MediaItems and strip only refs whose bytes were attached.
-var markdownMediaRefRegex = regexp.MustCompile(`(!?)\[([^\]]*)\]\(([^)]+)\)`)
+// imgRefRegex matches markdown image references `![alt](path)`. We keep
+// capture groups for both alt and path so the helper below can reuse them
+// when building MediaItems and stripping the marker from the chat body.
+var imgRefRegex = regexp.MustCompile(`!\[([^\]]*)\]\(([^)]+)\)`)
 
-// splitMediaFromReply pulls every local markdown media ref out of `reply` and
+// splitMediaFromReply pulls every local markdown image ref out of `reply` and
 // turns it into a MediaItem the IM channel can upload directly:
 //
 //   - data:image/...;base64,…   → decode bytes inline, strip from text
 //   - ![alt](/workspace/foo)    → fetch via workspace.Store, strip from text
-//   - [label](test.md)          → fetch as file attachment, strip from text
 //   - protocol links            → converted to normal link / left in place
 //
 // Broken data URLs are stripped so a 200KB fabricated blob never lands as raw
-// chat text. Missing local image/file refs are kept as normal links so users
-// still see what the model referenced when attachment resolution fails.
+// chat text. Missing local image refs are kept as normal links so users still
+// see what the model referenced when attachment resolution fails.
 //
 // sessionID = msgChatID since the gateway routes one chat per session.
 func splitMediaFromReply(ctx context.Context, ws workspace.Store, agentID, projectID, sessionID, reply string) (string, []bus.MediaItem) {
 	if reply == "" {
 		return reply, nil
 	}
-	matches := markdownMediaRefRegex.FindAllStringSubmatchIndex(reply, -1)
+	matches := imgRefRegex.FindAllStringSubmatchIndex(reply, -1)
 	if len(matches) == 0 {
 		return reply, nil
 	}
@@ -810,24 +793,18 @@ func splitMediaFromReply(ctx context.Context, ws workspace.Store, agentID, proje
 	var out strings.Builder
 	cursor := 0
 	for _, m := range matches {
-		isImage := m[2] >= 0 && reply[m[2]:m[3]] == "!"
-		label := reply[m[4]:m[5]]
-		path := reply[m[6]:m[7]]
+		label := reply[m[2]:m[3]]
+		path := reply[m[4]:m[5]]
 
-		if markdownRefHasExternalScheme(path) || !shouldResolveMarkdownMediaRef(isImage, path) {
+		if imageRefHasExternalScheme(path) {
 			out.WriteString(reply[cursor:m[0]])
-			if isImage {
-				out.WriteString(markdownImageAsLink(label, path))
-			} else {
-				out.WriteString(reply[m[0]:m[1]])
-			}
+			out.WriteString(markdownImageAsLink(label, path))
 			cursor = m[1]
 			continue
 		}
 
 		var bytes []byte
 		var filename string
-		attached := false
 
 		if strings.HasPrefix(path, "data:") {
 			b, name, err := decodeDataURL(path)
@@ -835,13 +812,12 @@ func splitMediaFromReply(ctx context.Context, ws workspace.Store, agentID, proje
 				// Common case: LLM hallucinates a data URL with a
 				// truncated/abbreviated base64 ("...", placeholders,
 				// random fake bytes). Expected — log at Debug and
-				// rely on the workspace fallback to still deliver
-				// the real file. Don't spam Warn for this.
+				// avoid sending fabricated bytes.
 				head := path
 				if len(head) > 80 {
 					head = head[:80] + "…"
 				}
-				logx.Debug(ctx, "data URL decode failed (LLM-fabricated bytes are expected — workspace fallback covers it)",
+				logx.Debug(ctx, "data URL decode failed (LLM-fabricated bytes are expected; skipping fabricated image bytes)",
 					"agent", agentID, "error", err, "len", len(path), "head", head)
 			} else {
 				bytes = b
@@ -874,22 +850,28 @@ func splitMediaFromReply(ctx context.Context, ws workspace.Store, agentID, proje
 					"agent", agentID, "session", sessionID,
 					"filename", filename, "size", len(bytes), "cap", maxAttachmentBytes)
 			} else {
-				items = append(items, bus.MediaItem{
-					Filename:    filename,
-					ContentType: mime.TypeByExtension(filepath.Ext(filename)),
-					Bytes:       bytes,
-				})
-				attached = true
+				contentType := mime.TypeByExtension(filepath.Ext(filename))
+				if contentType == "" {
+					contentType = http.DetectContentType(bytes)
+				}
+				if !strings.HasPrefix(strings.ToLower(contentType), "image/") {
+					logx.Warn(ctx, "split media: skipping non-image attachment",
+						"agent", agentID, "session", sessionID,
+						"filename", filename, "content_type", contentType)
+					bytes = nil
+				} else {
+					items = append(items, bus.MediaItem{
+						Filename:    filename,
+						ContentType: contentType,
+						Bytes:       bytes,
+					})
+				}
 			}
 		}
 
 		out.WriteString(reply[cursor:m[0]])
-		if !attached && path != "" && !strings.HasPrefix(path, "data:") {
-			if isImage {
-				out.WriteString(markdownImageAsLink(label, path))
-			} else {
-				out.WriteString(reply[m[0]:m[1]])
-			}
+		if len(bytes) == 0 && path != "" && !strings.HasPrefix(path, "data:") {
+			out.WriteString(markdownImageAsLink(label, path))
 		}
 		cursor = m[1]
 		// Drop the trailing newline after the image ref if one
@@ -903,21 +885,7 @@ func splitMediaFromReply(ctx context.Context, ws workspace.Store, agentID, proje
 	return strings.TrimSpace(out.String()), items
 }
 
-func shouldResolveMarkdownMediaRef(isImage bool, path string) bool {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return false
-	}
-	if strings.HasPrefix(strings.ToLower(path), "data:") {
-		return isImage
-	}
-	if isImage {
-		return true
-	}
-	return isExplicitAttachmentExt(path)
-}
-
-func markdownRefHasExternalScheme(path string) bool {
+func imageRefHasExternalScheme(path string) bool {
 	u, err := url.Parse(strings.TrimSpace(path))
 	return err == nil && u.Scheme != "" && !strings.EqualFold(u.Scheme, "data")
 }
@@ -1028,152 +996,10 @@ func decodeBase64Tolerant(s string) ([]byte, error) {
 	return nil, fmt.Errorf("all base64 encodings failed (%s)", strings.Join(errs, "; "))
 }
 
-// maxAttachmentBytes caps per-file outbound attachments before channel
-// adapters run. Keep this conservative so large uploads do not block IM
-// turns for too long; Feishu images above 10MB can still downgrade to files
-// when they are below this cap.
-const maxAttachmentBytes = 25 * 1024 * 1024
-
-// appendRecentWorkspaceMedia lists the session's workspace and attaches
-// every shippable file modified at or after `turnStart`. This is the
-// IM-side guarantee that "if a tool wrote a deliverable this turn, the
-// user receives it" — independent of whether the LLM's reply markdown
-// referenced it correctly (broken data URLs, missing refs, hallucinated
-// filenames all bypass this path).
-//
-// Filter rules:
-//   - extension is in the deliverable allowlist (see isShippableExt):
-//     images / video / audio / common document containers. Text scratchpads
-//     are intentionally excluded from automatic fallback; they can still be
-//     sent when the final reply explicitly links to them.
-//   - ModTime >= turnStart - 1s (back-buffer for stores with second-
-//     granularity mtimes — better to over-send than drop a borderline
-//     file).
-//   - size <= maxAttachmentBytes (skipped + logged otherwise; we'd
-//     blow channel limits or timeout the CDN upload).
-//   - filename not already in `existing` (dedupe — splitMediaFromReply
-//     may have already resolved it).
-//
-// Logs counts at every filter stage so a future "no file attached"
-// report can be diagnosed from logs alone.
-func appendRecentWorkspaceMedia(ctx context.Context, ws workspace.Store, agentID, projectID, sessionID string, turnStart time.Time, existing []bus.MediaItem) []bus.MediaItem {
-	if ws == nil {
-		return existing
-	}
-	objs, err := ws.List(ctx, agentID, projectID, sessionID)
-	if err != nil {
-		logx.Warn(ctx, "workspace list failed for media fallback",
-			"agent", agentID, "project", projectID, "session", sessionID, "error", err)
-		return existing
-	}
-
-	have := make(map[string]bool, len(existing))
-	for _, it := range existing {
-		have[it.Filename] = true
-	}
-
-	// 1-second back-buffer: some store backends round mtime to
-	// whole seconds, which can leave a file written 0.4s into the
-	// turn with a mtime stamp 0.6s before turnStart.
-	cutoff := turnStart.Add(-1 * time.Second)
-
-	candidateCount := 0
-	recentCount := 0
-	oversizeCount := 0
-	attached := 0
-	for _, obj := range objs {
-		if !isShippableExt(obj.Path) {
-			continue
-		}
-		candidateCount++
-		if obj.ModTime.Before(cutoff) {
-			continue
-		}
-		recentCount++
-		base := filepath.Base(obj.Path)
-		if have[base] {
-			continue
-		}
-		// Early-skip oversize using the listing's size hint. Stores
-		// that don't track size (Size == -1) fall through to the
-		// post-read check below.
-		if obj.Size > 0 && obj.Size > maxAttachmentBytes {
-			oversizeCount++
-			logx.Warn(ctx, "workspace media fallback: skipping oversize file",
-				"agent", agentID, "session", sessionID,
-				"path", obj.Path, "size", obj.Size, "cap", maxAttachmentBytes)
-			continue
-		}
-		rc, gerr := ws.Get(ctx, agentID, projectID, sessionID, obj.Path)
-		if gerr != nil {
-			logx.Warn(ctx, "workspace get failed for media fallback",
-				"path", obj.Path, "error", gerr)
-			continue
-		}
-		data, rerr := io.ReadAll(rc)
-		rc.Close()
-		if rerr != nil || len(data) == 0 {
-			continue
-		}
-		if len(data) > maxAttachmentBytes {
-			oversizeCount++
-			logx.Warn(ctx, "workspace media fallback: skipping oversize file (post-read)",
-				"agent", agentID, "session", sessionID,
-				"path", obj.Path, "size", len(data), "cap", maxAttachmentBytes)
-			continue
-		}
-		existing = append(existing, bus.MediaItem{
-			Filename:    base,
-			ContentType: mime.TypeByExtension(filepath.Ext(base)),
-			Bytes:       data,
-		})
-		have[base] = true
-		attached++
-	}
-	logx.Info(ctx, "workspace media fallback",
-		"agent", agentID, "session", sessionID,
-		"total_objs", len(objs), "candidates", candidateCount,
-		"recent", recentCount, "oversize", oversizeCount,
-		"attached", attached,
-		"turn_start", turnStart.Format(time.RFC3339Nano))
-	return existing
-}
-
-// isShippableExt is the "is this a deliverable" allowlist used by the
-// workspace media fallback. Conservative on purpose — auto-shipping
-// every .md / .txt / .json the agent writes would surface internal
-// scratchpads (todo.md, plans, intermediate stash) as chat
-// attachments. Add new extensions only when their files almost always
-// represent "something the user asked for."
-func isShippableExt(p string) bool {
-	switch strings.ToLower(filepath.Ext(p)) {
-	// Images
-	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg":
-		return true
-	// Video
-	case ".mp4", ".mov", ".webm", ".mkv", ".avi":
-		return true
-	// Audio
-	case ".mp3", ".wav", ".ogg", ".m4a", ".flac", ".aac":
-		return true
-	// Document containers — finished deliverables, not scratchpads.
-	case ".pdf", ".docx", ".xlsx", ".pptx", ".zip":
-		return true
-	}
-	return false
-}
-
-func isExplicitAttachmentExt(p string) bool {
-	if isShippableExt(p) {
-		return true
-	}
-	switch strings.ToLower(filepath.Ext(p)) {
-	case ".md", ".txt", ".csv", ".json", ".jsonl":
-		return true
-	default:
-		return false
-	}
-}
+// maxAttachmentBytes caps per-image outbound attachments before channel
+// adapters run. Feishu image upload currently supports message images up to
+// 10MB; file fallback is intentionally disabled.
+const maxAttachmentBytes = 10 * 1024 * 1024
 
 // mimeExt picks a filename extension from a MIME type — minimal table
 // covering what image-tool / replicate / OpenAI image gen actually
