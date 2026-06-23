@@ -178,3 +178,15 @@ export async function saveTools(payload: {
   });
   return res.json();
 }
+
+export async function createAgentCronJob(
+  agentId: string,
+  job: Partial<AgentCronJob>
+): Promise<{ ok: boolean; job?: AgentCronJob; error?: string }> {
+  const res = await apiFetch(`/api/agents/${agentId}/cron`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(job),
+  });
+  return res.json();
+}

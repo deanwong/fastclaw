@@ -4,8 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/fastclaw-ai/fastclaw/internal/config"
+	"github.com/fastclaw-ai/fastclaw/internal/cron"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 )
 
@@ -198,4 +202,73 @@ func (s *Server) handleDeleteCronJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	jsonResponse(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleCreateAgentCronJob(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if s.requireAgentOwner(w, r, id) == nil {
+		return
+	}
+	var req struct {
+		Name     string `json:"name"`
+		Type     string `json:"type"`
+		Schedule string `json:"schedule"`
+		Channel  string `json:"channel"`
+		Message  string `json:"message"`
+		Timezone string `json:"timezone"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "invalid request"})
+		return
+	}
+
+	loc, err := time.LoadLocation(req.Timezone)
+	if err != nil {
+		loc = time.Local
+	}
+	now := time.Now()
+	var nextRun time.Time
+	switch req.Type {
+	case "once":
+		t, err := time.Parse(time.RFC3339, req.Schedule)
+		if err != nil {
+			t, err = time.ParseInLocation("2006-01-02T15:04", req.Schedule, loc)
+			if err != nil {
+				t, err = time.ParseInLocation("2006-01-02T15:04:05", req.Schedule, loc)
+				if err != nil {
+					jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "once schedule must be ISO datetime (e.g. 2026-05-06T15:30)"})
+					return
+				}
+			}
+		}
+		nextRun = t
+	case "interval":
+		dur, err := time.ParseDuration(req.Schedule)
+		if err != nil {
+			jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "invalid interval (e.g. '30m', '1h')"})
+			return
+		}
+		nextRun = now.Add(dur)
+	default:
+		nextRun = cron.NextOccurrenceIn(req.Schedule, now, loc)
+	}
+
+	job := &store.CronJobRecord{
+		ID:       uuid.New().String(),
+		AgentID:  id,
+		Name:     req.Name,
+		Type:     req.Type,
+		Schedule: req.Schedule,
+		Channel:  req.Channel,
+		Message:  req.Message,
+		Timezone: req.Timezone,
+		NextRun:  &nextRun,
+		Enabled:  true,
+	}
+
+	if err := s.dataStore.SaveCronJob(r.Context(), job); err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{"ok": true, "job": job})
 }
