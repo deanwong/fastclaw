@@ -32,6 +32,7 @@ import {
 import { useAgentIdFromURL } from "@/hooks/use-agent-id";
 import { useAgentName } from "@/hooks/use-agent-name";
 import { useLocale } from "@/i18n";
+import { CreateCronDialog } from "./cron-dialog";
 
 // Scheduler page: lists every cron job the agent has on file. The
 // `create_cron_job` tool the agent itself uses writes here, so anything
@@ -98,7 +99,9 @@ export default function AgentSchedulerPage() {
         setJobs(list);
         setError("");
       })
-      .catch((e) => setError(e instanceof Error ? e.message : "Failed to load jobs"))
+      .catch((e) =>
+        setError(e instanceof Error ? e.message : "Failed to load jobs"),
+      )
       .finally(() => setLoading(false));
   }, [agentId]);
 
@@ -142,12 +145,22 @@ export default function AgentSchedulerPage() {
         <div>
           <div className="flex items-center gap-2">
             <Clock className="size-5 text-muted-foreground" />
-            <h2 className="text-2xl font-semibold tracking-tight">{t("agent.scheduler.title")}</h2>
+            <h2 className="text-2xl font-semibold tracking-tight">
+              {t("agent.scheduler.title")}
+            </h2>
           </div>
           <p className="text-sm text-muted-foreground mt-1">
-            {t("agent.scheduler.pageSubtitle")} <strong>{agentName || "this agent"}</strong>.
+            {t("agent.scheduler.pageSubtitlePart1")}
+            <strong>
+              {agentName || t("agent.scheduler.thisAgent") || "this agent"}
+            </strong>
+            {t("agent.scheduler.pageSubtitlePart2")}
+          </p>
+          <p className="text-xs text-muted-foreground mt-2">
+            {t("agent.scheduler.nlpHint")}
           </p>
         </div>
+        <CreateCronDialog onCreated={refresh} />
       </div>
 
       {error && (
@@ -189,7 +202,9 @@ export default function AgentSchedulerPage() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t("agent.scheduler.deleteTitle")}</AlertDialogTitle>
+            <AlertDialogTitle>
+              {t("agent.scheduler.deleteTitle")}
+            </AlertDialogTitle>
             <AlertDialogDescription>
               Remove <strong>{deleteTarget?.name || deleteTarget?.id}</strong>?
               This stops future runs and can&apos;t be undone. Existing chat
@@ -265,7 +280,9 @@ function JobRow({
             checked={job.enabled}
             disabled={busy}
             onCheckedChange={(v) => onToggle(v)}
-            aria-label={job.enabled ? t("common.disabled") : t("common.enabled")}
+            aria-label={
+              job.enabled ? t("common.disabled") : t("common.enabled")
+            }
           />
           <Button
             size="icon"

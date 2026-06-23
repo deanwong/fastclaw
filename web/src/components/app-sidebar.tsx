@@ -31,6 +31,7 @@ import {
   UsersIcon,
   UsersRoundIcon,
   WrenchIcon,
+  ClockIcon,
 } from "lucide-react";
 import {
   getAgent,
@@ -121,7 +122,8 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
       icon: PlusIcon,
       active: (() => {
         const base = `/agents/${activeAgentId}/chat`;
-        const onNewChatRoute = currentPath === base || currentPath === `${base}/`;
+        const onNewChatRoute =
+          currentPath === base || currentPath === `${base}/`;
         return onNewChatRoute && !hasOpenSession;
       })(),
     },
@@ -130,6 +132,11 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
       url: `/agents/${activeAgentId}/skillhub/`,
       icon: SparklesIcon,
     },
+    {
+      title: t("nav.scheduler"),
+      url: `/agents/${activeAgentId}/scheduler/`,
+      icon: ClockIcon,
+    },
   ];
   const [status, setStatus] = React.useState<StatusResponse | null>(null);
   const [me, setMe] = React.useState<MeResponse | null>(null);
@@ -137,7 +144,9 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
   // role flag per agent the caller can see — owner vs viewer (read-only
   // shared from another user). Drives whether the AGENT_NAV exposes
   // configuration tabs.
-  const [agentRoles, setAgentRoles] = React.useState<Record<string, "owner" | "viewer">>({});
+  const [agentRoles, setAgentRoles] = React.useState<
+    Record<string, "owner" | "viewer">
+  >({});
   const [sessions, setSessions] = React.useState<SessionItem[]>([]);
   const [projects, setProjects] = React.useState<ProjectEntry[]>([]);
   // Single dialog state covers both entry points: the agent-scoped
@@ -158,7 +167,8 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
             // Avoid a reference change (and re-render) when nothing meaningful
             // has changed. JSON.stringify is fine here: StatusResponse is small
             // and this only runs every 15 seconds.
-            if (prev != null && JSON.stringify(prev) === JSON.stringify(next)) return prev;
+            if (prev != null && JSON.stringify(prev) === JSON.stringify(next))
+              return prev;
             return next;
           });
         })
@@ -171,14 +181,18 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
 
   // Fetch current user once so the footer can show their name + role.
   React.useEffect(() => {
-    getMe().then(setMe).catch(() => {});
+    getMe()
+      .then(setMe)
+      .catch(() => {});
   }, []);
 
   // Agent list drives the switcher dropdown at the top of the sidebar.
   React.useEffect(() => {
     getAgents()
       .then((list) => {
-        setAgents(list.map((a) => ({ id: a.id, name: a.name, model: a.model })));
+        setAgents(
+          list.map((a) => ({ id: a.id, name: a.name, model: a.model })),
+        );
         const roles: Record<string, "owner" | "viewer"> = {};
         for (const a of list) {
           roles[a.id] = a.role === "viewer" ? "viewer" : "owner";
@@ -206,7 +220,10 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
             : [...prev, { id: a.id, name: a.name, model: a.model }],
         );
         if (a.role === "viewer" || a.role === "owner") {
-          setAgentRoles((prev) => ({ ...prev, [a.id]: a.role as "owner" | "viewer" }));
+          setAgentRoles((prev) => ({
+            ...prev,
+            [a.id]: a.role as "owner" | "viewer",
+          }));
         }
       })
       .catch(() => {});
@@ -248,7 +265,13 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
     refetch();
     const onChange = (e: Event) => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const detail = (e as CustomEvent<{ agentId?: string; sessions?: any[]; appendSession?: any }>).detail;
+      const detail = (
+        e as CustomEvent<{
+          agentId?: string;
+          sessions?: any[];
+          appendSession?: any;
+        }>
+      ).detail;
       if (!detail || !detail.agentId || detail.agentId === activeAgentId) {
         if (detail?.sessions) {
           // chat-screen already fetched sessions and bundled the data in the
@@ -324,10 +347,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
       </SidebarHeader>
       <SidebarContent>
         {activeAgentId ? (
-          <NavMain
-            items={AGENT_NAV_ITEMS}
-            size="lg"
-          />
+          <NavMain items={AGENT_NAV_ITEMS} size="lg" />
         ) : (
           <>
             {isAdmin && <NavMain items={[OVERVIEW_ITEM]} />}

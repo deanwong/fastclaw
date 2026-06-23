@@ -29,7 +29,6 @@ import AgentSkillsPage from "@/app/agents/[id]/skills/page";
 import AgentMCPPage from "@/app/agents/[id]/mcp/page";
 import AgentPluginsPage from "@/app/agents/[id]/plugins/page";
 import AgentChannelsPage from "@/app/agents/[id]/channels/page";
-import AgentSchedulerPage from "@/app/agents/[id]/scheduler/page";
 import AgentUsagePage from "@/app/agents/[id]/usage/page";
 import AccountSettingsPage from "@/app/settings/account/page";
 import GeneralSettingsPage from "@/app/settings/general/page";
@@ -45,7 +44,6 @@ export type AgentSettingsTab =
   | "mcp"
   | "plugins"
   | "channels"
-  | "scheduler"
   | "usage"
   | "account"
   | "general";
@@ -61,7 +59,6 @@ const AGENT_TABS: Array<{ id: AgentSettingsTab; label: string; icon: TabIcon }> 
   { id: "mcp", label: "agentSettings.mcp", icon: ServerIcon },
   { id: "plugins", label: "agentSettings.plugins", icon: Plug },
   { id: "channels", label: "agentSettings.channels", icon: RadioIcon },
-  { id: "scheduler", label: "agentSettings.scheduler", icon: ClockIcon },
   { id: "usage", label: "agentSettings.usage", icon: CoinsIcon },
 ];
 
@@ -238,7 +235,6 @@ export function AgentSettingsDialog({
           {renderTab("mcp", <AgentMCPPage />)}
           {renderTab("plugins", <AgentPluginsPage />)}
           {renderTab("channels", <AgentChannelsPage />)}
-          {renderTab("scheduler", <AgentSchedulerPage />)}
           {renderTab("usage", <AgentUsagePage />)}
           {renderTab("account", <AccountSettingsPage />, "p-6 max-w-4xl")}
           {renderTab("general", <GeneralSettingsPage />, "p-6 max-w-4xl")}
