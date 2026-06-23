@@ -3,7 +3,6 @@
 import { memo } from "react";
 import { Button } from "@/components/ui/button";
 import {
-  ArrowUp,
   Check,
   Copy,
   FolderOpen,
@@ -67,7 +66,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   const isPlan = msg.id === pendingPlanId;
 
   return (
-    <div className="flex w-full justify-center px-4 py-1.5 min-w-0">
+    <div className="flex w-full justify-center px-4 py-2.5 min-w-0">
       {/* max-w-3xl centers content on wide screens */}
       <div className="w-full max-w-3xl min-w-0">
         <div
@@ -105,14 +104,14 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
           className={`break-words min-w-0 ${
             msg.role === "user"
               // User: compact rounded pill, neutral muted bg
-              ? "rounded-2xl rounded-br-sm bg-muted px-3.5 py-2 text-sm text-foreground"
+              ? "rounded-2xl rounded-br-sm bg-muted px-4 py-3 text-base font-medium leading-7 text-foreground"
               // Agent: no background — clean full-width text
-              : "w-full text-sm text-foreground"
+              : "w-full text-base font-medium leading-7 text-foreground"
           }`}
         >
           {/* Attached images floated up from tool-group results */}
           {attachedImages.length > 0 && (
-            <div className="space-y-2 mb-3">
+            <div className="mb-4 space-y-3">
               {attachedImages.map((img, i) => (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
@@ -149,7 +148,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
                   ) : (
                     <div
                       key={i}
-                      className="flex items-center gap-1.5 rounded-md bg-background/60 px-2 py-1 text-xs text-muted-foreground"
+                      className="flex items-center gap-1.5 rounded-md bg-background/60 px-2 py-1 text-[13px] text-muted-foreground"
                     >
                       <Paperclip className="h-3 w-3 opacity-60" />
                       <span className="truncate">{att.name}</span>
@@ -175,7 +174,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
 
           {/* Iteration cap badge */}
           {msg.role === "agent" && msg.metadata?.iterationCapReached && (
-            <div className="mt-2 flex items-start gap-1.5 rounded-md border border-blue-500/40 bg-blue-500/10 px-2.5 py-1.5 text-xs text-blue-700 dark:text-blue-300">
+            <div className="mt-3 flex items-start gap-1.5 rounded-md border border-blue-500/40 bg-blue-500/10 px-3 py-2 text-[13px] leading-5 text-blue-700 dark:text-blue-300">
               <span className="font-medium">Iteration limit reached.</span>
               <span className="opacity-80">
                 Agent hit the {msg.metadata.iterationCapValue ?? ""} tool-call
@@ -186,7 +185,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
 
           {/* Plan mode badge */}
           {msg.role === "agent" && msg.metadata?.planMode && (
-            <div className="mt-2 flex items-start gap-1.5 rounded-md border border-blue-500/40 bg-blue-500/10 px-2.5 py-1.5 text-xs text-blue-700 dark:text-blue-300">
+            <div className="mt-3 flex items-start gap-1.5 rounded-md border border-blue-500/40 bg-blue-500/10 px-3 py-2 text-[13px] leading-5 text-blue-700 dark:text-blue-300">
               <ListChecks className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span className="font-medium">Plan only — review before executing.</span>
               <span className="opacity-80">
@@ -233,7 +232,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
 
         {/* Timestamp + action buttons (show on hover) */}
         <div
-          className={`flex items-center gap-1 mt-0.5 ${
+          className={`mt-1 flex min-h-5 items-center gap-1 ${
             msg.role === "user" ? "justify-end" : "justify-start"
           }`}
         >

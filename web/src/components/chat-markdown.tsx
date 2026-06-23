@@ -121,13 +121,13 @@ if (typeof window !== "undefined") {
 // Typography tuned for chat density. The bulky overrides that flatten
 // Streamdown's card chrome live in globals.css under the `.chat-md` class.
 const PROSE_CLASS =
-  "chat-md text-sm leading-relaxed prose prose-sm max-w-none dark:prose-invert min-w-0 break-words " +
-  "prose-p:my-0.5 prose-ul:my-0.5 prose-ol:my-0.5 prose-li:my-0.5 " +
+  "chat-md flow-root text-base font-medium leading-7 prose prose-sm max-w-none dark:prose-invert min-w-0 break-words " +
+  "prose-p:my-1 prose-ul:my-1.5 prose-ol:my-1.5 prose-li:my-1 " +
   "prose-headings:font-semibold prose-headings:mt-2 prose-headings:mb-1 " +
-  "prose-h1:text-base prose-h2:text-[15px] prose-h3:text-sm prose-h4:text-sm prose-h5:text-sm prose-h6:text-sm " +
+  "prose-h1:text-lg prose-h2:text-base prose-h3:text-[15px] prose-h4:text-[15px] prose-h5:text-[15px] prose-h6:text-[15px] " +
   "prose-blockquote:border-l-primary/60 prose-blockquote:bg-muted/20 prose-blockquote:px-3 prose-blockquote:not-italic " +
   "prose-a:text-primary prose-a:underline-offset-2 hover:prose-a:opacity-80 " +
-  "prose-table:my-1.5 prose-table:text-[13px] prose-th:bg-muted/40 prose-th:font-medium prose-th:border-border prose-td:border-border " +
+  "prose-table:my-2 prose-table:text-sm prose-th:bg-muted/40 prose-th:font-semibold prose-th:border-border prose-td:border-border " +
   "prose-th:py-1 prose-th:px-2 prose-td:py-1 prose-td:px-2 prose-td:leading-snug " +
   "prose-hr:my-3";
 
@@ -234,8 +234,8 @@ export function ChatMarkdown({
             // Suppress: already shown as attachedImage or in a prior bubble.
             return null;
           }
-          // eslint-disable-next-line @next/next/no-img-element
           return (
+            // eslint-disable-next-line @next/next/no-img-element
             <img
               src={src}
               alt={alt ?? ""}
@@ -249,7 +249,6 @@ export function ChatMarkdown({
       },
     }),
     // Empty deps: opts are accessed via ref; components object stays stable.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
 
