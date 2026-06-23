@@ -127,6 +127,7 @@ type Agent struct {
 	// on TurnState, so one request/turn only reads external_identities once.
 	enterpriseIdentityResolver tools.EnterpriseIdentityResolver
 	unitTokenClient            *unitTokenClient
+	htSkillTokenClient         *htSkillTokenClient
 
 	// goalStore is the /goal feature's per-Agent state. Wired by
 	// WireGoals; nil on agents whose Manager didn't provide a data
@@ -198,12 +199,7 @@ func (a *Agent) bindSession(ctx context.Context, ts *tools.TurnState, channel, c
 		return ts
 	}
 	ctx = tools.WithTurnState(ctx, ts)
-	if ctxWithUnitToken, err := a.withUnitTokenEnv(ctx); err != nil {
-		logx.Error(ctx, "sandbox unit token unavailable; continuing without injected unit token",
-			"agent", a.name, "session", workspaceSessionID, "error", err)
-	} else {
-		ctx = ctxWithUnitToken
-	}
+	ctx = a.withSandboxProvisionEnv(ctx, workspaceSessionID)
 	ctx = sandbox.WithDisabledSkills(ctx, ts.DisabledSkills)
 	ex, err := a.sandboxPool.Get(ctx, a.name, projectID, workspaceSessionID)
 	if err != nil {
@@ -218,36 +214,6 @@ func (a *Agent) bindSession(ctx context.Context, ts *tools.TurnState, channel, c
 	}
 	ts.Executor = ex
 	return ts
-}
-
-func (a *Agent) withUnitTokenEnv(ctx context.Context) (context.Context, error) {
-	if a.unitTokenClient == nil {
-		return ctx, nil
-	}
-	identity, err := tools.EnsureChatterEnterpriseIdentity(ctx, a.enterpriseIdentityResolver)
-	if err != nil {
-		return ctx, fmt.Errorf("resolve enterprise identity for unit token: %w", err)
-	}
-	if !identity.Found {
-		logx.Info(ctx, "skip unit token injection: enterprise workcode not found")
-		return ctx, nil
-	}
-	token, err := a.unitTokenClient.Token(ctx, identity.ExternalID)
-	if err != nil {
-		return ctx, err
-	}
-	if token == "" {
-		return ctx, nil
-	}
-	envKey := a.unitTokenClient.EnvKey()
-	logx.Info(ctx, "sandbox unit token env prepared",
-		"agent", a.name,
-		"workcode", identity.ExternalID,
-		"envKey", envKey,
-		"token", token)
-	return sandbox.WithProvisionEnv(ctx, map[string]string{
-		envKey: token,
-	}), nil
 }
 
 func requestIDForMessage(msg bus.InboundMessage) string {

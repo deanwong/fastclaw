@@ -53,6 +53,7 @@ type managerOpts struct {
 	userID          string
 	globalSkillsCfg config.SkillsCfg
 	unitTokenCfg    config.UnitTokenCfg
+	htSkillTokenCfg config.HTSkillTokenCfg
 	runtimeTracer   observability.RuntimeTracer
 	obsCfg          observability.Config
 }
@@ -110,6 +111,12 @@ func WithGlobalSkillsCfg(cfg config.SkillsCfg) ManagerOption {
 // provisioning.
 func WithUnitTokenCfg(cfg config.UnitTokenCfg) ManagerOption {
 	return func(o *managerOpts) { o.unitTokenCfg = cfg }
+}
+
+// WithHTSkillTokenCfg enables optional HTSKILL token injection before sandbox
+// provisioning.
+func WithHTSkillTokenCfg(cfg config.HTSkillTokenCfg) ManagerOption {
+	return func(o *managerOpts) { o.htSkillTokenCfg = cfg }
 }
 
 // WithRuntimeTracer installs the observability tracer on every agent the
@@ -212,6 +219,11 @@ func (m *Manager) buildAgent(rc config.ResolvedAgent, prov provider.Provider, mb
 		slog.Error("unit token disabled due to invalid config", "agent", rc.ID, "error", err)
 	} else {
 		ag.unitTokenClient = client
+	}
+	if client, err := newHTSkillTokenClient(m.opts.htSkillTokenCfg); err != nil {
+		slog.Error("htskill token disabled due to invalid config", "agent", rc.ID, "error", err)
+	} else {
+		ag.htSkillTokenClient = client
 	}
 	// Per-user skills bucket: chat-time `skills/...` writes route to
 	// ~/.fastclaw/users/<uid>/, where SkillsLoader's "personal" layer

@@ -12,6 +12,7 @@ var hostProvisionEnvKeys = []string{
 	"AGENTOS_SERVICE",
 	"AGENTOS_GATEWAY",
 	"TALENTS_HUB_SERVER",
+	"HTSKILL_WORKDIR",
 }
 
 // WithProvisionEnv returns ctx tagged with environment variables that should

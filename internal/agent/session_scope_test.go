@@ -70,6 +70,37 @@ func TestBindSessionContinuesWhenUnitTokenUnavailable(t *testing.T) {
 	}
 }
 
+func TestBindSessionContinuesWhenHTSkillTokenUnavailable(t *testing.T) {
+	t.Setenv("TALENTS_HUB_SERVER", "http://127.0.0.1:1")
+	pool := &fakeExecutorPool{executor: &fakeExecutor{}}
+	client, err := newHTSkillTokenClient(config.HTSkillTokenCfg{ClientID: "CLI"})
+	if err != nil {
+		t.Fatalf("newHTSkillTokenClient: %v", err)
+	}
+	ag := &Agent{
+		name:               "agent-1",
+		agentID:            "agent-1",
+		workspacePath:      t.TempDir(),
+		workspaceStore:     &sessionScopeStore{},
+		sandboxPool:        pool,
+		registry:           tools.NewRegistry("", ""),
+		htSkillTokenClient: client,
+		enterpriseIdentityResolver: func(context.Context, string) (tools.EnterpriseIdentityContext, error) {
+			return tools.EnterpriseIdentityContext{
+				Found:      true,
+				Provider:   "corp_gateway",
+				ExternalID: "W001",
+			}, nil
+		},
+	}
+	ts := ag.bindSession(context.Background(), &tools.TurnState{
+		ChatterUserID: "u-001",
+	}, "web", "chat-1", "s-123", "")
+	if ts.Executor == nil {
+		t.Fatal("expected sandbox executor to be bound even when htskill token is unavailable")
+	}
+}
+
 type sessionScopeStore struct {
 	localSessionID string
 }

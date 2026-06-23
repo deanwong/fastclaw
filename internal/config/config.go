@@ -183,6 +183,14 @@ type UnitTokenCfg struct {
 	EnvKey          string `json:"envKey,omitempty"`
 }
 
+// HTSkillTokenCfg controls optional per-chatter token injection into fresh
+// sandbox environments for SkillHub runtime calls. Workcode is resolved from
+// the active chatter and sent as X-user-id by the caller.
+type HTSkillTokenCfg struct {
+	ClientID string `json:"clientId,omitempty"`
+	EnvKey   string `json:"envKey,omitempty"`
+}
+
 // SandboxCfg holds sandbox configuration for an agent.
 //
 // Image is the legacy single-slot image/template/snapshot — read-only
@@ -210,13 +218,14 @@ type SandboxCfg struct {
 	// ClientID is retained for back-compat with older config rows but
 	// no longer wired to anything. Prefix defaults to "default" when
 	// empty so the minimum config is just (URL, Key).
-	BoxliteURL      string       `json:"boxliteUrl,omitempty"`
-	BoxliteClientID string       `json:"boxliteClientId,omitempty"`
-	BoxliteKey      string       `json:"boxliteKey,omitempty"`
-	BoxlitePrefix   string       `json:"boxlitePrefix,omitempty"`
-	Network         string       `json:"network,omitempty"`
-	IdleTTLSec      int          `json:"idleTTLSec,omitempty"`
-	UnitToken       UnitTokenCfg `json:"unitToken,omitempty"`
+	BoxliteURL      string          `json:"boxliteUrl,omitempty"`
+	BoxliteClientID string          `json:"boxliteClientId,omitempty"`
+	BoxliteKey      string          `json:"boxliteKey,omitempty"`
+	BoxlitePrefix   string          `json:"boxlitePrefix,omitempty"`
+	Network         string          `json:"network,omitempty"`
+	IdleTTLSec      int             `json:"idleTTLSec,omitempty"`
+	UnitToken       UnitTokenCfg    `json:"unitToken,omitempty"`
+	HTSkillToken    HTSkillTokenCfg `json:"htSkillToken,omitempty"`
 }
 
 // GatewayAuth is now a thin shell — the authoritative auth state lives in

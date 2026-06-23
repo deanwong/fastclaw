@@ -755,6 +755,7 @@ func loadUserSpace(ctx context.Context, userID string, mb *bus.MessageBus, st st
 		agent.WithUserID(userID),
 		agent.WithGlobalSkillsCfg(cfg.Skills),
 		agent.WithUnitTokenCfg(cfg.Sandbox.UnitToken),
+		agent.WithHTSkillTokenCfg(cfg.Sandbox.HTSkillToken),
 		agent.WithSessionStore(session.NewStoreAdapter(st, userID)),
 		agent.WithMemoryStore(agent.NewMemoryStoreAdapter(st)),
 		agent.WithDataStore(st),

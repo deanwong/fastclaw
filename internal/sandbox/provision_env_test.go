@@ -18,6 +18,7 @@ func TestProvisionEnvFromContextInjectsHostEnv(t *testing.T) {
 	t.Setenv("AGENTOS_SERVICE", "highcode")
 	t.Setenv("AGENTOS_GATEWAY", "http://gateway.internal")
 	t.Setenv("TALENTS_HUB_SERVER", "http://talentshub.internal")
+	t.Setenv("HTSKILL_WORKDIR", "/tmp/htskill-workdir")
 
 	got := ProvisionEnvFromContext(context.Background())
 	for _, key := range hostProvisionEnvKeys {

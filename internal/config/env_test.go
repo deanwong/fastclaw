@@ -91,6 +91,21 @@ func TestLoadEnvAppliesSandboxUnitToken(t *testing.T) {
 	}
 }
 
+func TestLoadEnvAppliesSandboxHTSkillTokenClientID(t *testing.T) {
+	t.Setenv("FASTCLAW_SANDBOX_BACKEND", "docker")
+	t.Setenv("FASTCLAW_SANDBOX_HTSKILL_CLIENT_ID", "CLI")
+
+	cfg := &Config{}
+	LoadEnv().ApplyToConfig(cfg)
+
+	if !cfg.Sandbox.Enabled {
+		t.Fatal("sandbox should be enabled by backend env")
+	}
+	if got := cfg.Sandbox.HTSkillToken.ClientID; got != "CLI" {
+		t.Fatalf("clientId = %q", got)
+	}
+}
+
 func TestLoadEnvReadsWeComWSURL(t *testing.T) {
 	t.Setenv("FASTCLAW_WECOM_WS_URL", "wss://wecom.internal.example.com")
 
