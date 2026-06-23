@@ -1,21 +1,20 @@
 "use client";
 
 import * as React from "react";
-import { Bot, Check, Copy, Loader2, Save } from "lucide-react";
+import { Bot, Check, Loader2, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiFetch, getAgent, updateAgent, type AgentDetail } from "@/lib/api";
-import { absoluteAppURL, apiURL, appPath } from "@/lib/base-path";
+import { apiURL } from "@/lib/base-path";
 import { useAgentIdFromURL } from "@/hooks/use-agent-id";
 import { useLocale } from "@/i18n";
 
 // AgentProfilePanel is the "Profile" tab inside the Settings dialog —
 // the same fields the admin Edit Agent dialog at /agents/page.tsx
-// exposes (avatar, name, description, public toggle), gated to the
+// exposes for profile editing (avatar, name, description), gated to the
 // agent's owner. Viewers (super_admin browsing or public-link users)
 // see read-only fields. The panel reads agentId from the URL via
 // useAgentIdFromURL so the dialog component doesn't have to thread
@@ -34,11 +33,9 @@ export default function AgentProfilePanel() {
   // refresh and so the Save button can compare-then-write.
   const [name, setName] = React.useState("");
   const [description, setDescription] = React.useState("");
-  const [isPublic, setIsPublic] = React.useState(false);
   const [avatar, setAvatar] = React.useState<File | null>(null);
   const [avatarPreview, setAvatarPreview] = React.useState<string | null>(null);
   const [avatarBust, setAvatarBust] = React.useState<number>(0);
-  const [linkCopied, setLinkCopied] = React.useState(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
   const refresh = React.useCallback(() => {
@@ -53,7 +50,6 @@ export default function AgentProfilePanel() {
         setAgent(a);
         setName(a.name || "");
         setDescription(a.description || "");
-        setIsPublic(!!a.isPublic);
       })
       .catch(() => {})
       .finally(() => setLoading(false));
@@ -77,7 +73,6 @@ export default function AgentProfilePanel() {
     !!agent &&
     (name.trim() !== (agent.name || "") ||
       description.trim() !== (agent.description || "") ||
-      isPublic !== !!agent.isPublic ||
       avatar !== null);
 
   const onPickAvatar = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -106,7 +101,6 @@ export default function AgentProfilePanel() {
       const resp = await updateAgent(agentId, {
         name: name.trim(),
         description: description.trim(),
-        isPublic,
       });
       if (resp && (resp.ok === false || resp.error)) {
         setError(resp.error || "Failed to update agent");
@@ -147,7 +141,7 @@ export default function AgentProfilePanel() {
   if (!agent) {
     return (
       <div className="p-6 max-w-4xl">
-    <p className="text-sm text-muted-foreground">{t("agent.profile.notFound")}</p>
+        <p className="text-sm text-muted-foreground">{t("agent.profile.notFound")}</p>
       </div>
     );
   }
@@ -246,71 +240,6 @@ export default function AgentProfilePanel() {
             disabled={!isOwner}
           />
         </div>
-      </div>
-
-      <div className="space-y-3 rounded-lg border border-border bg-card p-5">
-        <div className="flex items-start justify-between gap-4">
-          <div className="space-y-1">
-            <Label htmlFor="agent-profile-public" className="text-sm font-medium">
-              {t("agents.publicAccess")}
-            </Label>
-            <p className="text-xs text-muted-foreground">
-              {isPublic
-                ? t("agents.publicAccessOn")
-                : t("agents.publicAccessOff")}
-            </p>
-          </div>
-          <Switch
-            id="agent-profile-public"
-            checked={isPublic}
-            onCheckedChange={(v) => {
-              setIsPublic(!!v);
-              setLinkCopied(false);
-            }}
-            disabled={!isOwner}
-          />
-        </div>
-        {isPublic && agent && (
-          <div className="flex gap-2">
-            <Input
-              readOnly
-              value={
-                typeof window !== "undefined"
-                  ? absoluteAppURL(`/agents/${agent.id}/chat/`)
-                  : appPath(`/agents/${agent.id}/chat/`)
-              }
-              onFocus={(e) => e.currentTarget.select()}
-              className="font-mono text-xs"
-            />
-            <Button
-              type="button"
-              variant="outline"
-              onClick={async () => {
-                if (!agent) return;
-                const url = absoluteAppURL(`/agents/${agent.id}/chat/`);
-                try {
-                  await navigator.clipboard.writeText(url);
-                  setLinkCopied(true);
-                  setTimeout(() => setLinkCopied(false), 2000);
-                } catch {
-                  // clipboard blocked — user can still select the input
-                }
-              }}
-            >
-              {linkCopied ? (
-                <>
-                  <Check className="h-4 w-4 mr-1.5" />
-                  {t("agents.copied")}
-                </>
-              ) : (
-                <>
-                  <Copy className="h-4 w-4 mr-1.5" />
-                  {t("agents.copyLink")}
-                </>
-              )}
-            </Button>
-          </div>
-        )}
       </div>
     </div>
   );

@@ -768,7 +768,7 @@ export default function AgentsPage() {
                   <SelectItem value="public">{t("agents.visibilityPublic")}</SelectItem>
                 </SelectContent>
               </Select>
-              {editVisibility === "public" && editTarget && (
+              {editVisibility !== "private" && editTarget && (
                 <div className="flex gap-2">
                   <Input
                     readOnly

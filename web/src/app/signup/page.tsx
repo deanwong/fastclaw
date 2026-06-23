@@ -48,8 +48,8 @@ export default function SignupPage() {
         setLoading(false);
         return;
       }
-      // Server set the session cookie on us; head to the app.
-      router.replace("/overview/");
+      // Server set the session cookie on us; regular signups start in Agents.
+      router.replace("/agents/");
     } catch {
       setError("Cannot reach server");
       setLoading(false);

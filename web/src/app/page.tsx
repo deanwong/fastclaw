@@ -11,6 +11,10 @@ import { Label } from "@/components/ui/label";
 import { DotSpinner } from "@/components/ui/dot-spinner";
 import { useLocale } from "@/i18n";
 
+function landingPathForRole(role?: string) {
+  return role === "super_admin" ? "/overview/" : "/agents/";
+}
+
 export default function RootPage() {
   const router = useRouter();
   const { t } = useLocale();
@@ -34,7 +38,7 @@ export default function RootPage() {
         }
         const me = await getMe().catch(() => null);
         if (me?.ok && me.user) {
-          router.replace("/overview/");
+          router.replace(landingPathForRole(me.user.role));
         } else {
           setShowLogin(true);
           setLoading(false);
@@ -56,7 +60,7 @@ export default function RootPage() {
         setError(res.error || t("auth.invalidUsernameOrPassword"));
         return;
       }
-      router.replace("/overview/");
+      router.replace(landingPathForRole(res.user?.role));
     } catch {
       setError(t("auth.connectionFailed"));
     } finally {

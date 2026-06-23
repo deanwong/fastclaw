@@ -122,7 +122,7 @@ export function SidebarLayout({ children }: { children: React.ReactNode }) {
   // activePlatformPath drives which platform panel is visible.
   // Initialised from the URL so direct navigations / refreshes land correctly.
   const [activePlatformPath, setActivePlatformPath] = React.useState<string>(
-    () => initialPlatformPath ?? "/overview/",
+    () => initialPlatformPath ?? "/agents/",
   );
 
   // mountedPaths tracks which panels have been injected into the DOM.
@@ -144,7 +144,6 @@ export function SidebarLayout({ children }: { children: React.ReactNode }) {
     );
   // nextPathname is the only dep; activePlatformPath intentionally omitted
   // to avoid a feedback loop.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nextPathname]);
 
   /** Navigate to a platform route without triggering a Next.js page remount. */

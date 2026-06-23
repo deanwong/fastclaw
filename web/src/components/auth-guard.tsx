@@ -34,6 +34,10 @@ function isAdminPath(pathname: string): boolean {
   );
 }
 
+function isOverviewPath(pathname: string): boolean {
+  return pathname === "/overview" || pathname === "/overview/";
+}
+
 export function AuthGuard({ children }: AuthGuardProps) {
   const router = useRouter();
   const pathname = routePath(usePathname());
@@ -83,8 +87,8 @@ export function AuthGuard({ children }: AuthGuardProps) {
       try {
         const me = await getMe();
         if (me.ok && me.user) {
-          if (isAdminPath(pathname) && me.user.role !== "super_admin") {
-            router.replace("/overview/");
+          if (me.user.role !== "super_admin" && (isAdminPath(pathname) || isOverviewPath(pathname))) {
+            router.replace("/agents/");
             return;
           }
           setAuthed(true);

@@ -79,6 +79,56 @@ func TestAgentRestrictedACLAllowsGroupMemberRead(t *testing.T) {
 	})
 }
 
+func TestAgentRestrictedACLAllowsDirectUserRead(t *testing.T) {
+	ctx := context.Background()
+	s, resolver, _, owner := newAuthTestServer(t, ctx)
+	allowed := createAuthTestUser(t, ctx, s.accounts, "direct-allowed", "user")
+	outsider := createAuthTestUser(t, ctx, s.accounts, "direct-outsider", "user")
+
+	agent := &store.AgentRecord{
+		ID:         "agt_restricted_direct",
+		UserID:     owner.ID,
+		Name:       "Restricted Direct Agent",
+		Visibility: store.AgentVisibilityRestricted,
+	}
+	if err := s.dataStore.SaveAgent(ctx, agent); err != nil {
+		t.Fatalf("SaveAgent: %v", err)
+	}
+	if err := s.dataStore.ReplaceAgentACL(ctx, agent.ID, []store.AgentACLRecord{
+		{
+			AgentID:         agent.ID,
+			PrincipalType:   store.AgentACLPrincipalUser,
+			PrincipalID:     allowed.ID,
+			Permission:      store.AgentACLPermissionChat,
+			CreatedByUserID: owner.ID,
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceAgentACL: %v", err)
+	}
+
+	getHandler := s.authMiddleware(s.handleGetAgent)
+
+	t.Run("direct user can read", func(t *testing.T) {
+		rr := httptest.NewRecorder()
+		req := authTestRequest(t, ctx, resolver, http.MethodGet, "/api/agents/"+agent.ID, allowed.ID)
+		req.SetPathValue("id", agent.ID)
+		getHandler(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d", rr.Code, http.StatusOK)
+		}
+	})
+
+	t.Run("non-grantee is forbidden", func(t *testing.T) {
+		rr := httptest.NewRecorder()
+		req := authTestRequest(t, ctx, resolver, http.MethodGet, "/api/agents/"+agent.ID, outsider.ID)
+		req.SetPathValue("id", agent.ID)
+		getHandler(rr, req)
+		if rr.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want %d", rr.Code, http.StatusForbidden)
+		}
+	})
+}
+
 func TestOwnerCanManageGroupsAndACL(t *testing.T) {
 	ctx := context.Background()
 	s, resolver, _, owner := newAuthTestServer(t, ctx)

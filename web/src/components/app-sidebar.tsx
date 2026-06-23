@@ -330,7 +330,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
           />
         ) : (
           <>
-            <NavMain items={[OVERVIEW_ITEM]} />
+            {isAdmin && <NavMain items={[OVERVIEW_ITEM]} />}
             <NavMain
               label={t("nav.agentGroup")}
               items={isAdmin ? ADMIN_AGENT_GROUP : USER_AGENT_GROUP}
