@@ -12,14 +12,13 @@ import (
 // --- Plugins ---
 
 func (s *Server) handleListPlugins(w http.ResponseWriter, r *http.Request) {
-	homeDir, err := config.HomeDir()
+	pluginsDir, err := config.PluginsDir()
 	if err != nil {
 		jsonResponse(w, http.StatusOK, []any{})
 		return
 	}
 
 	cfg, _ := s.loadUserConfig(r)
-	pluginsDir := filepath.Join(homeDir, "plugins")
 	entries, err := os.ReadDir(pluginsDir)
 	if err != nil {
 		jsonResponse(w, http.StatusOK, []any{})
@@ -83,12 +82,11 @@ func (s *Server) handleListPlugins(w http.ResponseWriter, r *http.Request) {
 // the per-plugin runtime state (running/stopped) the admin /api/plugins
 // endpoint exposes.
 func (s *Server) handleListHookPlugins(w http.ResponseWriter, r *http.Request) {
-	homeDir, err := config.HomeDir()
+	pluginsDir, err := config.PluginsDir()
 	if err != nil {
 		jsonResponse(w, http.StatusOK, []any{})
 		return
 	}
-	pluginsDir := filepath.Join(homeDir, "plugins")
 	entries, err := os.ReadDir(pluginsDir)
 	if err != nil {
 		jsonResponse(w, http.StatusOK, []any{})

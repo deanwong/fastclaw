@@ -102,9 +102,7 @@ var loadDotEnvOnce sync.Once
 // working directory; set FASTCLAW_ENV_FILE to point at a different file.
 // Existing process env vars keep precedence and are never overwritten.
 func LoadEnv() *EnvConfig {
-	loadDotEnvOnce.Do(func() {
-		_ = loadDotEnvFile()
-	})
+	ensureDotEnvLoaded()
 
 	cfg := &EnvConfig{
 		// Defaults — used when the env var isn't set. AutoMigrate=true
@@ -255,6 +253,12 @@ func LoadEnv() *EnvConfig {
 	}
 
 	return cfg
+}
+
+func ensureDotEnvLoaded() {
+	loadDotEnvOnce.Do(func() {
+		_ = loadDotEnvFile()
+	})
 }
 
 func loadDotEnvFile() error {

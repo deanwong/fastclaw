@@ -34,12 +34,12 @@ func pluginListCmd() *cobra.Command {
 		Use:   "list",
 		Short: "List discovered plugins and their status",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			homeDir, err := config.HomeDir()
+			pluginsDir, err := config.PluginsDir()
 			if err != nil {
 				return err
 			}
 
-			paths := []string{filepath.Join(homeDir, "plugins")}
+			paths := []string{pluginsDir}
 
 			mgr := plugin.NewManager(nil)
 			if err := mgr.Discover(paths); err != nil {
@@ -84,11 +84,10 @@ func pluginInstallCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			source := args[0]
 
-			homeDir, err := config.HomeDir()
+			pluginsDir, err := config.PluginsDir()
 			if err != nil {
 				return err
 			}
-			pluginsDir := filepath.Join(homeDir, "plugins")
 
 			switch {
 			case isLocalPath(source):
@@ -216,7 +215,10 @@ func installFromHub(name, pluginsDir string) error {
 	}
 
 	// No plugin.json — copy as utility (e.g. plugin-bridge)
-	toolsDir := filepath.Join(filepath.Dir(pluginsDir), "tools")
+	toolsDir, err := config.ToolsDir()
+	if err != nil {
+		return err
+	}
 	os.MkdirAll(toolsDir, 0o755)
 	destDir := filepath.Join(toolsDir, name)
 	os.RemoveAll(destDir)
@@ -229,7 +231,10 @@ func installFromHub(name, pluginsDir string) error {
 }
 
 func installFromNpm(pkg, pluginsDir string) error {
-	homeDir := filepath.Dir(pluginsDir)
+	toolsDir, err := config.ToolsDir()
+	if err != nil {
+		return err
+	}
 
 	// Derive plugin ID from package name
 	pluginID := pkg
@@ -292,7 +297,7 @@ func installFromNpm(pkg, pluginsDir string) error {
 	}
 
 	// 4. Test bridgeability — run proxy and check if tools are registered
-	proxyDir := filepath.Join(homeDir, "tools", "plugin-bridge")
+	proxyDir := filepath.Join(toolsDir, "plugin-bridge")
 	proxyJS := filepath.Join(proxyDir, "proxy.js")
 	if _, err := os.Stat(proxyJS); os.IsNotExist(err) {
 		fmt.Println("Installing plugin-bridge from FastClaw Hub...")
@@ -393,12 +398,12 @@ func pluginRemoveCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
-			homeDir, err := config.HomeDir()
+			pluginsDir, err := config.PluginsDir()
 			if err != nil {
 				return err
 			}
 
-			pluginDir := filepath.Join(homeDir, "plugins", id)
+			pluginDir := filepath.Join(pluginsDir, id)
 			if _, err := os.Stat(pluginDir); os.IsNotExist(err) {
 				return fmt.Errorf("plugin %q not found at %s", id, pluginDir)
 			}

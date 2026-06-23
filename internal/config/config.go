@@ -692,6 +692,7 @@ type TeamConfig struct {
 // HomeDir returns the FastClaw root directory (default ~/.fastclaw).
 // Holds the sqlite db, sandbox roots, and FS-materialized agent caches.
 func HomeDir() (string, error) {
+	ensureDotEnvLoaded()
 	if h := os.Getenv("FASTCLAW_HOME"); h != "" {
 		return h, nil
 	}
@@ -700,6 +701,31 @@ func HomeDir() (string, error) {
 		return "", err
 	}
 	return filepath.Join(home, ".fastclaw"), nil
+}
+
+// PluginsDir returns the directory used for installed plugins.
+// Defaults to $FASTCLAW_HOME/plugins. FASTCLAW_PLUGINS_DIR can move only
+// plugin files off the main FastClaw home, e.g. away from a NAS mount.
+func PluginsDir() (string, error) {
+	ensureDotEnvLoaded()
+	if h := strings.TrimSpace(os.Getenv("FASTCLAW_PLUGINS_DIR")); h != "" {
+		return filepath.Clean(os.ExpandEnv(h)), nil
+	}
+	home, err := HomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, "plugins"), nil
+}
+
+// ToolsDir returns the utility tools directory paired with PluginsDir.
+// plugin-bridge is installed here and bridged npm plugins reference it.
+func ToolsDir() (string, error) {
+	pluginsDir, err := PluginsDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(pluginsDir), "tools"), nil
 }
 
 // AgentHomeDir returns ~/.fastclaw/agents/{agentID}/agent — the FS cache

@@ -300,7 +300,11 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 	systemPlugins := readSystemPlugins(st)
 	if systemPlugins.Enabled {
 		pluginMgr = plugin.NewManager(mb)
-		pluginPaths := []string{filepath.Join(homeDir, "plugins")}
+		pluginsDir, err := config.PluginsDir()
+		if err != nil {
+			return nil, fmt.Errorf("resolve plugins dir: %w", err)
+		}
+		pluginPaths := []string{pluginsDir}
 		pluginPaths = append(pluginPaths, systemPlugins.Paths...)
 		if err := pluginMgr.Discover(pluginPaths); err != nil {
 			slog.Warn("plugin discovery error", "error", err)

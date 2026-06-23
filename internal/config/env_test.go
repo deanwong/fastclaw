@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -118,6 +119,55 @@ func TestLoadEnvDefaultsEnterpriseHRSyncStrategy(t *testing.T) {
 	if got := cfg.EnterpriseAuth.HRSyncStrategy; got != "hr_sync_v1" {
 		t.Fatalf("default HRSyncStrategy = %q", got)
 	}
+}
+
+func TestPluginsDirReadsEnv(t *testing.T) {
+	t.Setenv("FASTCLAW_PLUGINS_DIR", "/tmp/fastclaw-custom/plugins")
+
+	dir, err := PluginsDir()
+	if err != nil {
+		t.Fatalf("PluginsDir: %v", err)
+	}
+	if dir != "/tmp/fastclaw-custom/plugins" {
+		t.Fatalf("PluginsDir = %q", dir)
+	}
+
+	toolsDir, err := ToolsDir()
+	if err != nil {
+		t.Fatalf("ToolsDir: %v", err)
+	}
+	if toolsDir != "/tmp/fastclaw-custom/tools" {
+		t.Fatalf("ToolsDir = %q", toolsDir)
+	}
+}
+
+func TestHomeDirLoadsDotEnv(t *testing.T) {
+	unsetEnvForTest(t, "FASTCLAW_HOME")
+	resetDotEnvOnceForTest(t)
+
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, ".env")
+	wantHome := filepath.Join(dir, "home-from-env")
+	if err := os.WriteFile(envPath, []byte("FASTCLAW_HOME="+wantHome+"\n"), 0o644); err != nil {
+		t.Fatalf("write .env: %v", err)
+	}
+	t.Setenv("FASTCLAW_ENV_FILE", envPath)
+
+	got, err := HomeDir()
+	if err != nil {
+		t.Fatalf("HomeDir: %v", err)
+	}
+	if got != wantHome {
+		t.Fatalf("HomeDir = %q, want %q", got, wantHome)
+	}
+}
+
+func resetDotEnvOnceForTest(t *testing.T) {
+	t.Helper()
+	loadDotEnvOnce = sync.Once{}
+	t.Cleanup(func() {
+		loadDotEnvOnce = sync.Once{}
+	})
 }
 
 func TestParseDotEnvLine(t *testing.T) {
