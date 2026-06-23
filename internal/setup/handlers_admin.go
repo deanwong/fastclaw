@@ -687,11 +687,23 @@ func (s *Server) handleAdminChats(w http.ResponseWriter, r *http.Request) {
 		if row.OwnerUsername != "" {
 			entry["ownerUsername"] = row.OwnerUsername
 		}
+		if row.OwnerExternalID != "" {
+			entry["ownerExternalId"] = row.OwnerExternalID
+		}
 		if row.OwnerEmail != "" {
 			entry["ownerEmail"] = row.OwnerEmail
 		}
 		if row.OwnerDisplayName != "" {
 			entry["ownerDisplayName"] = row.OwnerDisplayName
+		}
+		if row.ChatterUserID != "" {
+			entry["chatterUserId"] = row.ChatterUserID
+		}
+		if row.ChatterExternalID != "" {
+			entry["chatterExternalId"] = row.ChatterExternalID
+		}
+		if row.ChatterDisplayName != "" {
+			entry["chatterDisplayName"] = row.ChatterDisplayName
 		}
 		out = append(out, entry)
 	}

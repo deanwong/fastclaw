@@ -2705,10 +2705,13 @@ func (d *DBStore) ListAdminChatSessionsPage(ctx context.Context, opts PagingOpti
 	paging := normalizePaging(opts, 50)
 	baseSQL := `SELECT
 		s.session_key, s.channel, s.account_id, s.chat_id, s.project_id, s.title, s.message_count, s.updated_at,
-		s.user_id, s.agent_id, a.name, COALESCE(u.username, ''), COALESCE(u.display_name, ''), COALESCE(u.email, '')
+		s.user_id, s.agent_id, a.name,
+		COALESCE(u.external_id, ''), COALESCE(u.username, ''), COALESCE(u.display_name, ''), COALESCE(u.email, ''),
+		COALESCE(s.chatter_user_id, ''), COALESCE(cu.external_id, ''), COALESCE(cu.display_name, '')
 		FROM sessions s
 		JOIN agents a ON a.id = s.agent_id
 		LEFT JOIN users u ON u.id = s.user_id
+		LEFT JOIN users cu ON cu.id = s.chatter_user_id
 		WHERE s.user_id <> '' AND s.agent_id <> ''`
 
 	return queryPage(ctx, d.db, d.ph, baseSQL,
@@ -2717,12 +2720,26 @@ func (d *DBStore) ListAdminChatSessionsPage(ctx context.Context, opts PagingOpti
 			var rec AdminChatSessionRecord
 			if err := rows.Scan(
 				&rec.Key, &rec.Channel, &rec.AccountID, &rec.ChatID, &rec.ProjectID, &rec.Title, &rec.MessageCount, &rec.UpdatedAt,
-				&rec.UserID, &rec.AgentID, &rec.AgentName, &rec.OwnerUsername, &rec.OwnerDisplayName, &rec.OwnerEmail,
+				&rec.UserID, &rec.AgentID, &rec.AgentName,
+				&rec.OwnerExternalID, &rec.OwnerUsername, &rec.OwnerDisplayName, &rec.OwnerEmail,
+				&rec.ChatterUserID, &rec.ChatterExternalID, &rec.ChatterDisplayName,
 			); err != nil {
 				return AdminChatSessionRecord{}, err
 			}
 			return rec, nil
 		})
+}
+
+func (d *DBStore) LookupSessionOwner(ctx context.Context, agentID, sessionKey string) (string, error) {
+	row := d.db.QueryRowContext(ctx,
+		fmt.Sprintf(`SELECT user_id FROM sessions WHERE agent_id = %s AND session_key = %s LIMIT 1`,
+			d.ph(1), d.ph(2)),
+		agentID, sessionKey)
+	var userID string
+	if err := row.Scan(&userID); err != nil {
+		return "", scanErr(err)
+	}
+	return userID, nil
 }
 
 // LookupSessionTriple is ResolveActiveSessionKey's inverse: given a

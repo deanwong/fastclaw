@@ -38,15 +38,13 @@ func (a *Agent) handleSlashCommand(msg bus.InboundMessage) slashResult {
 	}
 	args := parts[1:]
 
-	// Owner-only gate for write commands. Read-only inspections (/status,
+	// Owner/admin gate for write commands. Read-only inspections (/status,
 	// /usage, /insights, /help, /version, /start, /whoami) stay open so
 	// any group member can self-serve info. Mutators that change the
 	// agent's runtime state (model, personality) or the session history
-	// (new/reset/undo/retry/compact) are restricted to the agent owner
-	// + per-channel admin allowlist — without this gate, anyone in a
-	// Discord guild could `/model haiku` and silently downgrade a shared
-	// agent for everyone else.
-	if writeSlashCommands[cmd] && !a.isAdminChatter(msg) {
+	// (new/reset/undo/retry/compact) are restricted unless the command is
+	// explicitly safe for the current peer shape.
+	if slashRequiresAdmin(cmd, msg) && !a.isAdminChatter(msg) {
 		return slashResult{
 			handled: true,
 			reply:   fmt.Sprintf("🔒 `%s` 只有 agent owner / admin 能用。让 owner 把你的 platform 用户 ID 加进 agent.json 的 `admins.%s` 里(用 `/whoami` 查自己的 ID)。", cmd, msg.Channel),
@@ -159,14 +157,11 @@ var writeSlashCommands = map[string]bool{
 // identified by direct equality with the agent's ownerUserID. No
 // per-platform allowlist needed.
 //
-// IM channels (discord, telegram, slack, ...): UserID is the platform's
-// own user ID (Discord snowflake, Telegram numeric ID, ...), which has
-// no inherent link to the agent's FastClaw owner. The owner registers
-// platform IDs in agent.json's `admins[channel]` to grant access — and,
-// to keep single-user dev installs from being locked out of their own
-// agent, an empty/absent allowlist for the channel falls through to
-// "anyone can run it" (the legacy behavior). Operators who care about
-// group-chat protection populate the list to lock it down.
+// IM channels (discord, telegram, slack, ...): UserID is normalized at
+// the gateway boundary to a FastClaw user id when possible. Explicit
+// admins[channel] entries still grant access; when no allowlist is
+// configured, fall back to owner equality rather than treating every
+// chatter as an admin.
 func (a *Agent) isAdminChatter(msg bus.InboundMessage) bool {
 	// Web / api carry FastClaw UUIDs directly; owner check is sufficient.
 	if msg.Channel == "web" || msg.Channel == "api" {
@@ -174,10 +169,7 @@ func (a *Agent) isAdminChatter(msg bus.InboundMessage) bool {
 	}
 	list, ok := a.admins[msg.Channel]
 	if !ok || len(list) == 0 {
-		// No allowlist configured for this channel → preserve legacy
-		// unrestricted behavior. Operators opt in to group-chat
-		// protection by populating admins[channel].
-		return true
+		return msg.UserID != "" && msg.UserID == a.ownerUserID
 	}
 	for _, id := range list {
 		if id == msg.UserID {
@@ -460,7 +452,7 @@ func (a *Agent) slashHelp() string {
 	return `⚡ FastClaw Commands
 
 Conversation
-  /new, /reset    — Clear session history
+  /new, /reset    — Clear session history (self-service in DM)
   /retry          — Re-run last message
   /undo           — Undo last turn
 
@@ -490,9 +482,9 @@ Info
   /version        — Show version
   /whoami         — Show your platform user ID
 
-🔒 Write commands (/new /reset /undo /retry /compact /model /personality)
-   in IM channels are restricted to the agent owner + admins listed in
-   agent.json's "admins" field. Use /whoami to find your ID.`
+🔒 Write commands are restricted to the agent owner + admins listed in
+   agent.json's "admins" field. DM /new and /reset only affect your own
+   session and do not require admin. Use /whoami to find your ID.`
 }
 
 // slashPlan handles `/plan <task>`: republish the rest of the message

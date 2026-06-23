@@ -24,6 +24,9 @@ func (noopSessionStore) ListMessages(context.Context, string, string) ([]provide
 func (noopSessionStore) ListWebSessions(context.Context, string) ([]WebSession, error) {
 	return nil, nil
 }
+func (noopSessionStore) LookupSessionOwner(context.Context, string, string) (string, error) {
+	return "", nil
+}
 func (noopSessionStore) DeleteSession(context.Context, string, string) error {
 	return nil
 }

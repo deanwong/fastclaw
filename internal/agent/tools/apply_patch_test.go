@@ -196,6 +196,28 @@ func TestApplyHunks_SingleHunk(t *testing.T) {
 	}
 }
 
+func TestApplyPatchIdentityFilesBlockedForNonAdmin(t *testing.T) {
+	r := NewRegistry(t.TempDir(), "")
+	ctx := WithTurnState(context.Background(), &TurnState{failures: &turnFailureState{}})
+	for _, path := range []string{"SOUL.md", "IDENTITY.md", "agent.json"} {
+		t.Run("read_"+path, func(t *testing.T) {
+			got, err := r.readForPatch(ctx, path)
+			if err != nil {
+				t.Fatalf("readForPatch: %v", err)
+			}
+			if got != IdentityFileRefusal {
+				t.Fatalf("readForPatch = %q, want refusal", got)
+			}
+		})
+		t.Run("write_"+path, func(t *testing.T) {
+			err := r.writeForPatch(ctx, path, "new content")
+			if err == nil || !strings.Contains(err.Error(), IdentityFileRefusal) {
+				t.Fatalf("writeForPatch error = %v, want refusal", err)
+			}
+		})
+	}
+}
+
 func TestApplyHunks_MultipleHunksAdvanceAnchor(t *testing.T) {
 	// Two hunks anchored on the same context line; the applier must advance
 	// past the first match so the second hunk lands on the second occurrence.

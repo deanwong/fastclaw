@@ -58,9 +58,13 @@ export interface AdminChatSessionEntry extends ChatSessionEntry {
   agentId: string;
   agentName?: string;
   userId: string;
+  ownerExternalId?: string;
   ownerUsername?: string;
   ownerDisplayName?: string;
   ownerEmail?: string;
+  chatterUserId?: string;
+  chatterExternalId?: string;
+  chatterDisplayName?: string;
 }
 
 export interface AdminListChatsParams {

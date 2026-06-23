@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
@@ -16,8 +18,10 @@ import (
 // scoping is implicit at the call site instead of getting plumbed through
 // every agent loop call.
 type StoreAdapter struct {
-	st     store.Store
-	userID string
+	st         store.Store
+	userID     string
+	ownerMu    sync.Mutex
+	ownerCache map[string]string
 }
 
 func NewStoreAdapter(st store.Store, userID string) *StoreAdapter {
@@ -25,7 +29,11 @@ func NewStoreAdapter(st store.Store, userID string) *StoreAdapter {
 }
 
 func (a *StoreAdapter) GetSession(ctx context.Context, agentID, sessionKey string) ([]provider.Message, error) {
-	rec, err := a.st.GetSession(ctx, a.userID, agentID, sessionKey)
+	ownerID, err := a.resolveSessionOwner(ctx, agentID, sessionKey)
+	if err != nil {
+		return nil, err
+	}
+	rec, err := a.st.GetSession(ctx, ownerID, agentID, sessionKey)
 	if err != nil || rec == nil {
 		return nil, err
 	}
@@ -103,7 +111,14 @@ func (a *StoreAdapter) ResolveActiveSessionKey(ctx context.Context, agentID, cha
 // (channel, accountID, chatID). Used when a URL hand-off carries only
 // the session_key and the handler needs the conversation triple back.
 func (a *StoreAdapter) LookupSessionTriple(ctx context.Context, agentID, sessionKey string) (string, string, string, error) {
-	ch, acc, ci, err := a.st.LookupSessionTriple(ctx, a.userID, agentID, sessionKey)
+	ownerID, err := a.resolveSessionOwner(ctx, agentID, sessionKey)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return "", "", "", nil
+		}
+		return "", "", "", err
+	}
+	ch, acc, ci, err := a.st.LookupSessionTriple(ctx, ownerID, agentID, sessionKey)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return "", "", "", nil
@@ -118,7 +133,14 @@ func (a *StoreAdapter) LookupSessionTriple(ctx context.Context, agentID, session
 // than an error so callers can use the empty string to mean "fall back
 // to the per-chat workspace dir".
 func (a *StoreAdapter) LookupSessionProject(ctx context.Context, agentID, sessionKey string) (string, error) {
-	pid, err := a.st.LookupSessionProject(ctx, a.userID, agentID, sessionKey)
+	ownerID, err := a.resolveSessionOwner(ctx, agentID, sessionKey)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return "", nil
+		}
+		return "", err
+	}
+	pid, err := a.st.LookupSessionProject(ctx, ownerID, agentID, sessionKey)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return "", nil
@@ -139,7 +161,11 @@ func (a *StoreAdapter) AppendMessage(ctx context.Context, agentID, sessionKey st
 // Used by the chat history UI so users see the original conversation
 // even after compaction has shrunk the LLM-facing working set.
 func (a *StoreAdapter) ListMessages(ctx context.Context, agentID, sessionKey string) ([]provider.Message, error) {
-	sms, err := a.st.ListSessionMessages(ctx, a.userID, agentID, sessionKey)
+	ownerID, err := a.resolveSessionOwner(ctx, agentID, sessionKey)
+	if err != nil {
+		return nil, err
+	}
+	sms, err := a.st.ListSessionMessages(ctx, ownerID, agentID, sessionKey)
 	if err != nil {
 		return nil, err
 	}
@@ -148,6 +174,69 @@ func (a *StoreAdapter) ListMessages(ctx context.Context, agentID, sessionKey str
 		msgs[i] = providerMessageFromStored(m)
 	}
 	return msgs, nil
+}
+
+func (a *StoreAdapter) resolveSessionOwner(ctx context.Context, agentID, sessionKey string) (string, error) {
+	if a == nil {
+		return "", nil
+	}
+	if a.st == nil || a.userID == "" || agentID == "" || sessionKey == "" {
+		return a.userID, nil
+	}
+	key := agentID + "\x00" + sessionKey
+	a.ownerMu.Lock()
+	if a.ownerCache != nil {
+		if ownerID, ok := a.ownerCache[key]; ok {
+			a.ownerMu.Unlock()
+			return ownerID, nil
+		}
+	}
+	a.ownerMu.Unlock()
+
+	ownerID, err := a.st.LookupSessionOwner(ctx, agentID, sessionKey)
+	if err != nil {
+		return "", err
+	}
+	if ownerID != a.userID {
+		ok, err := a.canReadSessionOwner(ctx, ownerID)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "", store.ErrNotFound
+		}
+	}
+	a.ownerMu.Lock()
+	if a.ownerCache == nil {
+		a.ownerCache = make(map[string]string)
+	}
+	a.ownerCache[key] = ownerID
+	a.ownerMu.Unlock()
+	return ownerID, nil
+}
+
+func (a *StoreAdapter) canReadSessionOwner(ctx context.Context, ownerID string) (bool, error) {
+	owner, err := a.st.GetUser(ctx, ownerID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("session owner lookup: %w", err)
+	}
+	if owner.Role != "app_user" {
+		return false, nil
+	}
+	if owner.APIKeyID == a.userID || owner.APIKeyID == "owner:"+a.userID {
+		return true, nil
+	}
+	caller, err := a.st.GetUser(ctx, a.userID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("session caller lookup: %w", err)
+	}
+	return caller.APIKeyID != "" && owner.APIKeyID == caller.APIKeyID, nil
 }
 
 // sessionMessageFromProvider converts a provider.Message into the wire

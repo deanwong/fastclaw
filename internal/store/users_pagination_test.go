@@ -108,6 +108,7 @@ func TestListAdminChatSessionsPagePagesJoinedRows(t *testing.T) {
 			DisplayName:  fmt.Sprintf("User %d", i),
 			Role:         "user",
 			Status:       "active",
+			ExternalID:   fmt.Sprintf("owner-ext-%d", i),
 			CreatedAt:    base.Add(time.Duration(i) * time.Minute),
 		}
 		if err := st.CreateUser(ctx, rec); err != nil {
@@ -125,6 +126,20 @@ func TestListAdminChatSessionsPagePagesJoinedRows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	chatter := &UserRecord{
+		ID:          "u_chatter",
+		Username:    "chatter",
+		Email:       "chatter@example.com",
+		DisplayName: "Chatter User",
+		Role:        "app_user",
+		Status:      "active",
+		APIKeyID:    "owner:u0",
+		ExternalID:  "chatter-ext",
+		CreatedAt:   base,
+	}
+	if err := st.CreateUser(ctx, chatter); err != nil {
+		t.Fatal(err)
+	}
 
 	sessions := []struct {
 		userID  string
@@ -137,7 +152,11 @@ func TestListAdminChatSessionsPagePagesJoinedRows(t *testing.T) {
 		{userID: "u0", agentID: "agt_1", key: "s2", mins: 2},
 	}
 	for _, tc := range sessions {
-		if err := st.SaveSession(ctx, tc.userID, tc.agentID, tc.key, &SessionRecord{
+		saveCtx := ctx
+		if tc.key == "s2" {
+			saveCtx = WithChatterUserID(ctx, "u_chatter")
+		}
+		if err := st.SaveSession(saveCtx, tc.userID, tc.agentID, tc.key, &SessionRecord{
 			Channel:   "web",
 			ChatID:    tc.key,
 			Messages:  []SessionMessage{{Role: "user", Content: tc.key}},
@@ -167,6 +186,12 @@ func TestListAdminChatSessionsPagePagesJoinedRows(t *testing.T) {
 	}
 	if page[0].AgentName != "agent1" || page[0].OwnerUsername != "user0" {
 		t.Fatalf("joined row = %+v, want agent1/user0", page[0])
+	}
+	if page[0].OwnerExternalID != "owner-ext-0" {
+		t.Fatalf("owner external id = %q, want owner-ext-0", page[0].OwnerExternalID)
+	}
+	if page[0].ChatterUserID != "u_chatter" || page[0].ChatterExternalID != "chatter-ext" || page[0].ChatterDisplayName != "Chatter User" {
+		t.Fatalf("chatter identity = %+v, want u_chatter/chatter-ext/Chatter User", page[0])
 	}
 
 	page, total, err = st.ListAdminChatSessionsPage(ctx, PagingOptions{Limit: 2, Offset: 2})

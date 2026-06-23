@@ -464,7 +464,9 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		// image-tool already saved the real file to /workspace. Dedupe
 		// by filename so we don't double-send anything
 		// splitMediaFromReply already resolved.
-		items = appendRecentWorkspaceMedia(ctx, g.workspace.Store, task.AgentID, task.Message.ProjectID, workspaceSessionKey, turnStart, items)
+		if len(items) == 0 {
+			items = appendRecentWorkspaceMedia(ctx, g.workspace.Store, task.AgentID, task.Message.ProjectID, workspaceSessionKey, turnStart, items)
+		}
 		if finishIMStream(ctx, imStreams, text, items) {
 			return reply, nil
 		}

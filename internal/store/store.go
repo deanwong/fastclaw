@@ -83,6 +83,10 @@ type Store interface {
 	SaveSession(ctx context.Context, userID, agentID, sessionKey string, session *SessionRecord) error
 	ListSessions(ctx context.Context, userID, agentID string) ([]SessionMeta, error)
 	ListAdminChatSessionsPage(ctx context.Context, opts PagingOptions) ([]AdminChatSessionRecord, int, error)
+	// LookupSessionOwner returns the user_id that owns a session_key for
+	// an agent. Callers use this to read app_user sessions through the
+	// parent UserSpace after separately validating the owner relationship.
+	LookupSessionOwner(ctx context.Context, agentID, sessionKey string) (string, error)
 	// ListSessionOwnerPairs returns every distinct (user_id, agent_id)
 	// pair present in the sessions table. Used by the admin Chats page
 	// to discover non-owner sessions: when a chatter binds their own bot
@@ -516,12 +520,16 @@ type SessionMeta struct {
 // user and agent display metadata for the platform admin Chats page.
 type AdminChatSessionRecord struct {
 	SessionMeta
-	UserID           string `json:"userId"`
-	AgentID          string `json:"agentId"`
-	AgentName        string `json:"agentName,omitempty"`
-	OwnerUsername    string `json:"ownerUsername,omitempty"`
-	OwnerDisplayName string `json:"ownerDisplayName,omitempty"`
-	OwnerEmail       string `json:"ownerEmail,omitempty"`
+	UserID             string `json:"userId"`
+	AgentID            string `json:"agentId"`
+	AgentName          string `json:"agentName,omitempty"`
+	OwnerExternalID    string `json:"ownerExternalId,omitempty"`
+	OwnerUsername      string `json:"ownerUsername,omitempty"`
+	OwnerDisplayName   string `json:"ownerDisplayName,omitempty"`
+	OwnerEmail         string `json:"ownerEmail,omitempty"`
+	ChatterUserID      string `json:"chatterUserId,omitempty"`
+	ChatterExternalID  string `json:"chatterExternalId,omitempty"`
+	ChatterDisplayName string `json:"chatterDisplayName,omitempty"`
 }
 
 // ProjectRecord is a per-(user, agent) named workspace group. Sessions
