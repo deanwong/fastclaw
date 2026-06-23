@@ -756,15 +756,13 @@ const (
 	NSObservability  = "observability"
 )
 
-// registerChannelsFromStore loads every enabled kind="channel" row from
-// configs and starts a channel adapter for each, regardless of
-// scope. The owner is captured per-row and resolved at message receipt
-// time via LookupChannelByCredential.
+// registerChannelsFromStore loads every enabled channel row from the
+// dedicated channels table and starts an adapter for each.
 func registerChannelsFromStore(st store.Store, mb *bus.MessageBus, chanMgr *channels.Manager) error {
 	if st == nil {
 		return nil
 	}
-	rows, err := allChannelRows(st)
+	rows, err := st.ListAllChannels(context.Background())
 	if err != nil {
 		return err
 	}
@@ -772,25 +770,12 @@ func registerChannelsFromStore(st store.Store, mb *bus.MessageBus, chanMgr *chan
 		if !r.Enabled {
 			continue
 		}
-		if err := registerChannelInstance(r, mb, chanMgr, st, false); err != nil {
+		if err := registerChannelFromRecord(r, mb, chanMgr, st, false); err != nil {
 			slog.Warn("register channel failed",
-				"type", r.Name, "user_id", r.UserID, "agent_id", r.AgentID, "error", err)
+				"type", r.Type, "user_id", r.UserID, "agent_id", r.AgentID, "error", err)
 		}
 	}
 	return nil
-}
-
-// allChannelRows returns every channel row regardless of ownership —
-// system rows (”,”) plus per-user, per-agent, and per-(user, agent)
-// rows. The boot path needs the union so each owner's adapter is
-// hot-started; per-row routing is decided later at message-receipt
-// time via LookupChannelByCredential.
-func allChannelRows(st store.Store) ([]store.ConfigRecord, error) {
-	rows, err := st.QueryAllConfigs(context.Background(), store.KindChannel)
-	if err != nil {
-		return nil, err
-	}
-	return rows, nil
 }
 
 // markdownMediaRefRegex matches markdown image/file references. We keep

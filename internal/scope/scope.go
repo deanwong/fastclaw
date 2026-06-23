@@ -176,36 +176,36 @@ func Channels(ctx context.Context, st store.Store, userID, agentID string) (map[
 		return nil, errors.New("scope.Channels: store is required")
 	}
 	out := map[string]config.ChannelConfig{}
-	apply := func(rows []store.ConfigRecord) {
+	apply := func(rows []store.ChannelRecord) {
 		for _, r := range rows {
 			if !r.Enabled {
-				delete(out, r.Name)
+				delete(out, r.Type)
 				continue
 			}
-			out[r.Name] = channelToConfig(r)
+			out[r.Type] = channelRecordToConfig(r)
 		}
 	}
-	if rows, err := st.ListConfigs(ctx, store.KindChannel, "", ""); err != nil {
+	if rows, err := st.ListChannels(ctx, "", ""); err != nil {
 		return nil, err
 	} else {
 		apply(rows)
 	}
 	if userID != "" {
-		if rows, err := st.ListConfigs(ctx, store.KindChannel, userID, ""); err != nil {
+		if rows, err := st.ListChannels(ctx, userID, ""); err != nil {
 			return nil, err
 		} else {
 			apply(rows)
 		}
 	}
 	if agentID != "" {
-		if rows, err := st.ListConfigs(ctx, store.KindChannel, "", agentID); err != nil {
+		if rows, err := st.ListChannels(ctx, "", agentID); err != nil {
 			return nil, err
 		} else {
 			apply(rows)
 		}
 	}
 	if userID != "" && agentID != "" {
-		if rows, err := st.ListConfigs(ctx, store.KindChannel, userID, agentID); err != nil {
+		if rows, err := st.ListChannels(ctx, userID, agentID); err != nil {
 			return nil, err
 		} else {
 			apply(rows)
@@ -343,16 +343,8 @@ func SaveProvider(ctx context.Context, st store.Store, userID, agentID, name str
 // ownership. credentialKey is the stable lookup handle for inbound
 // dispatch (bot token tail, app id).
 func SaveChannel(ctx context.Context, st store.Store, userID, agentID, channelType, credentialKey string, enabled bool, c config.ChannelConfig) error {
-	rec := &store.ConfigRecord{
-		Kind:          store.KindChannel,
-		UserID:        userID,
-		AgentID:       agentID,
-		Name:          channelType,
-		Enabled:       enabled,
-		CredentialKey: credentialKey,
-		Data:          channelToData(c),
-	}
-	return st.SaveConfig(ctx, rec)
+	rec := channelConfigToRecord(userID, agentID, channelType, credentialKey, enabled, c)
+	return st.SaveChannel(ctx, &rec)
 }
 
 func providerToConfig(r store.ConfigRecord) config.ProviderConfig {
@@ -385,4 +377,55 @@ func channelToData(c config.ChannelConfig) map[string]interface{} {
 	_ = json.Unmarshal(blob, &m)
 	delete(m, "enabled") // enabled lives on the row column, not in data
 	return m
+}
+
+func channelRecordToConfig(r store.ChannelRecord) config.ChannelConfig {
+	cc := config.ChannelConfig{
+		Enabled:  r.Enabled,
+		BotToken: r.BotToken,
+		AppToken: r.AppToken,
+	}
+	if len(r.Data) > 0 {
+		if blob, err := json.Marshal(r.Data); err == nil && len(blob) > 0 {
+			_ = json.Unmarshal(blob, &cc)
+		}
+	}
+	if r.AccountID != "" {
+		cc.Accounts = map[string]config.AccountConfig{
+			r.AccountID: {
+				BotToken:    r.BotToken,
+				BaseURL:     r.BaseURL,
+				UserID:      r.PlatformUserID,
+				EncryptKey:  r.EncryptKey,
+				UseLongConn: r.UseLongConn,
+			},
+		}
+	}
+	cc.Enabled = r.Enabled
+	return cc
+}
+
+func channelConfigToRecord(userID, agentID, channelType, credentialKey string, enabled bool, c config.ChannelConfig) store.ChannelRecord {
+	rec := store.ChannelRecord{
+		UserID:         userID,
+		AgentID:        agentID,
+		Type:           channelType,
+		AccountID:      credentialKey,
+		Enabled:        enabled,
+		BotToken:       c.BotToken,
+		AppToken:       c.AppToken,
+		UseLongConn:    false,
+		SharedIdentity: false,
+		Data:           channelToData(c),
+	}
+	if acct, ok := c.Accounts[credentialKey]; ok {
+		if acct.BotToken != "" {
+			rec.BotToken = acct.BotToken
+		}
+		rec.BaseURL = acct.BaseURL
+		rec.PlatformUserID = acct.UserID
+		rec.EncryptKey = acct.EncryptKey
+		rec.UseLongConn = acct.UseLongConn
+	}
+	return rec
 }

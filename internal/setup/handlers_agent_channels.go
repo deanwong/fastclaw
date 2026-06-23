@@ -141,12 +141,12 @@ func (s *Server) handleListAgentChannels(w http.ResponseWriter, r *http.Request)
 	// time). New rows are never written there.
 	out := make([]channelOut, 0)
 	if caller != "" {
-		if rows, err := s.dataStore.ListConfigs(r.Context(), store.KindChannel, caller, id); err == nil {
-			out = append(out, flattenChannelRows(rows, "agent", "", "")...)
+		if rows, err := s.dataStore.ListChannels(r.Context(), caller, id); err == nil {
+			out = append(out, flattenChannelRecords(rows, "agent", "", "")...)
 		}
 	}
-	if rows, err := s.dataStore.ListConfigs(r.Context(), store.KindChannel, "", id); err == nil {
-		out = append(out, flattenChannelRows(rows, "agent", "", "")...)
+	if rows, err := s.dataStore.ListChannels(r.Context(), "", id); err == nil {
+		out = append(out, flattenChannelRecords(rows, "agent", "", "")...)
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"channels": out})
 }
@@ -164,42 +164,24 @@ func filterAccounts(allow map[[2]string]bool) accountFilter {
 	}
 }
 
-func flattenChannelRows(rows []store.ConfigRecord, source string, _, _ string, filters ...accountFilter) []channelOut {
+func flattenChannelRecords(rows []store.ChannelRecord, source string, _, _ string, filters ...accountFilter) []channelOut {
 	out := make([]channelOut, 0, len(rows))
 	for _, rec := range rows {
-		cc := decodeChannelConfigFromRecord(&rec)
-		if len(cc.Accounts) == 0 {
-			if len(filters) > 0 && !filters[0](rec.Name, "") {
-				continue
-			}
-			out = append(out, channelOut{
-				Type:      rec.Name,
-				AccountID: "",
-				BotToken:  maskAPIKey(cc.BotToken),
-				Enabled:   rec.Enabled,
-				UpdatedAt: rec.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"),
-				Source:    source,
-			})
+		if rec.AccountID == "" {
 			continue
 		}
-		for accountID, acct := range cc.Accounts {
-			if len(filters) > 0 && !filters[0](rec.Name, accountID) {
-				continue
-			}
-			tok := acct.BotToken
-			if tok == "" {
-				tok = cc.BotToken
-			}
-			out = append(out, channelOut{
-				Type:        rec.Name,
-				AccountID:   accountID,
-				BotUsername: accountID,
-				BotToken:    maskAPIKey(tok),
-				Enabled:     rec.Enabled,
-				UpdatedAt:   rec.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"),
-				Source:      source,
-			})
+		if len(filters) > 0 && !filters[0](rec.Type, rec.AccountID) {
+			continue
 		}
+		out = append(out, channelOut{
+			Type:        rec.Type,
+			AccountID:   rec.AccountID,
+			BotUsername: rec.AccountID,
+			BotToken:    maskAPIKey(rec.BotToken),
+			Enabled:     rec.Enabled,
+			UpdatedAt:   rec.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"),
+			Source:      source,
+		})
 	}
 	return out
 }
@@ -279,7 +261,7 @@ func (s *Server) handleConnectAgentTelegram(w http.ResponseWriter, r *http.Reque
 	}
 
 	s.invalidateOwner(uid, aid)
-	if rec, _ := s.dataStore.LookupChannelByCredential(r.Context(), "telegram", credKey); rec != nil {
+	if rec, _ := s.dataStore.LookupChannel(r.Context(), "telegram", credKey); rec != nil {
 		s.hotRegisterChannel(*rec)
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{
@@ -303,48 +285,26 @@ func (s *Server) handleDisconnectAgentChannel(w http.ResponseWriter, r *http.Req
 	// Locate the channel row at the resolved scope (agent for owner /
 	// admin, user for non-owner overlay). Match by accountID inside the
 	// row's Accounts map.
-	rows, err := s.dataStore.ListConfigs(r.Context(), store.KindChannel, uid, aid)
-	if err != nil {
+	rec, err := s.dataStore.LookupChannel(r.Context(), channelType, accountID)
+	if err != nil || rec == nil {
+		jsonResponse(w, http.StatusNotFound, map[string]any{"error": "binding not found"})
+		return
+	}
+	if rec.UserID != uid || rec.AgentID != aid {
+		jsonResponse(w, http.StatusNotFound, map[string]any{"error": "binding not found"})
+		return
+	}
+	if err := s.dataStore.DeleteChannel(r.Context(), rec.ID); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	for _, rec := range rows {
-		if rec.Name != channelType {
-			continue
-		}
-		cc := decodeChannelConfigFromRecord(&rec)
-		_, hasAcct := cc.Accounts[accountID]
-		// When the row has no Accounts map, treat it as the legacy
-		// single-bot shape; accountID must be empty to match.
-		if !hasAcct && !(len(cc.Accounts) == 0 && accountID == "") {
-			continue
-		}
-		if hasAcct {
-			delete(cc.Accounts, accountID)
-		}
-		// If nothing left, drop the row; otherwise rewrite it.
-		if len(cc.Accounts) == 0 && (cc.BotToken == "" || hasAcct) {
-			if err := s.dataStore.DeleteConfig(r.Context(), rec.ID); err != nil {
-				jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-				return
-			}
-		} else {
-			if err := scope.SaveChannelByScope(r.Context(), s.dataStore, rec.LegacyScope(), rec.LegacyScopeID(), rec.Name, rec.CredentialKey, rec.Enabled, cc); err != nil {
-				jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-				return
-			}
-		}
-		// Drop the matching binding too.
-		if err := s.removeBinding(r, "", "", id, channelType, accountID); err != nil {
-			jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-			return
-		}
-		s.invalidateOwner(uid, aid)
-		s.hotUnregisterChannel(channelType, accountID)
-		jsonResponse(w, http.StatusOK, map[string]any{"ok": true})
+	if err := s.removeBinding(r, "", "", id, channelType, accountID); err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	jsonResponse(w, http.StatusNotFound, map[string]any{"error": "binding not found"})
+	s.invalidateOwner(uid, aid)
+	s.hotUnregisterChannel(channelType, accountID)
+	jsonResponse(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // appendBinding / removeBinding used to maintain a kind=setting,
@@ -471,7 +431,7 @@ func (s *Server) handleConnectAgentDiscord(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.invalidateOwner(uid, aid)
-	if rec, _ := s.dataStore.LookupChannelByCredential(r.Context(), "discord", credKey); rec != nil {
+	if rec, _ := s.dataStore.LookupChannel(r.Context(), "discord", credKey); rec != nil {
 		s.hotRegisterChannel(*rec)
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{
@@ -607,7 +567,7 @@ func (s *Server) handleConnectAgentSlack(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.invalidateOwner(uid, aid)
-	if rec, _ := s.dataStore.LookupChannelByCredential(r.Context(), "slack", credKey); rec != nil {
+	if rec, _ := s.dataStore.LookupChannel(r.Context(), "slack", credKey); rec != nil {
 		s.hotRegisterChannel(*rec)
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{
@@ -886,7 +846,7 @@ func (s *Server) persistWeChatAccount(r *http.Request, userID, agentIDArg, agent
 		return err
 	}
 	s.invalidateOwner(userID, agentIDArg)
-	if rec, _ := s.dataStore.LookupChannelByCredential(r.Context(), "wechat", credKey); rec != nil {
+	if rec, _ := s.dataStore.LookupChannel(r.Context(), "wechat", credKey); rec != nil {
 		s.hotRegisterChannel(*rec)
 	}
 	return nil
@@ -1052,7 +1012,7 @@ func (s *Server) handleConnectAgentFeishu(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.invalidateOwner(uid, aid)
-	if rec, _ := s.dataStore.LookupChannelByCredential(r.Context(), "feishu", credKey); rec != nil {
+	if rec, _ := s.dataStore.LookupChannel(r.Context(), "feishu", credKey); rec != nil {
 		s.hotRegisterChannel(*rec)
 	}
 	resp := map[string]any{
@@ -1164,7 +1124,7 @@ func (s *Server) handleConnectAgentLINE(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.invalidateOwner(uid, aid)
-	if rec, _ := s.dataStore.LookupChannelByCredential(r.Context(), "line", credKey); rec != nil {
+	if rec, _ := s.dataStore.LookupChannel(r.Context(), "line", credKey); rec != nil {
 		s.hotRegisterChannel(*rec)
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{
@@ -1251,7 +1211,7 @@ func (s *Server) handleConnectAgentWeCom(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.invalidateOwner(uid, aid)
-	if rec, _ := s.dataStore.LookupChannelByCredential(r.Context(), "wecom", credKey); rec != nil {
+	if rec, _ := s.dataStore.LookupChannel(r.Context(), "wecom", credKey); rec != nil {
 		s.hotRegisterChannel(*rec)
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{

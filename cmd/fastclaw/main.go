@@ -68,6 +68,10 @@ func (a *apiResolver) ReloadAgents() error { return a.gw.ReloadAgents() }
 // RegisterChannelFromConfig hot-starts a freshly-saved channel row.
 // Called by setup handlers after they persist a new bot config so the
 // adapter starts polling without a process restart.
+func (a *apiResolver) RegisterChannel(rec store.ChannelRecord) error {
+	return a.gw.RegisterChannel(rec)
+}
+
 func (a *apiResolver) RegisterChannelFromConfig(rec store.ConfigRecord) error {
 	return a.gw.RegisterChannelFromConfig(rec)
 }
@@ -108,6 +112,7 @@ func main() {
 	rootCmd.AddCommand(agentsCmd())
 	rootCmd.AddCommand(enterpriseAuthCmd())
 	rootCmd.AddCommand(sessionCmd())
+	rootCmd.AddCommand(migrateChannelsCmd())
 
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)

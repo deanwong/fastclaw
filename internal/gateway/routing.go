@@ -86,13 +86,12 @@ func (g *Gateway) processInbound(ctx context.Context) {
 }
 
 // resolveChannelOwner looks up the channels table for the inbound's
-// receiving channel and returns the owning user_id, or "" if not found
-// or scope==system (system channels have no individual owner).
+// receiving channel and returns the owning user_id, or "" if not found.
 func (g *Gateway) resolveChannelOwner(ctx context.Context, msg bus.InboundMessage) string {
 	if g.store == nil {
 		return ""
 	}
-	rec, err := g.store.LookupChannelByCredential(ctx, msg.Channel, msg.AccountID)
+	rec, err := g.store.LookupChannel(ctx, msg.Channel, msg.AccountID)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
 			logx.Warn(ctx, "channel lookup failed", "channel", msg.Channel, "error", err)
@@ -111,15 +110,11 @@ func (g *Gateway) resolveChannelOwner(ctx context.Context, msg bus.InboundMessag
 	// pre-seed a global bot. Fall back to the agent owner via agent_id
 	// when present so those rows route somewhere sensible.
 	if rec.AgentID != "" {
-		all, err := g.store.ListAllAgents(ctx)
-		if err != nil {
+		ar, err := g.store.GetAgent(ctx, rec.AgentID)
+		if err != nil || ar == nil {
 			return ""
 		}
-		for _, ar := range all {
-			if ar.ID == rec.AgentID {
-				return ar.UserID
-			}
-		}
+		return ar.UserID
 	}
 	return ""
 }

@@ -181,6 +181,15 @@ type Store interface {
 	DeleteAgentFile(ctx context.Context, agentID, userID, filename string) error
 	ListAgentFiles(ctx context.Context, agentID, userID string) ([]string, error)
 
+	// --- Channels (IM bot bindings) ---
+	ListChannels(ctx context.Context, userID, agentID string) ([]ChannelRecord, error)
+	ListAllChannels(ctx context.Context) ([]ChannelRecord, error)
+	ListChannelsByUser(ctx context.Context, userID string) ([]ChannelRecord, error)
+	GetChannel(ctx context.Context, id string) (*ChannelRecord, error)
+	SaveChannel(ctx context.Context, ch *ChannelRecord) error
+	DeleteChannel(ctx context.Context, id string) error
+	LookupChannel(ctx context.Context, channelType, accountID string) (*ChannelRecord, error)
+
 	// --- Configs (providers / channels / settings live here) ---
 	//
 	// One table backs all three concept families. Each row is keyed by
@@ -216,6 +225,9 @@ type Store interface {
 	GetConfigByName(ctx context.Context, kind, userID, agentID, name string) (*ConfigRecord, error)
 	SaveConfig(ctx context.Context, c *ConfigRecord) error
 	DeleteConfig(ctx context.Context, id string) error
+	// LookupChannelByCredential is a compatibility bridge for callers
+	// that still speak the legacy "credential key" naming. Channel
+	// business paths should prefer LookupChannel.
 	LookupChannelByCredential(ctx context.Context, channelType, credKey string) (*ConfigRecord, error)
 
 	// --- Cron jobs (per agent) ---
@@ -608,6 +620,45 @@ func (r ConfigRecord) LegacyScope() string {
 // agent) rows it returns "user_id/agent_id" so the JSON consumer has
 // enough to round-trip.
 func (r ConfigRecord) LegacyScopeID() string {
+	switch {
+	case r.UserID != "" && r.AgentID != "":
+		return r.UserID + "/" + r.AgentID
+	case r.UserID != "":
+		return r.UserID
+	case r.AgentID != "":
+		return r.AgentID
+	default:
+		return ""
+	}
+}
+
+// ChannelRecord is one account-scoped row in the dedicated channels
+// table. Unlike the legacy configs.kind="channel" storage, each row
+// represents exactly one (type, account_id) binding.
+type ChannelRecord struct {
+	ID             string                 `json:"id"`
+	UserID         string                 `json:"userId,omitempty"`
+	AgentID        string                 `json:"agentId,omitempty"`
+	Type           string                 `json:"type"`
+	AccountID      string                 `json:"accountId"`
+	Enabled        bool                   `json:"enabled"`
+	BotToken       string                 `json:"botToken,omitempty"`
+	AppToken       string                 `json:"appToken,omitempty"`
+	BaseURL        string                 `json:"baseUrl,omitempty"`
+	PlatformUserID string                 `json:"platformUserId,omitempty"`
+	EncryptKey     string                 `json:"encryptKey,omitempty"`
+	UseLongConn    bool                   `json:"useLongConn,omitempty"`
+	SharedIdentity bool                   `json:"sharedIdentity,omitempty"`
+	Data           map[string]interface{} `json:"data,omitempty"`
+	CreatedAt      time.Time              `json:"createdAt"`
+	UpdatedAt      time.Time              `json:"updatedAt"`
+}
+
+func (r ChannelRecord) LegacyScope() string {
+	return computeConfigScope(r.UserID, r.AgentID)
+}
+
+func (r ChannelRecord) LegacyScopeID() string {
 	switch {
 	case r.UserID != "" && r.AgentID != "":
 		return r.UserID + "/" + r.AgentID

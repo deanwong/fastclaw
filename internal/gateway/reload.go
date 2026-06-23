@@ -61,16 +61,26 @@ func (g *Gateway) reloadAgentForUser(_ context.Context, userID string) {
 	g.InvalidateUser(userID)
 }
 
-// RegisterChannelFromConfig hot-starts a channel adapter for a freshly-
-// saved configs row without restarting the process. Called by the
-// dashboard's per-agent channel handlers after a successful save so a
-// new Telegram bot starts polling immediately. Idempotent at the
-// chanMgr level — a re-save of the same accountID swaps the adapter.
-func (g *Gateway) RegisterChannelFromConfig(rec store.ConfigRecord) error {
+// RegisterChannel hot-starts a channel adapter for a freshly-saved row
+// without restarting the process.
+func (g *Gateway) RegisterChannel(rec store.ChannelRecord) error {
 	if g.chanMgr == nil || g.bus == nil {
 		return nil
 	}
-	return registerChannelInstance(rec, g.bus, g.chanMgr, g.store, true)
+	return registerChannelFromRecord(rec, g.bus, g.chanMgr, g.store, true)
+}
+
+// RegisterChannelFromConfig is kept as a compatibility bridge for any
+// caller that still passes the legacy configs-shaped row.
+func (g *Gateway) RegisterChannelFromConfig(rec store.ConfigRecord) error {
+	return g.RegisterChannel(store.ChannelRecord{
+		ID:        rec.ID,
+		UserID:    rec.UserID,
+		AgentID:   rec.AgentID,
+		Type:      rec.Name,
+		AccountID: rec.CredentialKey,
+		Enabled:   rec.Enabled,
+	})
 }
 
 // UnregisterChannel removes a channel from the routing table. Note:

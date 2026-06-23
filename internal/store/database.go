@@ -1482,6 +1482,27 @@ func (d *DBStore) migrationSQL() []string {
 		// hit the IF NOT EXISTS path inside the migrator and still get
 		// the index.
 		`CREATE INDEX IF NOT EXISTS idx_configs_credential ON configs (kind, credential_key)`,
+		`CREATE TABLE IF NOT EXISTS channels (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL DEFAULT '',
+			agent_id TEXT NOT NULL DEFAULT '',
+			type TEXT NOT NULL,
+			account_id TEXT NOT NULL,
+			enabled INTEGER NOT NULL DEFAULT 1,
+			bot_token TEXT NOT NULL DEFAULT '',
+			app_token TEXT NOT NULL DEFAULT '',
+			base_url TEXT NOT NULL DEFAULT '',
+			platform_user_id TEXT NOT NULL DEFAULT '',
+			encrypt_key TEXT NOT NULL DEFAULT '',
+			use_long_conn INTEGER NOT NULL DEFAULT 0,
+			shared_identity INTEGER NOT NULL DEFAULT 0,
+			data TEXT NOT NULL DEFAULT '{}',
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			UNIQUE (type, account_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_channels_user ON channels (user_id, agent_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_channels_agent ON channels (agent_id)`,
 		`CREATE TABLE IF NOT EXISTS cron_jobs (
 			id TEXT PRIMARY KEY,
 			user_id TEXT NOT NULL DEFAULT '',
@@ -3155,6 +3176,112 @@ func (d *DBStore) ListAgentFiles(ctx context.Context, agentID, userID string) ([
 	return files, rows.Err()
 }
 
+const channelSelectCols = `id, user_id, agent_id, type, account_id, enabled, bot_token, app_token, base_url, platform_user_id, encrypt_key, use_long_conn, shared_identity, data, created_at, updated_at`
+
+func (d *DBStore) ListChannels(ctx context.Context, userID, agentID string) ([]ChannelRecord, error) {
+	rows, err := d.db.QueryContext(ctx,
+		fmt.Sprintf(`SELECT `+channelSelectCols+`
+			FROM channels WHERE user_id = %s AND agent_id = %s ORDER BY type, account_id`,
+			d.ph(1), d.ph(2)),
+		userID, agentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanChannels(rows)
+}
+
+func (d *DBStore) ListAllChannels(ctx context.Context) ([]ChannelRecord, error) {
+	rows, err := d.db.QueryContext(ctx,
+		`SELECT `+channelSelectCols+` FROM channels ORDER BY user_id, agent_id, type, account_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanChannels(rows)
+}
+
+func (d *DBStore) ListChannelsByUser(ctx context.Context, userID string) ([]ChannelRecord, error) {
+	rows, err := d.db.QueryContext(ctx,
+		fmt.Sprintf(`SELECT `+channelSelectCols+`
+			FROM channels WHERE user_id = %s ORDER BY agent_id, type, account_id`,
+			d.ph(1)),
+		userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanChannels(rows)
+}
+
+func (d *DBStore) GetChannel(ctx context.Context, id string) (*ChannelRecord, error) {
+	row := d.db.QueryRowContext(ctx,
+		fmt.Sprintf(`SELECT `+channelSelectCols+` FROM channels WHERE id = %s`, d.ph(1)), id)
+	return scanChannelRow(row)
+}
+
+func (d *DBStore) SaveChannel(ctx context.Context, ch *ChannelRecord) error {
+	if ch == nil {
+		return errors.New("store: SaveChannel requires record")
+	}
+	if ch.Type == "" || ch.AccountID == "" {
+		return errors.New("store: SaveChannel requires type and account_id")
+	}
+	now := time.Now().UTC()
+	if ch.CreatedAt.IsZero() {
+		ch.CreatedAt = now
+	}
+	ch.UpdatedAt = now
+	if ch.ID == "" {
+		ch.ID = randomChannelID()
+	}
+	dataBytes, _ := json.Marshal(ch.Data)
+	enabled := boolToInt(ch.Enabled)
+	useLongConn := boolToInt(ch.UseLongConn)
+	sharedIdentity := boolToInt(ch.SharedIdentity)
+	if d.dialect == "postgres" {
+		_, err := d.db.ExecContext(ctx,
+			`INSERT INTO channels (id, user_id, agent_id, type, account_id, enabled, bot_token, app_token, base_url,
+				platform_user_id, encrypt_key, use_long_conn, shared_identity, data, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+			ON CONFLICT (type, account_id) DO UPDATE SET
+				user_id=$2, agent_id=$3, enabled=$6, bot_token=$7, app_token=$8, base_url=$9,
+				platform_user_id=$10, encrypt_key=$11, use_long_conn=$12, shared_identity=$13,
+				data=$14, updated_at=$16`,
+			ch.ID, ch.UserID, ch.AgentID, ch.Type, ch.AccountID, enabled, ch.BotToken, ch.AppToken, ch.BaseURL,
+			ch.PlatformUserID, ch.EncryptKey, useLongConn, sharedIdentity, string(dataBytes), ch.CreatedAt, ch.UpdatedAt)
+		return err
+	}
+	_, err := d.db.ExecContext(ctx,
+		`INSERT INTO channels (id, user_id, agent_id, type, account_id, enabled, bot_token, app_token, base_url,
+			platform_user_id, encrypt_key, use_long_conn, shared_identity, data, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (type, account_id) DO UPDATE SET
+			user_id=excluded.user_id, agent_id=excluded.agent_id, enabled=excluded.enabled,
+			bot_token=excluded.bot_token, app_token=excluded.app_token, base_url=excluded.base_url,
+			platform_user_id=excluded.platform_user_id, encrypt_key=excluded.encrypt_key,
+			use_long_conn=excluded.use_long_conn, shared_identity=excluded.shared_identity,
+			data=excluded.data, updated_at=excluded.updated_at`,
+		ch.ID, ch.UserID, ch.AgentID, ch.Type, ch.AccountID, enabled, ch.BotToken, ch.AppToken, ch.BaseURL,
+		ch.PlatformUserID, ch.EncryptKey, useLongConn, sharedIdentity, string(dataBytes), ch.CreatedAt, ch.UpdatedAt)
+	return err
+}
+
+func (d *DBStore) DeleteChannel(ctx context.Context, id string) error {
+	_, err := d.db.ExecContext(ctx,
+		fmt.Sprintf(`DELETE FROM channels WHERE id = %s`, d.ph(1)), id)
+	return err
+}
+
+func (d *DBStore) LookupChannel(ctx context.Context, channelType, accountID string) (*ChannelRecord, error) {
+	row := d.db.QueryRowContext(ctx,
+		fmt.Sprintf(`SELECT `+channelSelectCols+`
+			FROM channels WHERE type = %s AND account_id = %s LIMIT 1`,
+			d.ph(1), d.ph(2)),
+		channelType, accountID)
+	return scanChannelRow(row)
+}
+
 // --- Scoped configs (providers + channels + settings) ---
 
 // ListConfigs returns all rows of the given (kind, scope) tuple. When
@@ -3279,6 +3406,24 @@ func randomConfigID() string {
 	return "sc_" + hex.EncodeToString(b[:])
 }
 
+func randomChannelID() string {
+	var b [10]byte
+	if _, err := cryptorand.Read(b[:]); err != nil {
+		now := time.Now().UnixNano()
+		for i := range b {
+			b[i] = byte(now >> (i * 8))
+		}
+	}
+	return "ch_" + hex.EncodeToString(b[:])
+}
+
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
 func (d *DBStore) DeleteConfig(ctx context.Context, id string) error {
 	_, err := d.db.ExecContext(ctx,
 		fmt.Sprintf(`DELETE FROM configs WHERE id = %s`, d.ph(1)), id)
@@ -3286,6 +3431,14 @@ func (d *DBStore) DeleteConfig(ctx context.Context, id string) error {
 }
 
 func (d *DBStore) LookupChannelByCredential(ctx context.Context, channelType, credKey string) (*ConfigRecord, error) {
+	ch, err := d.LookupChannel(ctx, channelType, credKey)
+	if err == nil && ch != nil {
+		rec := channelRecordToLegacyConfig(*ch)
+		return &rec, nil
+	}
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
 	row := d.db.QueryRowContext(ctx,
 		fmt.Sprintf(`SELECT `+configSelectCols+`
 			FROM configs WHERE kind = 'channel' AND name = %s AND credential_key = %s LIMIT 1`,
@@ -3326,6 +3479,22 @@ func scanConfigRow(row rowScanner) (*ConfigRecord, error) {
 	return &c, nil
 }
 
+func scanChannelRow(row rowScanner) (*ChannelRecord, error) {
+	var ch ChannelRecord
+	var enabled, useLongConn, sharedIdentity int
+	var dataStr string
+	if err := row.Scan(&ch.ID, &ch.UserID, &ch.AgentID, &ch.Type, &ch.AccountID,
+		&enabled, &ch.BotToken, &ch.AppToken, &ch.BaseURL, &ch.PlatformUserID,
+		&ch.EncryptKey, &useLongConn, &sharedIdentity, &dataStr, &ch.CreatedAt, &ch.UpdatedAt); err != nil {
+		return nil, scanErr(err)
+	}
+	ch.Enabled = enabled != 0
+	ch.UseLongConn = useLongConn != 0
+	ch.SharedIdentity = sharedIdentity != 0
+	json.Unmarshal([]byte(dataStr), &ch.Data)
+	return &ch, nil
+}
+
 func scanConfigs(rows *sql.Rows) ([]ConfigRecord, error) {
 	var out []ConfigRecord
 	for rows.Next() {
@@ -3338,6 +3507,66 @@ func scanConfigs(rows *sql.Rows) ([]ConfigRecord, error) {
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+func scanChannels(rows *sql.Rows) ([]ChannelRecord, error) {
+	var out []ChannelRecord
+	for rows.Next() {
+		var ch ChannelRecord
+		var enabled, useLongConn, sharedIdentity int
+		var dataStr string
+		if err := rows.Scan(&ch.ID, &ch.UserID, &ch.AgentID, &ch.Type, &ch.AccountID,
+			&enabled, &ch.BotToken, &ch.AppToken, &ch.BaseURL, &ch.PlatformUserID,
+			&ch.EncryptKey, &useLongConn, &sharedIdentity, &dataStr, &ch.CreatedAt, &ch.UpdatedAt); err != nil {
+			return nil, err
+		}
+		ch.Enabled = enabled != 0
+		ch.UseLongConn = useLongConn != 0
+		ch.SharedIdentity = sharedIdentity != 0
+		json.Unmarshal([]byte(dataStr), &ch.Data)
+		out = append(out, ch)
+	}
+	return out, rows.Err()
+}
+
+func channelRecordToLegacyConfig(ch ChannelRecord) ConfigRecord {
+	data := map[string]interface{}{}
+	if len(ch.Data) > 0 {
+		blob, _ := json.Marshal(ch.Data)
+		_ = json.Unmarshal(blob, &data)
+	}
+	if data == nil {
+		data = map[string]interface{}{}
+	}
+	if ch.BotToken != "" {
+		data["botToken"] = ch.BotToken
+	}
+	if ch.AppToken != "" {
+		data["appToken"] = ch.AppToken
+	}
+	accounts := map[string]interface{}{
+		ch.AccountID: map[string]interface{}{
+			"botToken":    ch.BotToken,
+			"baseUrl":     ch.BaseURL,
+			"userId":      ch.PlatformUserID,
+			"encryptKey":  ch.EncryptKey,
+			"useLongConn": ch.UseLongConn,
+		},
+	}
+	data["accounts"] = accounts
+	return ConfigRecord{
+		ID:            ch.ID,
+		Kind:          KindChannel,
+		Scope:         computeConfigScope(ch.UserID, ch.AgentID),
+		UserID:        ch.UserID,
+		AgentID:       ch.AgentID,
+		Name:          ch.Type,
+		Enabled:       ch.Enabled,
+		CredentialKey: ch.AccountID,
+		Data:          data,
+		CreatedAt:     ch.CreatedAt,
+		UpdatedAt:     ch.UpdatedAt,
+	}
 }
 
 // --- Cron jobs ---

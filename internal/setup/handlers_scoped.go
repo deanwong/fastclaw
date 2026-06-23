@@ -306,26 +306,23 @@ func (s *Server) handleListScopedChannels(w http.ResponseWriter, r *http.Request
 	if !s.authorizeScope(w, r, sc, scopeID, scopeRead) {
 		return
 	}
-	rows, err := s.listConfigsByScope(r.Context(), store.KindChannel, sc, scopeID)
+	uid, aid := scope.OwnershipFromScope(sc, scopeID)
+	rows, err := s.dataStore.ListChannels(r.Context(), uid, aid)
 	if err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	out := make([]map[string]any, 0, len(rows))
 	for _, r := range rows {
-		cc := config.ChannelConfig{}
-		if blob, err := json.Marshal(r.Data); err == nil {
-			_ = json.Unmarshal(blob, &cc)
-		}
 		out = append(out, map[string]any{
 			"id":            r.ID,
 			"scope":         r.LegacyScope(),
 			"scopeId":       r.LegacyScopeID(),
-			"type":          r.Name,
+			"type":          r.Type,
 			"enabled":       r.Enabled,
-			"botToken":      maskAPIKey(cc.BotToken),
-			"appToken":      maskAPIKey(cc.AppToken),
-			"credentialKey": r.CredentialKey,
+			"botToken":      maskAPIKey(r.BotToken),
+			"appToken":      maskAPIKey(r.AppToken),
+			"credentialKey": r.AccountID,
 			"updatedAt":     r.UpdatedAt,
 		})
 	}
@@ -396,7 +393,7 @@ func (s *Server) handleCreateScopedChannel(w http.ResponseWriter, r *http.Reques
 	}
 	s.invalidateScope(sc, scopeID)
 	if req.Enabled {
-		if rec, _ := s.dataStore.LookupChannelByCredential(r.Context(), req.Type, credKey); rec != nil {
+		if rec, _ := s.dataStore.LookupChannel(r.Context(), req.Type, credKey); rec != nil {
 			s.hotRegisterChannel(*rec)
 		}
 	}
@@ -408,8 +405,8 @@ func (s *Server) handleUpdateScopedChannel(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	id := r.PathValue("id")
-	rec, err := s.dataStore.GetConfig(r.Context(), id)
-	if err != nil || rec == nil || rec.Kind != store.KindChannel {
+	rec, err := s.dataStore.GetChannel(r.Context(), id)
+	if err != nil || rec == nil {
 		jsonResponse(w, http.StatusNotFound, map[string]any{"error": "not found"})
 		return
 	}
@@ -421,31 +418,38 @@ func (s *Server) handleUpdateScopedChannel(w http.ResponseWriter, r *http.Reques
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	cc := config.ChannelConfig{}
-	if blob, err := json.Marshal(rec.Data); err == nil {
-		_ = json.Unmarshal(blob, &cc)
-	}
+	cc := decodeChannelConfigFromRecord(rec)
 	if req.BotToken != "" && !isMaskedSecret(req.BotToken) {
 		cc.BotToken = req.BotToken
+		if acct, ok := cc.Accounts[rec.AccountID]; ok {
+			acct.BotToken = req.BotToken
+			cc.Accounts[rec.AccountID] = acct
+		}
 	}
 	if req.AppToken != "" && !isMaskedSecret(req.AppToken) {
 		cc.AppToken = req.AppToken
 	}
 	enabled := req.Enabled
-	credKey := credentialKeyFor(rec.Name, cc.BotToken, req.CredentialKey)
-	if credKey != rec.CredentialKey {
-		if err := s.assertChannelCredentialUnique(r, rec.Name, credKey, rec.ID, rec.UserID, rec.AgentID); err != nil {
+	credKey := credentialKeyFor(rec.Type, cc.BotToken, req.CredentialKey)
+	if credKey != rec.AccountID {
+		if err := s.assertChannelCredentialUnique(r, rec.Type, credKey, rec.ID, rec.UserID, rec.AgentID); err != nil {
 			jsonResponse(w, http.StatusConflict, map[string]any{"error": err.Error()})
 			return
 		}
 	}
-	if err := scope.SaveChannelByScope(r.Context(), s.dataStore, rec.LegacyScope(), rec.LegacyScopeID(), rec.Name, credKey, enabled, cc); err != nil {
+	if rec.AccountID != credKey {
+		if err := s.dataStore.DeleteChannel(r.Context(), rec.ID); err != nil {
+			jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if err := scope.SaveChannelByScope(r.Context(), s.dataStore, rec.LegacyScope(), rec.LegacyScopeID(), rec.Type, credKey, enabled, cc); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	s.invalidateScope(rec.LegacyScope(), rec.LegacyScopeID())
 	if enabled {
-		if updated, _ := s.dataStore.LookupChannelByCredential(r.Context(), rec.Name, credKey); updated != nil {
+		if updated, _ := s.dataStore.LookupChannel(r.Context(), rec.Type, credKey); updated != nil {
 			s.hotRegisterChannel(*updated)
 		}
 	}
@@ -457,38 +461,44 @@ func (s *Server) handleDeleteScopedChannel(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	id := r.PathValue("id")
-	rec, err := s.dataStore.GetConfig(r.Context(), id)
-	if err != nil || rec == nil || rec.Kind != store.KindChannel {
+	rec, err := s.dataStore.GetChannel(r.Context(), id)
+	if err != nil || rec == nil {
 		jsonResponse(w, http.StatusNotFound, map[string]any{"error": "not found"})
 		return
 	}
 	if !s.authorizeScope(w, r, rec.LegacyScope(), rec.LegacyScopeID(), scopeWrite) {
 		return
 	}
-	if err := s.dataStore.DeleteConfig(r.Context(), id); err != nil {
+	if err := s.dataStore.DeleteChannel(r.Context(), id); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	s.invalidateScope(rec.LegacyScope(), rec.LegacyScopeID())
-	// Best-effort: stop the bot adapter from receiving outbound routes.
-	// We don't know its accountID without decoding rec, so derive from
-	// the row we just looked up (rec is still valid here).
-	cc := decodeChannelConfigFromRecord(rec)
-	for accountID := range cc.Accounts {
-		s.hotUnregisterChannel(rec.Name, accountID)
-	}
-	if len(cc.Accounts) == 0 {
-		s.hotUnregisterChannel(rec.Name, "")
-	}
+	s.hotUnregisterChannel(rec.Type, rec.AccountID)
 	jsonResponse(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // decodeChannelConfigFromRecord — local mirror of gateway.decodeChannelConfig
 // so this package doesn't need to import gateway.
-func decodeChannelConfigFromRecord(rec *store.ConfigRecord) config.ChannelConfig {
-	cc := config.ChannelConfig{Enabled: rec.Enabled}
+func decodeChannelConfigFromRecord(rec *store.ChannelRecord) config.ChannelConfig {
+	cc := config.ChannelConfig{
+		Enabled:  rec.Enabled,
+		BotToken: rec.BotToken,
+		AppToken: rec.AppToken,
+	}
 	if blob, err := json.Marshal(rec.Data); err == nil && len(blob) > 0 {
 		_ = json.Unmarshal(blob, &cc)
+	}
+	if rec.AccountID != "" {
+		cc.Accounts = map[string]config.AccountConfig{
+			rec.AccountID: {
+				BotToken:    rec.BotToken,
+				BaseURL:     rec.BaseURL,
+				UserID:      rec.PlatformUserID,
+				EncryptKey:  rec.EncryptKey,
+				UseLongConn: rec.UseLongConn,
+			},
+		}
 	}
 	cc.Enabled = rec.Enabled
 	return cc
@@ -514,7 +524,7 @@ func (s *Server) assertChannelCredentialUnique(r *http.Request, channelType, cre
 	if credKey == "" {
 		return nil
 	}
-	existing, err := s.dataStore.LookupChannelByCredential(r.Context(), channelType, credKey)
+	existing, err := s.dataStore.LookupChannel(r.Context(), channelType, credKey)
 	if err != nil {
 		return nil // not-found is fine; other errors get bubbled by the caller
 	}
@@ -525,7 +535,7 @@ func (s *Server) assertChannelCredentialUnique(r *http.Request, channelType, cre
 	// upsert path will refresh the existing row, not create a new one.
 	if existing.UserID == callerUserID &&
 		existing.AgentID == callerAgentID &&
-		existing.Name == channelType {
+		existing.Type == channelType {
 		return nil
 	}
 	// Surface where the conflict actually lives so the operator knows
@@ -604,19 +614,38 @@ func (s *Server) invalidateScope(sc, scopeID string) {
 // hotRegisterChannel asks the gateway to start the channel adapter for
 // `rec` immediately. Best-effort — no-op when the resolver doesn't
 // implement the hook (e.g. in tests with a stub resolver).
-func (s *Server) hotRegisterChannel(rec store.ConfigRecord) {
+func (s *Server) hotRegisterChannel(rec store.ChannelRecord) {
 	if s.userResolver == nil {
+		return
+	}
+	type channelRegistrar interface {
+		RegisterChannel(rec store.ChannelRecord) error
+	}
+	if r, ok := s.userResolver.(channelRegistrar); ok {
+		if err := r.RegisterChannel(rec); err != nil {
+			slog.Warn("hot-register channel failed", "type", rec.Type, "error", err)
+		}
 		return
 	}
 	type chanRegistrar interface {
 		RegisterChannelFromConfig(rec store.ConfigRecord) error
 	}
 	if r, ok := s.userResolver.(chanRegistrar); ok {
-		if err := r.RegisterChannelFromConfig(rec); err != nil {
+		legacy := store.ConfigRecord{
+			ID:            rec.ID,
+			Kind:          store.KindChannel,
+			Scope:         rec.LegacyScope(),
+			UserID:        rec.UserID,
+			AgentID:       rec.AgentID,
+			Name:          rec.Type,
+			Enabled:       rec.Enabled,
+			CredentialKey: rec.AccountID,
+		}
+		if err := r.RegisterChannelFromConfig(legacy); err != nil {
 			// Don't fail the request — the row is saved, the next
 			// process restart will pick it up. But surface the error
 			// in logs so an obviously-broken bot token is debuggable.
-			slog.Warn("hot-register channel failed", "type", rec.Name, "error", err)
+			slog.Warn("hot-register channel failed", "type", rec.Type, "error", err)
 		}
 	}
 }

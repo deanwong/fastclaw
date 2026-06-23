@@ -31,19 +31,11 @@ func (s storeLeaser) Release(ctx context.Context, channel, accountID, holderID s
 	return s.st.ReleaseChannelLease(ctx, channel, accountID, holderID)
 }
 
-// registerChannelInstance starts a channel adapter for one kind="channel"
-// row in configs. The row's credential_key is what processInbound
-// reverse-looks up via Store.LookupChannelByCredential to find the owner —
-// keep it stable (e.g. tail of bot token, app id).
-//
-// `hot` controls whether the bot adapter's polling goroutine is launched
-// immediately. Boot-time registration uses Register (Manager.Start
-// fans out everything in one go); dashboard mutations use
-// RegisterAndStart so a freshly-saved bot starts receiving updates
-// without restarting the process.
-func registerChannelInstance(rec store.ConfigRecord, mb *bus.MessageBus, chanMgr *channels.Manager, st store.Store, hot bool) error {
-	cc := decodeChannelConfig(rec)
-	switch rec.Name {
+// registerChannelFromRecord starts a channel adapter for one row in the
+// dedicated channels table.
+func registerChannelFromRecord(rec store.ChannelRecord, mb *bus.MessageBus, chanMgr *channels.Manager, st store.Store, hot bool) error {
+	cc := channelRecordToConfig(rec)
+	switch rec.Type {
 	case "telegram":
 		return registerTelegramChannels(cc, mb, chanMgr, hot)
 	case "discord":
@@ -86,15 +78,6 @@ func registerSingleton(chanMgr *channels.Manager, ch channels.Channel, hot bool)
 		return
 	}
 	chanMgr.RegisterSingleton(ch)
-}
-
-func decodeChannelConfig(rec store.ConfigRecord) config.ChannelConfig {
-	cc := config.ChannelConfig{Enabled: rec.Enabled}
-	if blob, err := json.Marshal(rec.Data); err == nil && len(blob) > 0 {
-		_ = json.Unmarshal(blob, &cc)
-	}
-	cc.Enabled = rec.Enabled
-	return cc
 }
 
 func registerTelegramChannels(chCfg config.ChannelConfig, mb *bus.MessageBus, chanMgr *channels.Manager, hot bool) error {
@@ -253,7 +236,7 @@ func resolveWeComWSURL(acct config.AccountConfig) string {
 	return strings.TrimSpace(config.LoadEnv().Channels.WeComWSURL)
 }
 
-func registerWeChatChannels(rec store.ConfigRecord, chCfg config.ChannelConfig, mb *bus.MessageBus, chanMgr *channels.Manager, st store.Store, hot bool) error {
+func registerWeChatChannels(rec store.ChannelRecord, chCfg config.ChannelConfig, mb *bus.MessageBus, chanMgr *channels.Manager, st store.Store, hot bool) error {
 	// WeChat is multi-account by design — every QR scan mints a new
 	// (botToken, ilink_user_id, baseURL) triple keyed under a fresh
 	// accountID. The legacy "no Accounts map → single bot from
@@ -270,10 +253,10 @@ func registerWeChatChannels(rec store.ConfigRecord, chCfg config.ChannelConfig, 
 			return err
 		}
 		// On confirmed token-expiry the adapter exits; clean up the
-		// configs row so the next process restart doesn't re-register
+		// channel row so the next process restart doesn't re-register
 		// a known-dead bot (which would log the same warning again on
 		// boot). The user has to rescan the QR through the dashboard
-		// — that flow re-creates the Accounts entry from scratch.
+		// — that flow re-creates the row from scratch.
 		if st != nil {
 			rowID := rec.ID
 			wc.SetOnExpired(func(deadAccount string) {
@@ -289,17 +272,13 @@ func registerWeChatChannels(rec store.ConfigRecord, chCfg config.ChannelConfig, 
 	return nil
 }
 
-// purgeWeChatAccount removes one account from the configs row's
-// Accounts map. If the row is left empty after the removal the whole
-// row gets deleted. Runs in the adapter's polling goroutine so the
-// HTTP request ctx isn't available — use a fresh background ctx.
-//
-// Idempotent: ErrNotFound on the GetConfig lookup means the row is
-// already gone (dashboard-side disconnect, or a sibling account's
-// purge that emptied the row first) — that's success, not an error.
+// purgeWeChatAccount removes one channel row. Runs in the adapter's
+// polling goroutine so the HTTP request ctx isn't available — use a
+// fresh background ctx.
 func purgeWeChatAccount(st store.Store, rowID, deadAccount string) error {
+	_ = deadAccount
 	ctx := context.Background()
-	rec, err := st.GetConfig(ctx, rowID)
+	rec, err := st.GetChannel(ctx, rowID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil
@@ -309,25 +288,31 @@ func purgeWeChatAccount(st store.Store, rowID, deadAccount string) error {
 	if rec == nil {
 		return nil
 	}
-	cc := config.ChannelConfig{Enabled: rec.Enabled}
-	if blob, mErr := json.Marshal(rec.Data); mErr == nil && len(blob) > 0 {
-		_ = json.Unmarshal(blob, &cc)
+	return st.DeleteChannel(ctx, rec.ID)
+}
+
+func channelRecordToConfig(rec store.ChannelRecord) config.ChannelConfig {
+	cc := config.ChannelConfig{
+		Enabled:  rec.Enabled,
+		BotToken: rec.BotToken,
+		AppToken: rec.AppToken,
 	}
-	if _, ok := cc.Accounts[deadAccount]; !ok {
-		return nil
+	if len(rec.Data) > 0 {
+		if blob, err := json.Marshal(rec.Data); err == nil && len(blob) > 0 {
+			_ = json.Unmarshal(blob, &cc)
+		}
 	}
-	delete(cc.Accounts, deadAccount)
-	if len(cc.Accounts) == 0 {
-		return st.DeleteConfig(ctx, rec.ID)
+	if rec.AccountID != "" {
+		cc.Accounts = map[string]config.AccountConfig{
+			rec.AccountID: {
+				BotToken:    rec.BotToken,
+				BaseURL:     rec.BaseURL,
+				UserID:      rec.PlatformUserID,
+				EncryptKey:  rec.EncryptKey,
+				UseLongConn: rec.UseLongConn,
+			},
+		}
 	}
-	blob, mErr := json.Marshal(cc)
-	if mErr != nil {
-		return mErr
-	}
-	var data map[string]interface{}
-	if mErr := json.Unmarshal(blob, &data); mErr != nil {
-		return mErr
-	}
-	rec.Data = data
-	return st.SaveConfig(ctx, rec)
+	cc.Enabled = rec.Enabled
+	return cc
 }

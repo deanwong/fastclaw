@@ -1075,60 +1075,47 @@ func bindingsFromChannelRows(ctx context.Context, st store.Store, userID string,
 	covered := make(map[string]bool, len(agents))
 	for _, ar := range agents {
 		covered[ar.ID] = true
-		rows, err := st.ListConfigs(ctx, store.KindChannel, "", ar.ID)
+		rows, err := st.ListChannels(ctx, "", ar.ID)
 		if err == nil {
-			out = append(out, expandChannelBindings(rows, ar.ID)...)
+			out = append(out, expandChannelRecordBindings(rows)...)
 		}
 		if userID != "" {
-			rows, err := st.ListConfigs(ctx, store.KindChannel, userID, ar.ID)
+			rows, err := st.ListChannels(ctx, userID, ar.ID)
 			if err == nil {
-				out = append(out, expandChannelBindings(rows, ar.ID)...)
+				out = append(out, expandChannelRecordBindings(rows)...)
 			}
 		}
 	}
 	// Reverse-lookup: any channel row this user wrote against an agent
 	// they don't own. matchAgent will lazy-attach the agent on first hit.
 	if userID != "" {
-		foreignRows, err := st.ListConfigsByUser(ctx, store.KindChannel, userID)
+		foreignRows, err := st.ListChannelsByUser(ctx, userID)
 		if err == nil {
 			for i := range foreignRows {
 				rec := foreignRows[i]
 				if rec.AgentID == "" || covered[rec.AgentID] {
 					continue
 				}
-				out = append(out, expandChannelBindings([]store.ConfigRecord{rec}, rec.AgentID)...)
+				out = append(out, expandChannelRecordBindings([]store.ChannelRecord{rec})...)
 			}
 		}
 	}
 	return out
 }
 
-func expandChannelBindings(rows []store.ConfigRecord, agentID string) []config.Binding {
+func expandChannelRecordBindings(rows []store.ChannelRecord) []config.Binding {
 	var out []config.Binding
 	for _, r := range rows {
 		if !r.Enabled {
 			continue
 		}
-		cc := config.ChannelConfig{}
-		if blob, err := json.Marshal(r.Data); err == nil {
-			_ = json.Unmarshal(blob, &cc)
-		}
-		// One Binding per account on the row; an empty Accounts map
-		// means a single bot whose accountID is implicit (older
-		// adapters that didn't index by username yet).
-		if len(cc.Accounts) == 0 {
-			out = append(out, config.Binding{
-				AgentID: agentID,
-				Match:   config.Match{Channel: r.Name},
-			})
+		if r.AccountID == "" || r.AgentID == "" {
 			continue
 		}
-		for accountID := range cc.Accounts {
-			out = append(out, config.Binding{
-				AgentID: agentID,
-				Match:   config.Match{Channel: r.Name, AccountID: accountID},
-			})
-		}
+		out = append(out, config.Binding{
+			AgentID: r.AgentID,
+			Match:   config.Match{Channel: r.Type, AccountID: r.AccountID},
+		})
 	}
 	return out
 }
