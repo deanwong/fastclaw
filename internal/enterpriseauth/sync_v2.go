@@ -9,6 +9,8 @@ import (
 	"strings"
 )
 
+const directoryEmployeesV2BatchSize = 1000
+
 type directoryEmployeeV2 struct {
 	Workcode       string
 	DisplayName    string
@@ -22,18 +24,54 @@ type directoryEmployeeV2 struct {
 }
 
 func loadDirectoryEmployeesV2(ctx context.Context, src SyncSource) ([]syncEmployee, error) {
-	rows, err := src.QueryContext(ctx, `SELECT
+	var out []syncEmployee
+	if err := forEachDirectoryEmployeeV2(ctx, src, func(employee syncEmployee) error {
+		out = append(out, employee)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func forEachDirectoryEmployeeV2(ctx context.Context, src SyncSource, fn syncEmployeeFunc) error {
+	for offset := 0; ; offset += directoryEmployeesV2BatchSize {
+		count, err := forEachDirectoryEmployeeV2Batch(ctx, src, offset, fn)
+		if err != nil {
+			return err
+		}
+		if count < directoryEmployeesV2BatchSize {
+			return nil
+		}
+	}
+}
+
+func forEachDirectoryEmployeeV2Batch(ctx context.Context, src SyncSource, offset int, fn syncEmployeeFunc) (int, error) {
+	query := fmt.Sprintf(`SELECT
 		COALESCE("username", ''), COALESCE("realname", ''), COALESCE("resid", ''), COALESCE("department", ''),
 		COALESCE("duty", ''), COALESCE("email", ''), "remove_tag", COALESCE("emptype", ''), COALESCE("title", '')
 		FROM ht_employee_info
-		ORDER BY "username"`)
+		ORDER BY "username"
+		LIMIT %d OFFSET %d`, directoryEmployeesV2BatchSize, offset)
+	rows, err := src.QueryContext(ctx, query)
 	if err != nil {
-		return nil, fmt.Errorf("enterpriseauth.loadDirectoryEmployeesV2: query source employees: %w", err)
+		return 0, fmt.Errorf("enterpriseauth.loadDirectoryEmployeesV2: query source employees offset %d: %w", offset, err)
 	}
-	defer rows.Close()
+	count, scanErr := scanDirectoryEmployeesV2Rows(rows, fn)
+	closeErr := rows.Close()
+	if scanErr != nil {
+		return count, scanErr
+	}
+	if closeErr != nil {
+		return count, fmt.Errorf("enterpriseauth.loadDirectoryEmployeesV2: close source employees offset %d: %w", offset, closeErr)
+	}
+	return count, nil
+}
 
-	var out []syncEmployee
+func scanDirectoryEmployeesV2Rows(rows *sql.Rows, fn syncEmployeeFunc) (int, error) {
+	count := 0
 	for rows.Next() {
+		count++
 		var rec directoryEmployeeV2
 		if err := rows.Scan(
 			&rec.Workcode,
@@ -46,11 +84,11 @@ func loadDirectoryEmployeesV2(ctx context.Context, src SyncSource) ([]syncEmploy
 			&rec.EmployeeType,
 			&rec.Title,
 		); err != nil {
-			return nil, fmt.Errorf("enterpriseauth.loadDirectoryEmployeesV2: scan source employee: %w", err)
+			return count, fmt.Errorf("enterpriseauth.loadDirectoryEmployeesV2: scan source employee: %w", err)
 		}
 		rec.Workcode = strings.TrimSpace(rec.Workcode)
 		if rec.Workcode == "" {
-			return nil, errors.New("enterpriseauth.loadDirectoryEmployeesV2: source employee row has empty username")
+			return count, errors.New("enterpriseauth.loadDirectoryEmployeesV2: source employee row has empty username")
 		}
 		rec.DisplayName = strings.TrimSpace(rec.DisplayName)
 		rec.DepartmentCode = strings.TrimSpace(rec.DepartmentCode)
@@ -62,9 +100,9 @@ func loadDirectoryEmployeesV2(ctx context.Context, src SyncSource) ([]syncEmploy
 
 		profileJSON, err := buildProfileJSONV2(rec)
 		if err != nil {
-			return nil, fmt.Errorf("enterpriseauth.loadDirectoryEmployeesV2: build profile for workcode %q: %w", rec.Workcode, err)
+			return count, fmt.Errorf("enterpriseauth.loadDirectoryEmployeesV2: build profile for workcode %q: %w", rec.Workcode, err)
 		}
-		out = append(out, syncEmployee{
+		if err := fn(syncEmployee{
 			Workcode:       rec.Workcode,
 			DisplayName:    rec.DisplayName,
 			DepartmentCode: rec.DepartmentCode,
@@ -73,12 +111,14 @@ func loadDirectoryEmployeesV2(ctx context.Context, src SyncSource) ([]syncEmploy
 			Email:          rec.Email,
 			Status:         statusFromRemoveTag(rec.RemoveTag),
 			ProfileJSON:    profileJSON,
-		})
+		}); err != nil {
+			return count, err
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("enterpriseauth.loadDirectoryEmployeesV2: iterate source employees: %w", err)
+		return count, fmt.Errorf("enterpriseauth.loadDirectoryEmployeesV2: iterate source employees: %w", err)
 	}
-	return out, nil
+	return count, nil
 }
 
 func buildProfileJSONV2(employee directoryEmployeeV2) (string, error) {

@@ -57,9 +57,20 @@ type directoryEmployeeV1 struct {
 }
 
 func loadDirectoryEmployeesV1(ctx context.Context, src SyncSource) ([]syncEmployee, error) {
+	var out []syncEmployee
+	if err := forEachDirectoryEmployeeV1(ctx, src, func(employee syncEmployee) error {
+		out = append(out, employee)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func forEachDirectoryEmployeeV1(ctx context.Context, src SyncSource, fn syncEmployeeFunc) error {
 	departments, err := loadDirectoryDepartmentsV1(ctx, src)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	rows, err := src.QueryContext(ctx, `SELECT
 		COALESCE("USERNAME", ''), COALESCE("REALNAME", ''), COALESCE("RESID", ''), COALESCE("DEPARTMENT", ''), COALESCE("DUTY", ''), COALESCE("TELEPHONE", ''),
@@ -68,11 +79,10 @@ func loadDirectoryEmployeesV1(ctx context.Context, src SyncSource) ([]syncEmploy
 		FROM "EVW_INTERFACEEMP"
 		ORDER BY "SEQ" DESC, "USERNAME"`)
 	if err != nil {
-		return nil, fmt.Errorf("enterpriseauth.loadDirectoryEmployeesV1: query source employees: %w", err)
+		return fmt.Errorf("enterpriseauth.loadDirectoryEmployeesV1: query source employees: %w", err)
 	}
 	defer rows.Close()
 
-	var out []syncEmployee
 	for rows.Next() {
 		var rec directoryEmployeeV1
 		if err := rows.Scan(
@@ -94,11 +104,11 @@ func loadDirectoryEmployeesV1(ctx context.Context, src SyncSource) ([]syncEmploy
 			&rec.WorkCity,
 			&rec.Title,
 		); err != nil {
-			return nil, fmt.Errorf("enterpriseauth.loadDirectoryEmployeesV1: scan source employee: %w", err)
+			return fmt.Errorf("enterpriseauth.loadDirectoryEmployeesV1: scan source employee: %w", err)
 		}
 		rec.Workcode = strings.TrimSpace(rec.Workcode)
 		if rec.Workcode == "" {
-			return nil, errors.New("enterpriseauth.loadDirectoryEmployeesV1: source employee row has empty USERNAME")
+			return errors.New("enterpriseauth.loadDirectoryEmployeesV1: source employee row has empty USERNAME")
 		}
 		rec.DisplayName = strings.TrimSpace(rec.DisplayName)
 		rec.DepartmentCode = strings.TrimSpace(rec.DepartmentCode)
@@ -115,9 +125,9 @@ func loadDirectoryEmployeesV1(ctx context.Context, src SyncSource) ([]syncEmploy
 
 		profileJSON, err := buildProfileJSONV1(rec, departments[rec.DepartmentCode])
 		if err != nil {
-			return nil, fmt.Errorf("enterpriseauth.loadDirectoryEmployeesV1: build profile for workcode %q: %w", rec.Workcode, err)
+			return fmt.Errorf("enterpriseauth.loadDirectoryEmployeesV1: build profile for workcode %q: %w", rec.Workcode, err)
 		}
-		out = append(out, syncEmployee{
+		if err := fn(syncEmployee{
 			Workcode:       rec.Workcode,
 			DisplayName:    rec.DisplayName,
 			DepartmentCode: rec.DepartmentCode,
@@ -126,12 +136,14 @@ func loadDirectoryEmployeesV1(ctx context.Context, src SyncSource) ([]syncEmploy
 			Email:          rec.Email,
 			Status:         statusFromRemoveTag(rec.RemoveTag),
 			ProfileJSON:    profileJSON,
-		})
+		}); err != nil {
+			return err
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("enterpriseauth.loadDirectoryEmployeesV1: iterate source employees: %w", err)
+		return fmt.Errorf("enterpriseauth.loadDirectoryEmployeesV1: iterate source employees: %w", err)
 	}
-	return out, nil
+	return nil
 }
 
 func loadDirectoryDepartmentsV1(ctx context.Context, src SyncSource) (map[string]directoryDepartment, error) {

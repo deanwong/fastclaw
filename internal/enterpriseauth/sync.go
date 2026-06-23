@@ -70,6 +70,8 @@ type syncEmployee struct {
 	ProfileJSON    string
 }
 
+type syncEmployeeFunc func(syncEmployee) error
+
 func NewSyncService(st store.Store) (*SyncService, error) {
 	return NewSyncServiceWithStrategy(st, SyncStrategyV1)
 }
@@ -116,16 +118,14 @@ func (s *SyncService) SyncFromSourceWithOptions(ctx context.Context, src SyncSou
 	if syncedAt.IsZero() {
 		syncedAt = time.Now().UTC()
 	}
-	employees, err := s.loadEmployees(ctx, src)
-	if err != nil {
-		return DirectorySyncSummary{}, err
-	}
 	var summary DirectorySyncSummary
-	for idx, employee := range employees {
+	row := 0
+	if err := s.forEachEmployee(ctx, src, func(employee syncEmployee) error {
+		row++
 		summary.Total++
 		existing, err := s.store.GetExternalIdentity(ctx, ProviderCorpGateway, strings.TrimSpace(employee.Workcode))
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return summary, fmt.Errorf("enterpriseauth.SyncService.SyncFromSource: check existing identity for row %d: %w", idx+1, err)
+			return fmt.Errorf("enterpriseauth.SyncService.SyncFromSource: check existing identity for row %d: %w", row, err)
 		}
 		if _, err := s.UpsertUser(ctx, SyncInput{
 			Workcode:     employee.Workcode,
@@ -140,13 +140,13 @@ func (s *SyncService) SyncFromSourceWithOptions(ctx context.Context, src SyncSou
 				summary.Skipped++
 				summary.Failed++
 				summary.Errors = append(summary.Errors, DirectorySyncRowError{
-					Row:      idx + 1,
+					Row:      row,
 					Workcode: employee.Workcode,
 					Err:      err,
 				})
-				continue
+				return nil
 			}
-			return summary, fmt.Errorf("enterpriseauth.SyncService.SyncFromSource: sync workcode %q: %w", employee.Workcode, err)
+			return fmt.Errorf("enterpriseauth.SyncService.SyncFromSource: sync workcode %q: %w", employee.Workcode, err)
 		}
 		if existing == nil {
 			summary.Created++
@@ -156,18 +156,32 @@ func (s *SyncService) SyncFromSourceWithOptions(ctx context.Context, src SyncSou
 		if employee.Status == users.StatusDisabled {
 			summary.Disabled++
 		}
+		return nil
+	}); err != nil {
+		return summary, err
 	}
 	return summary, nil
 }
 
 func (s *SyncService) loadEmployees(ctx context.Context, src SyncSource) ([]syncEmployee, error) {
+	var employees []syncEmployee
+	if err := s.forEachEmployee(ctx, src, func(employee syncEmployee) error {
+		employees = append(employees, employee)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return employees, nil
+}
+
+func (s *SyncService) forEachEmployee(ctx context.Context, src SyncSource, fn syncEmployeeFunc) error {
 	switch s.syncStrategy {
 	case SyncStrategyV1:
-		return loadDirectoryEmployeesV1(ctx, src)
+		return forEachDirectoryEmployeeV1(ctx, src, fn)
 	case SyncStrategyV2:
-		return loadDirectoryEmployeesV2(ctx, src)
+		return forEachDirectoryEmployeeV2(ctx, src, fn)
 	default:
-		return nil, fmt.Errorf("enterpriseauth.SyncService.loadEmployees: unsupported sync strategy %q", s.syncStrategy)
+		return fmt.Errorf("enterpriseauth.SyncService.loadEmployees: unsupported sync strategy %q", s.syncStrategy)
 	}
 }
 
