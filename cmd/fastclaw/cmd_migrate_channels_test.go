@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/fastclaw-ai/fastclaw/internal/store"
@@ -100,6 +101,40 @@ func TestDeleteSourceConfigsRowsOnlyDeletesSpecifiedIDs(t *testing.T) {
 	}
 	if _, err := db.GetConfig(ctx, "cfg2"); err != nil {
 		t.Fatalf("cfg2 should remain, err=%v", err)
+	}
+}
+
+func TestMigrateChannelsDoesNotAutoMigrateWhenStorageTypeOmitted(t *testing.T) {
+	home := t.TempDir()
+	dbPath := home + "/fastclaw.db"
+	t.Setenv("FASTCLAW_HOME", home)
+	t.Setenv("FASTCLAW_ENV_FILE", home+"/missing.env")
+	t.Setenv("FASTCLAW_STORAGE_TYPE", "")
+	t.Setenv("FASTCLAW_STORAGE_DSN", "file:"+dbPath)
+	t.Setenv("FASTCLAW_STORAGE_AUTO_MIGRATE", "false")
+
+	cmd := migrateChannelsCmd()
+	cmd.SilenceUsage = true
+	cmd.SetArgs(nil)
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("migrate-channels should fail when schema has not been migrated")
+	}
+	if !strings.Contains(err.Error(), "channels table does not exist") {
+		t.Fatalf("error %q should mention missing channels table", err)
+	}
+
+	db, openErr := store.NewDBStore("sqlite", "file:"+dbPath)
+	if openErr != nil {
+		t.Fatalf("open db: %v", openErr)
+	}
+	defer db.Close()
+	exists, existsErr := sqliteTableExists(db, "users")
+	if existsErr != nil {
+		t.Fatalf("check users table: %v", existsErr)
+	}
+	if exists {
+		t.Fatal("users table exists; migrate-channels ran schema migrations")
 	}
 }
 

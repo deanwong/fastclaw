@@ -52,12 +52,11 @@ on the basis of the UNIQUE (type, account_id) constraint.`,
 			}
 
 			env := config.LoadEnv()
-			homeDir, _ := config.HomeDir()
-			st, err := store.New(&store.StorageConfig{
-				Type:        store.StorageType(env.Storage.Type),
-				DSN:         env.Storage.DSN,
-				AutoMigrate: false,
-			}, homeDir)
+			homeDir, err := config.HomeDir()
+			if err != nil {
+				return err
+			}
+			st, err := store.New(migrationStorageConfig(env), homeDir)
 			if err != nil {
 				return fmt.Errorf("open store: %w", err)
 			}

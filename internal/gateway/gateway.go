@@ -230,11 +230,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 	mb := bus.New()
 
 	homeDir, _ := config.HomeDir()
-	st, err := store.New(&store.StorageConfig{
-		Type:        store.StorageType(env.Storage.Type),
-		DSN:         env.Storage.DSN,
-		AutoMigrate: env.Storage.AutoMigrate || env.Storage.Type == "" || env.Storage.Type == "sqlite",
-	}, homeDir)
+	st, err := store.New(storageConfigFromEnv(env), homeDir)
 	if err != nil {
 		return nil, fmt.Errorf("open store: %w", err)
 	}

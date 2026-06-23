@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -67,6 +68,23 @@ func TestEnterpriseAuthSyncErrorIncludesPartialSummary(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("error %q missing %q", got, want)
 		}
+	}
+}
+
+func TestOpenEnterpriseTargetDBDoesNotMigrateExplicitTarget(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "target.db")
+	db, err := openEnterpriseTargetDB(string(store.StorageSQLite), "file:"+dbPath)
+	if err != nil {
+		t.Fatalf("openEnterpriseTargetDB: %v", err)
+	}
+	defer db.Close()
+
+	exists, err := sqliteTableExists(db, "users")
+	if err != nil {
+		t.Fatalf("check users table: %v", err)
+	}
+	if exists {
+		t.Fatal("users table exists; explicit enterpriseauth target was migrated")
 	}
 }
 

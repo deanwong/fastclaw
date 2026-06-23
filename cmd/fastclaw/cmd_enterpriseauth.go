@@ -107,10 +107,6 @@ func openEnterpriseTargetDB(targetType, targetDSN string) (*store.DBStore, error
 		if err != nil {
 			return nil, fmt.Errorf("open target db: %w", err)
 		}
-		if err := db.Migrate(context.Background()); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("migrate target db: %w", err)
-		}
 		return db, nil
 	}
 	targetStore, err := openStoreFromEnv()
@@ -141,11 +137,7 @@ func openEnterpriseSourceDB(sourceType, sourceDSN string, defaultDB *store.DBSto
 	if err != nil {
 		return nil, false, fmt.Errorf("resolve fastclaw home: %w", err)
 	}
-	st, err := store.New(&store.StorageConfig{
-		Type:        store.StorageType(env.Storage.Type),
-		DSN:         env.Storage.DSN,
-		AutoMigrate: false,
-	}, homeDir)
+	st, err := store.New(migrationStorageConfig(env), homeDir)
 	if err != nil {
 		return nil, false, fmt.Errorf("open default source db: %w", err)
 	}
