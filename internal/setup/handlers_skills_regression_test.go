@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
+	"github.com/fastclaw-ai/fastclaw/internal/config"
+	"github.com/fastclaw-ai/fastclaw/internal/scope"
 	"github.com/fastclaw-ai/fastclaw/internal/skills"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 	"github.com/fastclaw-ai/fastclaw/internal/users"
@@ -137,6 +139,75 @@ func TestListAgentSkillsHydratesUserAndGlobalScopes(t *testing.T) {
 	}
 	if got["global-remote"] != "global" {
 		t.Fatalf("global skill scope = %q, listed=%v", got["global-remote"], listed)
+	}
+}
+
+func TestListAgentSkillsFiltersDisabledSkillEntries(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	t.Setenv("FASTCLAW_HOME", home)
+	s, st, accts := newSkillInstallAuthServer(t, ctx)
+	owner := createSkillInstallTestUser(t, ctx, accts, "skill-filter-owner", users.RoleUser)
+	agentID := "agt_skill_filter"
+	if err := st.SaveAgent(ctx, &store.AgentRecord{
+		ID:     agentID,
+		UserID: owner.ID,
+		Name:   "Skill Filter Agent",
+	}); err != nil {
+		t.Fatalf("SaveAgent: %v", err)
+	}
+
+	writeSetupSkill(t, filepath.Join(home, "skills"), "hidden-global", "test")
+	writeSetupSkill(t, filepath.Join(home, "skills"), "reenabled-global", "test")
+	agentHome, err := config.AgentHomeDir(agentID)
+	if err != nil {
+		t.Fatalf("AgentHomeDir: %v", err)
+	}
+	writeSetupSkill(t, filepath.Join(agentHome, "skills"), "hidden-agent", "test")
+
+	if err := scope.SaveSetting(ctx, st, owner.ID, "", "skills.entries", map[string]interface{}{
+		"hidden-global":    map[string]interface{}{"enabled": false},
+		"reenabled-global": map[string]interface{}{"enabled": false},
+		"hidden-agent":     map[string]interface{}{"enabled": true},
+	}); err != nil {
+		t.Fatalf("SaveSetting global skills.entries: %v", err)
+	}
+	if err := saveAgentSkillEntries(ctx, st, agentID, map[string]config.SkillEntryCfg{
+		"reenabled-global": {Enabled: true},
+		"hidden-agent":     {Enabled: false},
+	}); err != nil {
+		t.Fatalf("saveAgentSkillEntries: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/agents/agt_skill_filter/skills", nil)
+	req.SetPathValue("id", agentID)
+	req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{
+		UserID:     owner.ID,
+		Role:       users.RoleUser,
+		AuthMethod: "session",
+	}))
+	rr := httptest.NewRecorder()
+	s.handleListAgentSkills(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rr.Code, rr.Body.String())
+	}
+	var listed []map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	names := map[string]bool{}
+	for _, entry := range listed {
+		name, _ := entry["name"].(string)
+		names[name] = true
+	}
+	if names["hidden-global"] {
+		t.Fatalf("hidden-global should be filtered, listed=%v", listed)
+	}
+	if !names["reenabled-global"] {
+		t.Fatalf("reenabled-global should be visible after agent override, listed=%v", listed)
+	}
+	if names["hidden-agent"] {
+		t.Fatalf("hidden-agent should be filtered by agent override, listed=%v", listed)
 	}
 }
 

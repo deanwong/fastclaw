@@ -167,6 +167,12 @@ func (s *Server) handleListAgentSkills(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uid := s.effectiveUserID(r)
+	cfg, err := s.loadUserConfig(r)
+	if err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	disabled := agent.DisabledSkillsForAgent(id, config.SkillsConfig{}, cfg.Skills)
 
 	// Hydrate agent-scope from the workspace store on demand so replica pods
 	// that haven't yet cached the bundle still list it in the UI.
@@ -224,6 +230,9 @@ func (s *Server) handleListAgentSkills(w http.ResponseWriter, r *http.Request) {
 		for _, entry := range scanSkillsDir(layer.dir) {
 			name, _ := entry["name"].(string)
 			if name == "" || seen[name] {
+				continue
+			}
+			if disabled[name] {
 				continue
 			}
 			seen[name] = true

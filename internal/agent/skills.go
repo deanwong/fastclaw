@@ -359,14 +359,35 @@ func (sl *SkillsLoader) BuildSkillsSummary(skills []Skill) string {
 
 // DisabledSkills returns the effective disabled skill names for this loader.
 func (sl *SkillsLoader) DisabledSkills() map[string]bool {
-	disabled := make(map[string]bool, len(sl.skillsCfg.Disabled)+len(sl.globalCfg.Entries))
-	for _, name := range sl.skillsCfg.Disabled {
+	return DisabledSkillsForAgent(sl.agentID, sl.skillsCfg, sl.globalCfg)
+}
+
+// DisabledSkillsForAgent returns the effective disabled skill names for an
+// agent. Per-agent entries override global entries; this mirrors the settings
+// UI merge where cfg.Skills.AgentEntries[agentID][name] wins over
+// cfg.Skills.Entries[name].
+func DisabledSkillsForAgent(agentID string, skillsCfg config.SkillsConfig, globalCfg config.SkillsCfg) map[string]bool {
+	disabled := make(map[string]bool, len(skillsCfg.Disabled)+len(globalCfg.Entries))
+	forcedDisabled := make(map[string]bool, len(skillsCfg.Disabled))
+	for _, name := range skillsCfg.Disabled {
 		if name != "" {
+			disabled[name] = true
+			forcedDisabled[name] = true
+		}
+	}
+	for name, entry := range globalCfg.Entries {
+		if !entry.Enabled {
 			disabled[name] = true
 		}
 	}
-	for name, entry := range sl.globalCfg.Entries {
-		if !entry.Enabled {
+	if agentID != "" {
+		for name, entry := range globalCfg.AgentEntries[agentID] {
+			if entry.Enabled {
+				if !forcedDisabled[name] {
+					delete(disabled, name)
+				}
+				continue
+			}
 			disabled[name] = true
 		}
 	}
