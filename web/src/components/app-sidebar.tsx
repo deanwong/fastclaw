@@ -26,6 +26,7 @@ import {
   LayoutDashboardIcon,
   MessagesSquareIcon,
   PlusIcon,
+  ServerIcon,
   SettingsIcon,
   SparklesIcon,
   UsersIcon,
@@ -54,7 +55,7 @@ import { routePath } from "@/lib/base-path";
 // the sidebar showing the platform nav for /agents/<id>/project/...
 function extractAgentId(pathname: string): string | null {
   const match = pathname.match(
-    /^\/agents\/([^/]+)\/(chat|customize|skills|models|sessions|channels|chats|scheduler|project)/,
+    /^\/agents\/([^/]+)\/(chat|customize|skills|mcp|models|sessions|channels|chats|scheduler|project)/,
   );
   return match ? match[1] : null;
 }
@@ -140,6 +141,11 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
       title: t("nav.skills"),
       url: `/agents/${activeAgentId}/skills/`,
       icon: SparklesIcon,
+    },
+    {
+      title: t("nav.mcp"),
+      url: `/agents/${activeAgentId}/mcp/`,
+      icon: ServerIcon,
     },
     {
       title: t("nav.scheduler"),

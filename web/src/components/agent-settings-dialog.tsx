@@ -9,7 +9,6 @@ import {
   Palette,
   Plug,
   RadioIcon,
-  ServerIcon,
   UserCog,
   Wand2Icon,
 } from "lucide-react";
@@ -22,7 +21,6 @@ import AgentProfilePanel from "@/components/agent-profile-panel";
 import AgentCustomizePage from "@/app/agents/[id]/customize/page";
 import AgentModelsPage from "@/app/agents/[id]/models/page";
 import AgentContextPage from "@/app/agents/[id]/context/page";
-import AgentMCPPage from "@/app/agents/[id]/mcp/page";
 import AgentPluginsPage from "@/app/agents/[id]/plugins/page";
 import AgentChannelsPage from "@/app/agents/[id]/channels/page";
 import AgentUsagePage from "@/app/agents/[id]/usage/page";
@@ -36,7 +34,6 @@ export type AgentSettingsTab =
   | "customize"
   | "models"
   | "context"
-  | "mcp"
   | "plugins"
   | "channels"
   | "usage"
@@ -50,7 +47,6 @@ const AGENT_TABS: Array<{ id: AgentSettingsTab; label: string; icon: TabIcon }> 
   { id: "customize", label: "agentSettings.customize", icon: Wand2Icon },
   { id: "models", label: "agentSettings.models", icon: BrainIcon },
   { id: "context", label: "agentSettings.context", icon: LayersIcon },
-  { id: "mcp", label: "agentSettings.mcp", icon: ServerIcon },
   { id: "plugins", label: "agentSettings.plugins", icon: Plug },
   { id: "channels", label: "agentSettings.channels", icon: RadioIcon },
   { id: "usage", label: "agentSettings.usage", icon: CoinsIcon },
@@ -209,7 +205,6 @@ export function AgentSettingsDialog({
           {renderTab("customize", <AgentCustomizePage />)}
           {renderTab("models", role === "viewer" ? <UserModelsPage /> : <AgentModelsPage />)}
           {renderTab("context", <AgentContextPage />)}
-          {renderTab("mcp", <AgentMCPPage />)}
           {renderTab("plugins", <AgentPluginsPage />)}
           {renderTab("channels", <AgentChannelsPage />)}
           {renderTab("usage", <AgentUsagePage />)}
