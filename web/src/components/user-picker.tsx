@@ -58,7 +58,7 @@ export function UserPicker({
       />
 
       {searchResults.length > 0 && (
-        <div className="rounded-md border border-border">
+        <div className="max-h-64 overflow-y-auto rounded-md border border-border">
           {searchResults.map((user) => {
             const selected = selectedIds.includes(user.id);
             return (

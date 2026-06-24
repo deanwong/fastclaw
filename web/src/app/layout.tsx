@@ -32,7 +32,7 @@ const geistMono = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "Gru",
+  title: "TalentsView",
   description: "AI Agent Factory",
 };
 

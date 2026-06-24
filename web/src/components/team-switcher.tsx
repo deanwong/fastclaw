@@ -41,7 +41,7 @@ function AgentAvatar({
     return (
       <img
         src={appPath("/logo.png")}
-        alt="Gru"
+        alt="TalentsView"
         width={size}
         height={size}
         className="rounded-lg"
@@ -121,7 +121,7 @@ export function AgentSwitcher({
     [onSelect, router],
   );
 
-  const headerLabel = active ? active.name || active.id : "Gru";
+  const headerLabel = active ? active.name || active.id : "TalentsView";
 
   if (locked) {
     return (
