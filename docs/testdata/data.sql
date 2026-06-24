@@ -55,3 +55,30 @@ INSERT INTO "EVW_INTERFACEEMP" ("USERNAME","REALNAME","RESID","DEPARTMENT","DUTY
 	('001003', '周总', 'ZZ001001', '经营管理层', '技术平台研发中心数据计算平台团队负责人', '025-88881111', '025-88888888', '1@email.com', '2026-06-14 20:28:14.120000', 1, 10010, 100, NULL, 5742, NULL, 'YGLX01', '北京市', NULL),
 	('001730', '陈总', 'ZZ001014', '信息技术部', '联席负责人', '022-888888', NULL, '2@email.com', '2026-06-14 20:28:14.120000', 1, 10000, 100, '13003051022', 4333, NULL, 'YGLX01', '南京市', '总部部门正职'),
 	('002447', '王总', 'ZZ001014', '信息技术部', '联席负责人', '022-888888', NULL, '3@email.com', '2026-06-14 20:28:14.120000', 0, 9996, 100, '13003051022', 4333, NULL, 'YGLX01', '南京市', '总部部门正职');
+
+CREATE TABLE ht_employee_info (
+  dc_business_date NUMERIC(8,0),
+  dc_collect_date TIMESTAMP,
+  username VARCHAR(100),
+  realname VARCHAR(100),
+  resid VARCHAR(40),
+  department VARCHAR(100),
+  duty VARCHAR(200),
+  email VARCHAR(100),
+  remove_tag NUMERIC(10,0),
+  emptype VARCHAR(10),
+  title VARCHAR(100)
+);
+
+COMMENT ON COLUMN ht_employee_info.dc_business_date IS '业务日期';
+COMMENT ON COLUMN ht_employee_info.dc_collect_date IS '作业执行日期';
+COMMENT ON COLUMN ht_employee_info.username IS '工号';
+COMMENT ON COLUMN ht_employee_info.realname IS '姓名';
+COMMENT ON COLUMN ht_employee_info.resid IS '部门编码';
+COMMENT ON COLUMN ht_employee_info.department IS '部门名称';
+COMMENT ON COLUMN ht_employee_info.duty IS '岗位';
+COMMENT ON COLUMN ht_employee_info.email IS '邮箱';
+COMMENT ON COLUMN ht_employee_info.remove_tag IS '是否在用';
+COMMENT ON COLUMN ht_employee_info.emptype IS '员工类型';
+COMMENT ON COLUMN ht_employee_info.title IS '标题';
+COMMENT ON TABLE ht_employee_info IS '人员信息';
