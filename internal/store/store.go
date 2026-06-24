@@ -244,6 +244,7 @@ type Store interface {
 	SaveCronJob(ctx context.Context, job *CronJobRecord) error
 	DeleteCronJob(ctx context.Context, jobID string) error
 	GetDueCronJobs(ctx context.Context, now time.Time) ([]CronJobRecord, error)
+	ClaimDueCronJobs(ctx context.Context, now time.Time, instanceID string, limit int) ([]CronJobRecord, error)
 	LockCronJob(ctx context.Context, jobID, instanceID string) (bool, error)
 	UpdateCronJobRun(ctx context.Context, jobID string, lastRun, nextRun time.Time) error
 	// IncrementCronJobFailure atomically bumps failure_count and returns

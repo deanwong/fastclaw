@@ -43,6 +43,7 @@ type CronConfig struct {
 // StoreInterface is the subset of store.Store needed by the scheduler.
 type StoreInterface interface {
 	GetDueCronJobs(ctx context.Context, now time.Time) ([]StoreJob, error)
+	ClaimDueCronJobs(ctx context.Context, now time.Time, instanceID string, limit int) ([]StoreJob, error)
 	LockCronJob(ctx context.Context, jobID, instanceID string) (bool, error)
 	UpdateCronJobRun(ctx context.Context, jobID string, lastRun, nextRun time.Time) error
 	// IncrementCronJobFailure bumps the row's consecutive-failure
@@ -110,6 +111,7 @@ type Scheduler struct {
 	store      StoreInterface
 	channels   ChannelChecker
 	instanceID string
+	dueBatch   int
 	// hot-reload support
 	parentCtx context.Context
 	jobCancel context.CancelFunc
@@ -129,6 +131,7 @@ func NewScheduler(jobs []Job, mb *bus.MessageBus) *Scheduler {
 		jobs:       jobs,
 		bus:        mb,
 		instanceID: "default",
+		dueBatch:   defaultDueCronJobBatchSize,
 	}
 }
 
@@ -142,6 +145,7 @@ func NewSchedulerFromStore(st StoreInterface, mb *bus.MessageBus) *Scheduler {
 		bus:        mb,
 		store:      st,
 		instanceID: "default",
+		dueBatch:   defaultDueCronJobBatchSize,
 	}
 }
 
@@ -217,22 +221,13 @@ func (s *Scheduler) pollStore(ctx context.Context) {
 
 func (s *Scheduler) processDueJobs(ctx context.Context) {
 	now := time.Now()
-	dueJobs, err := s.store.GetDueCronJobs(ctx, now)
+	dueJobs, err := s.store.ClaimDueCronJobs(ctx, now, s.instanceID, s.dueBatchSize())
 	if err != nil {
-		slog.Error("failed to get due cron jobs", "error", err)
+		slog.Error("failed to claim due cron jobs", "error", err)
 		return
 	}
 
 	for _, j := range dueJobs {
-		locked, err := s.store.LockCronJob(ctx, j.ID, s.instanceID)
-		if err != nil {
-			slog.Error("failed to lock cron job", "id", j.ID, "error", err)
-			continue
-		}
-		if !locked {
-			continue
-		}
-
 		// Pre-flight: if the destination IM channel adapter isn't
 		// registered (e.g. the bot token died and the gateway tore
 		// it down), there's no point queuing the inbound — the

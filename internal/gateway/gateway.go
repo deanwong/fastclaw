@@ -278,6 +278,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 	// in-memory job list, no fastclaw.json copy. Each fired job carries
 	// its OwnerUserID so processInbound can route into the right space.
 	scheduler := cron.NewSchedulerFromStore(&cronStoreAdapter{st: st}, mb)
+	scheduler.SetInstanceID(holderID)
 	// Pre-flight delivery check: when the configured destination
 	// channel adapter isn't registered (e.g. wechat token died and
 	// the row got purged), the scheduler increments failure_count

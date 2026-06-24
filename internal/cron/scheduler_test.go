@@ -17,6 +17,9 @@ type mockStore struct {
 	locked  map[string]bool
 	deleted map[string]bool
 	updated map[string]time.Time // jobID → nextRun
+
+	lastClaimInstanceID string
+	lastClaimLimit      int
 }
 
 func newMockStore() *mockStore {
@@ -55,6 +58,26 @@ func (m *mockStore) LockCronJob(ctx context.Context, jobID, instanceID string) (
 	}
 	m.locked[jobID] = true
 	return true, nil
+}
+
+func (m *mockStore) ClaimDueCronJobs(ctx context.Context, now time.Time, instanceID string, limit int) ([]StoreJob, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lastClaimInstanceID = instanceID
+	m.lastClaimLimit = limit
+
+	var out []StoreJob
+	for _, j := range m.jobs {
+		if m.deleted[j.ID] || m.locked[j.ID] {
+			continue
+		}
+		m.locked[j.ID] = true
+		out = append(out, j)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
 }
 
 func (m *mockStore) UpdateCronJobRun(ctx context.Context, jobID string, lastRun, nextRun time.Time) error {
@@ -105,6 +128,12 @@ func (m *mockStore) getNextRun(jobID string) (time.Time, bool) {
 	return t, ok
 }
 
+func (m *mockStore) getLastClaim() (string, int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastClaimInstanceID, m.lastClaimLimit
+}
+
 func TestProcessDueJobs_Once(t *testing.T) {
 	mb := bus.New()
 	go func() {
@@ -126,6 +155,7 @@ func TestProcessDueJobs_Once(t *testing.T) {
 		bus:        mb,
 		store:      store,
 		instanceID: "test",
+		dueBatch:   defaultDueCronJobBatchSize,
 	}
 
 	ctx := context.Background()
@@ -157,6 +187,7 @@ func TestProcessDueJobs_Interval(t *testing.T) {
 		bus:        mb,
 		store:      store,
 		instanceID: "test",
+		dueBatch:   defaultDueCronJobBatchSize,
 	}
 
 	ctx := context.Background()
@@ -194,6 +225,7 @@ func TestProcessDueJobs_IntervalWithEveryPrefix(t *testing.T) {
 		bus:        mb,
 		store:      store,
 		instanceID: "test",
+		dueBatch:   defaultDueCronJobBatchSize,
 	}
 
 	ctx := context.Background()
@@ -231,6 +263,7 @@ func TestProcessDueJobs_Cron(t *testing.T) {
 		bus:        mb,
 		store:      store,
 		instanceID: "test",
+		dueBatch:   defaultDueCronJobBatchSize,
 	}
 
 	ctx := context.Background()
@@ -245,6 +278,37 @@ func TestProcessDueJobs_Cron(t *testing.T) {
 	}
 	if nextRun.Hour() != 9 || nextRun.Minute() != 0 {
 		t.Errorf("cron nextRun should be at 9:00, got %v", nextRun)
+	}
+}
+
+func TestProcessDueJobs_ClaimUsesInstanceIDAndBatchSize(t *testing.T) {
+	mb := bus.New()
+	go func() {
+		for range mb.Inbound {
+		}
+	}()
+
+	store := newMockStore()
+	store.addJob(StoreJob{
+		ID:       "interval-claim",
+		Name:     "claim",
+		Type:     "interval",
+		Schedule: "1h",
+		Channel:  "web",
+	})
+
+	s := NewSchedulerFromStore(store, mb)
+	s.SetInstanceID("replica-1")
+	s.SetDueBatchSize(7)
+
+	s.processDueJobs(context.Background())
+
+	instanceID, limit := store.getLastClaim()
+	if instanceID != "replica-1" {
+		t.Fatalf("claim instance id = %q, want replica-1", instanceID)
+	}
+	if limit != 7 {
+		t.Fatalf("claim limit = %d, want 7", limit)
 	}
 }
 

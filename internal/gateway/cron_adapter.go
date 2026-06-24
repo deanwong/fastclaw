@@ -20,6 +20,18 @@ func (a *cronStoreAdapter) GetDueCronJobs(ctx context.Context, now time.Time) ([
 	if err != nil {
 		return nil, err
 	}
+	return a.projectCronJobs(ctx, rows)
+}
+
+func (a *cronStoreAdapter) ClaimDueCronJobs(ctx context.Context, now time.Time, instanceID string, limit int) ([]cron.StoreJob, error) {
+	rows, err := a.st.ClaimDueCronJobs(ctx, now, instanceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return a.projectCronJobs(ctx, rows)
+}
+
+func (a *cronStoreAdapter) projectCronJobs(ctx context.Context, rows []store.CronJobRecord) ([]cron.StoreJob, error) {
 	out := make([]cron.StoreJob, 0, len(rows))
 	// Resolve agent → owner once per (de-duplicated) agent so a tick
 	// firing dozens of jobs against the same agent doesn't re-query.

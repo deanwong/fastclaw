@@ -143,3 +143,120 @@ func TestCronJobSQLiteInterval(t *testing.T) {
 		t.Errorf("job with next_run=now+60m should be due at now+61m, got %d", len(due))
 	}
 }
+
+func TestCronJobSQLiteClaimDueJobsHonorsLimitAndLocks(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for i, id := range []string{"claim-1", "claim-2", "claim-3"} {
+		nextRun := now.Add(time.Duration(i) * time.Second)
+		if err := db.SaveCronJob(ctx, &CronJobRecord{
+			ID:        id,
+			AgentID:   "agent-test",
+			Name:      id,
+			Type:      "interval",
+			Schedule:  "1m",
+			Message:   "check",
+			Channel:   "web",
+			ChatID:    "web-ui",
+			Timezone:  "UTC",
+			Enabled:   true,
+			NextRun:   &nextRun,
+			CreatedAt: now,
+		}); err != nil {
+			t.Fatalf("save %s: %v", id, err)
+		}
+	}
+
+	claimed, err := db.ClaimDueCronJobs(ctx, now.Add(time.Minute), "replica-a", 2)
+	if err != nil {
+		t.Fatalf("ClaimDueCronJobs first: %v", err)
+	}
+	if len(claimed) != 2 {
+		t.Fatalf("first claim got %d jobs, want 2", len(claimed))
+	}
+	if claimed[0].ID != "claim-1" || claimed[1].ID != "claim-2" {
+		t.Fatalf("first claim order = %v, want claim-1, claim-2", []string{claimed[0].ID, claimed[1].ID})
+	}
+
+	claimed, err = db.ClaimDueCronJobs(ctx, now.Add(time.Minute), "replica-b", 10)
+	if err != nil {
+		t.Fatalf("ClaimDueCronJobs second: %v", err)
+	}
+	if len(claimed) != 1 || claimed[0].ID != "claim-3" {
+		t.Fatalf("second claim got %v, want only claim-3", claimed)
+	}
+
+	claimed, err = db.ClaimDueCronJobs(ctx, now.Add(time.Minute), "replica-c", 10)
+	if err != nil {
+		t.Fatalf("ClaimDueCronJobs third: %v", err)
+	}
+	if len(claimed) != 0 {
+		t.Fatalf("third claim got %d jobs, want 0", len(claimed))
+	}
+}
+
+func TestCronJobSQLiteClaimDueJobsRejectsInvalidLimit(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+
+	_, err := db.ClaimDueCronJobs(context.Background(), time.Now().UTC(), "replica-a", 0)
+	if err == nil {
+		t.Fatal("ClaimDueCronJobs with zero limit should fail")
+	}
+}
+
+func TestCronJobSQLiteClaimDueJobsReclaimsAfterRunUpdate(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if err := db.SaveCronJob(ctx, &CronJobRecord{
+		ID:        "claim-reclaim",
+		AgentID:   "agent-test",
+		Name:      "reclaim",
+		Type:      "interval",
+		Schedule:  "1h",
+		Message:   "check",
+		Channel:   "web",
+		ChatID:    "web-ui",
+		Timezone:  "UTC",
+		Enabled:   true,
+		NextRun:   &now,
+		CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	claimed, err := db.ClaimDueCronJobs(ctx, now, "replica-a", 10)
+	if err != nil {
+		t.Fatalf("ClaimDueCronJobs first: %v", err)
+	}
+	if len(claimed) != 1 {
+		t.Fatalf("first claim got %d jobs, want 1", len(claimed))
+	}
+
+	nextRun := now.Add(time.Hour)
+	if err := db.UpdateCronJobRun(ctx, "claim-reclaim", now, nextRun); err != nil {
+		t.Fatalf("UpdateCronJobRun: %v", err)
+	}
+
+	claimed, err = db.ClaimDueCronJobs(ctx, now.Add(30*time.Minute), "replica-b", 10)
+	if err != nil {
+		t.Fatalf("ClaimDueCronJobs before next run: %v", err)
+	}
+	if len(claimed) != 0 {
+		t.Fatalf("claim before next run got %d jobs, want 0", len(claimed))
+	}
+
+	claimed, err = db.ClaimDueCronJobs(ctx, now.Add(2*time.Hour), "replica-c", 10)
+	if err != nil {
+		t.Fatalf("ClaimDueCronJobs after next run: %v", err)
+	}
+	if len(claimed) != 1 || claimed[0].ID != "claim-reclaim" {
+		t.Fatalf("claim after next run got %v, want claim-reclaim", claimed)
+	}
+}

@@ -3588,7 +3588,10 @@ func channelRecordToLegacyConfig(ch ChannelRecord) ConfigRecord {
 
 // --- Cron jobs ---
 
-const cronSelectCols = `id, user_id, agent_id, name, type, schedule, message, channel, chat_id, account_id, timezone, enabled, last_run, next_run, failure_count, created_at`
+const (
+	cronSelectCols    = `id, user_id, agent_id, name, type, schedule, message, channel, chat_id, account_id, timezone, enabled, last_run, next_run, failure_count, created_at`
+	cronReturningCols = `j.id, j.user_id, j.agent_id, j.name, j.type, j.schedule, j.message, j.channel, j.chat_id, j.account_id, j.timezone, j.enabled, j.last_run, j.next_run, j.failure_count, j.created_at`
+)
 
 func (d *DBStore) ListCronJobsByOwner(ctx context.Context, ownerUserID string) ([]CronJobRecord, error) {
 	// user_id is denormalized onto cron_jobs; the JOIN against agents
@@ -3688,6 +3691,81 @@ func (d *DBStore) GetDueCronJobs(ctx context.Context, now time.Time) ([]CronJobR
 	} else {
 		rows, err = d.db.QueryContext(ctx,
 			`SELECT `+cronSelectCols+` FROM cron_jobs WHERE enabled = 1 AND next_run <= ? ORDER BY next_run`, now)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanCronJobs(rows)
+}
+
+func (d *DBStore) ClaimDueCronJobs(ctx context.Context, now time.Time, instanceID string, limit int) ([]CronJobRecord, error) {
+	if limit <= 0 {
+		return nil, errors.New("store: cron claim limit must be positive")
+	}
+	lockCutoff := now.Add(-5 * time.Minute)
+	if d.dialect == "postgres" {
+		rows, err := d.db.QueryContext(ctx,
+			`WITH due AS (
+				SELECT id
+				FROM cron_jobs
+				WHERE enabled = true
+				  AND next_run <= $1
+				  AND (locked_by IS NULL OR locked_at < $2)
+				ORDER BY next_run
+				LIMIT $3
+				FOR UPDATE SKIP LOCKED
+			)
+			UPDATE cron_jobs j
+			SET locked_by = $4, locked_at = $1
+			FROM due
+			WHERE j.id = due.id
+			RETURNING `+cronReturningCols,
+			now, lockCutoff, limit, instanceID)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		return scanCronJobs(rows)
+	}
+	due, err := d.getDueCronJobsLimit(ctx, now, limit)
+	if err != nil {
+		return nil, err
+	}
+	claimed := make([]CronJobRecord, 0, len(due))
+	for _, job := range due {
+		locked, err := d.LockCronJob(ctx, job.ID, instanceID)
+		if err != nil {
+			return claimed, err
+		}
+		if locked {
+			claimed = append(claimed, job)
+		}
+	}
+	return claimed, nil
+}
+
+func (d *DBStore) getDueCronJobsLimit(ctx context.Context, now time.Time, limit int) ([]CronJobRecord, error) {
+	if limit <= 0 {
+		return nil, errors.New("store: cron due job limit must be positive")
+	}
+	lockCutoff := now.Add(-5 * time.Minute)
+	var rows *sql.Rows
+	var err error
+	if d.dialect == "postgres" {
+		rows, err = d.db.QueryContext(ctx,
+			`SELECT `+cronSelectCols+` FROM cron_jobs
+			 WHERE enabled = true
+			   AND next_run <= $1
+			   AND (locked_by IS NULL OR locked_at < $2)
+			 ORDER BY next_run LIMIT $3`, now, lockCutoff, limit)
+	} else {
+		rows, err = d.db.QueryContext(ctx,
+			`SELECT `+cronSelectCols+` FROM cron_jobs
+			 WHERE enabled = 1
+			   AND next_run <= ?
+			   AND (locked_by IS NULL OR locked_at < ?)
+			 ORDER BY next_run LIMIT ?`, now, lockCutoff, limit)
 	}
 	if err != nil {
 		return nil, err
