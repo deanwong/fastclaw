@@ -27,6 +27,11 @@ export interface SkillInfo {
    * The global /api/skills endpoint leaves it undefined.
    */
   scope?: "agent" | "user" | "global";
+  effective?: boolean;
+  installedScopes?: SkillInstallScope[];
+  canConfigure?: boolean;
+  canDelete?: boolean;
+  actions?: Record<string, boolean>;
 }
 
 export interface SkillEntryCfg {
@@ -58,6 +63,22 @@ export interface SkillSearchResult {
 }
 
 export type SkillInstallScope = "agent" | "user" | "global";
+
+export interface InstalledSkillsPermissions {
+  canInstallAgent: boolean;
+  canInstallUser: boolean;
+  canInstallGlobal: boolean;
+  canUploadAgent: boolean;
+  canUploadUser: boolean;
+  canUploadGlobal: boolean;
+}
+
+export interface InstalledSkillsResponse {
+  skills: SkillInfo[];
+  installedScopes: Record<string, SkillInstallScope[]>;
+  targets: SkillInstallScope[];
+  permissions: InstalledSkillsPermissions;
+}
 
 export interface InstallSkillRequest {
   name: string;
@@ -125,6 +146,20 @@ export async function deleteUserSkill(name: string) {
 export async function getAgentSkills(agentId: string): Promise<SkillInfo[]> {
   const res = await apiFetch(
     `/api/agents/${encodeURIComponent(agentId)}/skills`,
+  );
+  return res.json();
+}
+
+export async function getInstalledSkills(): Promise<InstalledSkillsResponse> {
+  const res = await apiFetch("/api/skills/installed");
+  return res.json();
+}
+
+export async function getAgentInstalledSkills(
+  agentId: string,
+): Promise<InstalledSkillsResponse> {
+  const res = await apiFetch(
+    `/api/agents/${encodeURIComponent(agentId)}/skills/installed`,
   );
   return res.json();
 }

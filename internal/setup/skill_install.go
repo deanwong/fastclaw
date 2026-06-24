@@ -199,6 +199,10 @@ func (s *Server) resolveSkillInstallTarget(w http.ResponseWriter, r *http.Reques
 		return setupSkillInstallTarget{scope: scope, dir: dir, owner: agentID, agentID: agentID}, true
 
 	case skillInstallScopeUser:
+		if ident.Role == users.RoleAppUser {
+			jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": "app_user cannot install user-scope skills"})
+			return setupSkillInstallTarget{}, false
+		}
 		uid := ident.EffectiveUserID()
 		if uid == "" {
 			jsonResponse(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "unauthorized"})

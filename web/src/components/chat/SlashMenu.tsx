@@ -30,7 +30,7 @@ export function SlashMenu({
   onHover,
   onSelect,
   onManageSkills,
-  manageHref = "/skillhub/",
+  manageHref = "/skills/",
 }: {
   items: SlashItem[];
   activeIndex: number;
