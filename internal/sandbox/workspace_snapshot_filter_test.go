@@ -10,7 +10,7 @@ func TestShouldSkipWorkspaceSnapshotPath(t *testing.T) {
 		{path: "node_modules/pkg/index.js", want: true},
 		{path: "nested/node_modules/pkg/index.js", want: true},
 		{path: ".next/cache/file", want: true},
-		{path: ".git/config", want: true},
+		{path: ".git/config", want: false},
 		{path: ".yarn/cache/pkg.zip", want: true},
 		{path: "/workspace/node_modules/pkg/index.js", want: true},
 		{path: `nested\node_modules\pkg\index.js`, want: true},

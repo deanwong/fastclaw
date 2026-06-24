@@ -694,7 +694,7 @@ func TestLifecycle_SyncSnapshotSkipsDependencyAndCachePaths(t *testing.T) {
 	ex, _ := lp.Get(context.Background(), "erin", "", "session-1")
 	ex.Exec(context.Background(), "npm test", time.Second)
 
-	for _, path := range []string{"src/index.ts", "dist/app.js"} {
+	for _, path := range []string{"src/index.ts", "dist/app.js", ".git/config"} {
 		if _, err := ws.Get(context.Background(), "erin", "", "session-1", path); err != nil {
 			t.Fatalf("expected %q in store: %v", path, err)
 		}
@@ -703,7 +703,6 @@ func TestLifecycle_SyncSnapshotSkipsDependencyAndCachePaths(t *testing.T) {
 		"node_modules/pkg/index.js",
 		"nested/node_modules/pkg/index.js",
 		".next/cache/file",
-		".git/config",
 		".yarn/cache/pkg.zip",
 	} {
 		if _, err := ws.Get(context.Background(), "erin", "", "session-1", path); err == nil {

@@ -188,6 +188,44 @@ type WorkspaceRuntime struct {
 `Files` is retained only for code that still needs catalog-specific direct
 access. New generic runtime paths must use `Backend.RuntimeView` and `Store`.
 
+#### Interface Boundary Note
+
+The phase 1 `WorkspaceBackend` embeds `Store` as a compatibility-preserving
+shortcut, not as the final clean boundary. This means `WorkspaceRuntime` has
+two ways to reach file operations:
+
+- `WorkspaceRuntime.Store`
+- `WorkspaceRuntime.Backend` because `WorkspaceBackend` embeds `Store`
+
+Callers should still use the smallest interface they need:
+
+- ordinary workspace file operations should use `Store`
+- sandbox/runtime code that needs filesystem views should use `Backend`
+
+The cleaner long-term shape is to split the interfaces:
+
+```go
+type WorkspaceRuntimeBackend interface {
+	RuntimeView(ctx context.Context, view ViewRef) (RuntimeView, error)
+	CurrentViewRevision(ctx context.Context, agentID, projectID, sessionID string) (ViewRevision, error)
+	BackendName() string
+	Close() error
+}
+
+type WorkspaceRuntime struct {
+	Store   Store
+	Backend WorkspaceRuntimeBackend
+}
+```
+
+Phase 1 deliberately does not make this split because it would force a wider
+call-site migration while the first goal is to remove direct dependencies on
+catalog internals. Keeping `Backend` as `Store + runtime capabilities` lets
+`CatalogBackedStore` and the future DirectFS implementation share one contract
+for the initial switch. After DirectFS is implemented and the real call-site
+boundaries are validated, a follow-up refactor can move to the split
+`Store`/`WorkspaceRuntimeBackend` shape without changing storage semantics.
+
 The distinction between the two runtime modes is important:
 
 - `RuntimeViewMaterialized`: the returned root is a derived cache. This is how

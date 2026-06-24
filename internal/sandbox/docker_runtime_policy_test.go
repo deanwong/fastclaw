@@ -21,6 +21,7 @@ func TestDockerRuntimeKeepsRuntimeOnlyPathsLocal(t *testing.T) {
 	files.SetSnapshotWorker(nil)
 	rt := &workspace2.WorkspaceRuntime{
 		Files:        files,
+		Backend:      workspace2.NewCatalogBackedStore(files, mat),
 		Store:        workspace2.NewCatalogBackedStore(files, mat),
 		Materializer: mat,
 	}
