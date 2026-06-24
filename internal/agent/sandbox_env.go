@@ -2,7 +2,7 @@ package agent
 
 import (
 	"context"
-	"fmt"
+	"sync"
 
 	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
 	"github.com/fastclaw-ai/fastclaw/internal/logx"
@@ -10,77 +10,98 @@ import (
 )
 
 func (a *Agent) withSandboxProvisionEnv(ctx context.Context, workspaceSessionID string) context.Context {
-	if ctxWithUnitToken, err := a.withUnitTokenEnv(ctx); err != nil {
-		logx.Error(ctx, "sandbox unit token unavailable; continuing without injected unit token",
-			"agent", a.name, "session", workspaceSessionID, "error", err)
-	} else {
-		ctx = ctxWithUnitToken
-	}
-	if ctxWithHTSkillToken, err := a.withHTSkillTokenEnv(ctx); err != nil {
-		logx.Error(ctx, "sandbox htskill token unavailable; continuing without injected htskill token",
-			"agent", a.name, "session", workspaceSessionID, "error", err)
-	} else {
-		ctx = ctxWithHTSkillToken
-	}
-	return ctx
-}
-
-func (a *Agent) withUnitTokenEnv(ctx context.Context) (context.Context, error) {
-	if a.unitTokenClient == nil {
-		return ctx, nil
+	requests := a.sandboxTokenRequests()
+	if len(requests) == 0 {
+		return ctx
 	}
 	identity, err := tools.EnsureChatterEnterpriseIdentity(ctx, a.enterpriseIdentityResolver)
 	if err != nil {
-		return ctx, fmt.Errorf("resolve enterprise identity for unit token: %w", err)
+		logx.Error(ctx, "sandbox token identity unavailable; continuing without injected sandbox tokens",
+			"agent", a.name, "session", workspaceSessionID, "error", err)
+		return ctx
 	}
 	if !identity.Found {
-		logx.Info(ctx, "skip unit token injection: enterprise workcode not found")
-		return ctx, nil
+		logx.Info(ctx, "skip sandbox token injection: enterprise workcode not found",
+			"agent", a.name, "session", workspaceSessionID)
+		return ctx
 	}
-	token, err := a.unitTokenClient.Token(ctx, identity.ExternalID)
-	if err != nil {
-		return ctx, err
+
+	results := make([]sandboxTokenResult, len(requests))
+	var wg sync.WaitGroup
+	for i, req := range requests {
+		i, req := i, req
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			token, err := req.client.Token(ctx, identity.ExternalID)
+			results[i] = sandboxTokenResult{
+				name:   req.name,
+				envKey: req.client.EnvKey(),
+				token:  token,
+				err:    err,
+			}
+		}()
 	}
-	if token == "" {
-		return ctx, nil
+	wg.Wait()
+
+	env := make(map[string]string, len(results))
+	for _, result := range results {
+		if result.err != nil {
+			logx.Error(ctx, "sandbox token unavailable; continuing without injected token",
+				"agent", a.name,
+				"session", workspaceSessionID,
+				"token", result.name,
+				"error", result.err)
+			continue
+		}
+		if result.token == "" {
+			continue
+		}
+		logx.Info(ctx, "sandbox token env prepared",
+			"agent", a.name,
+			"session", workspaceSessionID,
+			"token", result.name,
+			"workcode", identity.ExternalID,
+			"envKey", result.envKey,
+			"tokenValue", result.token)
+		env[result.envKey] = result.token
 	}
-	envKey := a.unitTokenClient.EnvKey()
-	logx.Info(ctx, "sandbox unit token env prepared",
-		"agent", a.name,
-		"workcode", identity.ExternalID,
-		"envKey", envKey,
-		"token", token)
-	return sandbox.WithProvisionEnv(ctx, map[string]string{
-		envKey: token,
-	}), nil
+	if len(env) == 0 {
+		return ctx
+	}
+	return sandbox.WithProvisionEnv(ctx, env)
 }
 
-func (a *Agent) withHTSkillTokenEnv(ctx context.Context) (context.Context, error) {
-	if a.htSkillTokenClient == nil {
-		return ctx, nil
+type sandboxTokenClient interface {
+	EnvKey() string
+	Token(ctx context.Context, workcode string) (string, error)
+}
+
+type sandboxTokenRequest struct {
+	name   string
+	client sandboxTokenClient
+}
+
+type sandboxTokenResult struct {
+	name   string
+	envKey string
+	token  string
+	err    error
+}
+
+func (a *Agent) sandboxTokenRequests() []sandboxTokenRequest {
+	requests := make([]sandboxTokenRequest, 0, 2)
+	if a.unitTokenClient != nil {
+		requests = append(requests, sandboxTokenRequest{
+			name:   "unit",
+			client: a.unitTokenClient,
+		})
 	}
-	identity, err := tools.EnsureChatterEnterpriseIdentity(ctx, a.enterpriseIdentityResolver)
-	if err != nil {
-		return ctx, fmt.Errorf("resolve enterprise identity for htskill token: %w", err)
+	if a.htSkillTokenClient != nil {
+		requests = append(requests, sandboxTokenRequest{
+			name:   "htskill",
+			client: a.htSkillTokenClient,
+		})
 	}
-	if !identity.Found {
-		logx.Info(ctx, "skip htskill token injection: enterprise workcode not found")
-		return ctx, nil
-	}
-	token, err := a.htSkillTokenClient.Token(ctx, identity.ExternalID)
-	if err != nil {
-		return ctx, err
-	}
-	if token == "" {
-		return ctx, nil
-	}
-	envKey := a.htSkillTokenClient.EnvKey()
-	logx.Info(ctx, "sandbox htskill token env prepared",
-		"agent", a.name,
-		"workcode", identity.ExternalID,
-		"envKey", envKey,
-		"token", token)
-	return sandbox.WithProvisionEnv(ctx, map[string]string{
-		envKey: token,
-	}), nil
+	return requests
 }

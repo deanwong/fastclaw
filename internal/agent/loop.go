@@ -126,8 +126,8 @@ type Agent struct {
 	// enterprise identity when a boundary needs it. The result is cached
 	// on TurnState, so one request/turn only reads external_identities once.
 	enterpriseIdentityResolver tools.EnterpriseIdentityResolver
-	unitTokenClient            *unitTokenClient
-	htSkillTokenClient         *htSkillTokenClient
+	unitTokenClient            sandboxTokenClient
+	htSkillTokenClient         sandboxTokenClient
 
 	// goalStore is the /goal feature's per-Agent state. Wired by
 	// WireGoals; nil on agents whose Manager didn't provide a data

@@ -1,4 +1,4 @@
-package agent
+package sandboxtokens
 
 import (
 	"context"
@@ -16,20 +16,20 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/config"
 )
 
-const defaultUnitTokenEnvKey = "AGENTOS_UNIT_TOKEN"
+const DefaultUnitEnvKey = "AGENTOS_UNIT_TOKEN"
 
-type unitTokenClient struct {
+type UnitClient struct {
 	cfg    config.UnitTokenCfg
 	client *http.Client
 }
 
-func newUnitTokenClient(cfg config.UnitTokenCfg) (*unitTokenClient, error) {
+func NewUnitClient(cfg config.UnitTokenCfg) (*UnitClient, error) {
 	cfg.Endpoint = strings.TrimSpace(cfg.Endpoint)
 	cfg.PermissionSetID = strings.TrimSpace(cfg.PermissionSetID)
 	cfg.ScenarioKey = strings.TrimSpace(cfg.ScenarioKey)
 	cfg.EnvKey = strings.TrimSpace(cfg.EnvKey)
 	if cfg.EnvKey == "" {
-		cfg.EnvKey = defaultUnitTokenEnvKey
+		cfg.EnvKey = DefaultUnitEnvKey
 	}
 	if !cfg.Enabled {
 		return nil, nil
@@ -46,20 +46,20 @@ func newUnitTokenClient(cfg config.UnitTokenCfg) (*unitTokenClient, error) {
 	if _, err := url.ParseRequestURI(cfg.Endpoint); err != nil {
 		return nil, fmt.Errorf("unit token endpoint: %w", err)
 	}
-	return &unitTokenClient{
+	return &UnitClient{
 		cfg:    cfg,
 		client: &http.Client{Timeout: 15 * time.Second},
 	}, nil
 }
 
-func (c *unitTokenClient) EnvKey() string {
+func (c *UnitClient) EnvKey() string {
 	if c == nil || c.cfg.EnvKey == "" {
-		return defaultUnitTokenEnvKey
+		return DefaultUnitEnvKey
 	}
 	return c.cfg.EnvKey
 }
 
-func (c *unitTokenClient) Token(ctx context.Context, workcode string) (string, error) {
+func (c *UnitClient) Token(ctx context.Context, workcode string) (string, error) {
 	if c == nil {
 		return "", nil
 	}
@@ -112,7 +112,7 @@ func (c *unitTokenClient) Token(ctx context.Context, workcode string) (string, e
 	return token, nil
 }
 
-func (c *unitTokenClient) tokenURL() string {
+func (c *UnitClient) tokenURL() string {
 	u, _ := url.Parse(c.cfg.Endpoint)
 	u.Path = path.Join(u.Path, "api", "permission-sets", c.cfg.PermissionSetID, "token")
 	return u.String()

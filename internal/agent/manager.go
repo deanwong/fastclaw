@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/fastclaw-ai/fastclaw/internal/agent/sandboxtokens"
 	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
@@ -215,12 +216,12 @@ func (m *Manager) buildAgent(rc config.ResolvedAgent, prov provider.Provider, mb
 
 	ag := NewAgentWithSkillsCfg(rc, instrumentedProv, mb, homeDir, m.opts.globalSkillsCfg)
 	ag.SetOwnerUserID(m.uid)
-	if client, err := newUnitTokenClient(m.opts.unitTokenCfg); err != nil {
+	if client, err := sandboxtokens.NewUnitClient(m.opts.unitTokenCfg); err != nil {
 		slog.Error("unit token disabled due to invalid config", "agent", rc.ID, "error", err)
 	} else {
 		ag.unitTokenClient = client
 	}
-	if client, err := newHTSkillTokenClient(m.opts.htSkillTokenCfg); err != nil {
+	if client, err := sandboxtokens.NewHTSkillClient(m.opts.htSkillTokenCfg); err != nil {
 		slog.Error("htskill token disabled due to invalid config", "agent", rc.ID, "error", err)
 	} else {
 		ag.htSkillTokenClient = client

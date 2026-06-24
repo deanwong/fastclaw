@@ -1,4 +1,4 @@
-package agent
+package sandboxtokens
 
 import (
 	"context"
@@ -17,38 +17,36 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/config"
 )
 
-const (
-	defaultHTSkillTokenEnvKey = "HTSKILL_TOKEN"
-)
+const DefaultHTSkillEnvKey = "HTSKILL_TOKEN"
 
-type htSkillTokenClient struct {
+type HTSkillClient struct {
 	cfg    config.HTSkillTokenCfg
 	client *http.Client
 }
 
-func newHTSkillTokenClient(cfg config.HTSkillTokenCfg) (*htSkillTokenClient, error) {
+func NewHTSkillClient(cfg config.HTSkillTokenCfg) (*HTSkillClient, error) {
 	cfg.ClientID = strings.TrimSpace(cfg.ClientID)
 	cfg.EnvKey = strings.TrimSpace(cfg.EnvKey)
 	if cfg.ClientID == "" {
 		return nil, nil
 	}
 	if cfg.EnvKey == "" {
-		cfg.EnvKey = defaultHTSkillTokenEnvKey
+		cfg.EnvKey = DefaultHTSkillEnvKey
 	}
-	return &htSkillTokenClient{
+	return &HTSkillClient{
 		cfg:    cfg,
 		client: &http.Client{Timeout: 15 * time.Second},
 	}, nil
 }
 
-func (c *htSkillTokenClient) EnvKey() string {
+func (c *HTSkillClient) EnvKey() string {
 	if c == nil || c.cfg.EnvKey == "" {
-		return defaultHTSkillTokenEnvKey
+		return DefaultHTSkillEnvKey
 	}
 	return c.cfg.EnvKey
 }
 
-func (c *htSkillTokenClient) Token(ctx context.Context, workcode string) (string, error) {
+func (c *HTSkillClient) Token(ctx context.Context, workcode string) (string, error) {
 	if c == nil {
 		return "", nil
 	}
@@ -109,7 +107,7 @@ func (c *htSkillTokenClient) Token(ctx context.Context, workcode string) (string
 	return token, nil
 }
 
-func (c *htSkillTokenClient) tokenURL() (string, error) {
+func (c *HTSkillClient) tokenURL() (string, error) {
 	server := strings.TrimSpace(os.Getenv("TALENTS_HUB_SERVER"))
 	if server == "" {
 		return "", nil

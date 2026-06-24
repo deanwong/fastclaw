@@ -1,4 +1,4 @@
-package agent
+package sandboxtokens
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/config"
 )
 
-func TestHTSkillTokenClientToken(t *testing.T) {
+func TestHTSkillClientToken(t *testing.T) {
 	t.Setenv("TALENTS_HUB_SERVER", "http://placeholder")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -32,11 +32,11 @@ func TestHTSkillTokenClientToken(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("TALENTS_HUB_SERVER", srv.URL)
 
-	client, err := newHTSkillTokenClient(config.HTSkillTokenCfg{ClientID: "CLI"})
+	client, err := NewHTSkillClient(config.HTSkillTokenCfg{ClientID: "CLI"})
 	if err != nil {
-		t.Fatalf("newHTSkillTokenClient: %v", err)
+		t.Fatalf("NewHTSkillClient: %v", err)
 	}
-	if got := client.EnvKey(); got != defaultHTSkillTokenEnvKey {
+	if got := client.EnvKey(); got != DefaultHTSkillEnvKey {
 		t.Fatalf("EnvKey = %q", got)
 	}
 	token, err := client.Token(context.Background(), "025287")
@@ -48,28 +48,28 @@ func TestHTSkillTokenClientToken(t *testing.T) {
 	}
 }
 
-func TestHTSkillTokenClientRequiresAccessToken(t *testing.T) {
+func TestHTSkillClientRequiresAccessToken(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"code":"200","message":"Token 签发成功","data":{},"success":true}`))
 	}))
 	defer srv.Close()
 	t.Setenv("TALENTS_HUB_SERVER", srv.URL)
 
-	client, err := newHTSkillTokenClient(config.HTSkillTokenCfg{ClientID: "CLI"})
+	client, err := NewHTSkillClient(config.HTSkillTokenCfg{ClientID: "CLI"})
 	if err != nil {
-		t.Fatalf("newHTSkillTokenClient: %v", err)
+		t.Fatalf("NewHTSkillClient: %v", err)
 	}
 	if _, err := client.Token(context.Background(), "025287"); err == nil {
 		t.Fatalf("expected missing data.accessToken error")
 	}
 }
 
-func TestHTSkillTokenClientSkipsWhenServerMissing(t *testing.T) {
+func TestHTSkillClientSkipsWhenServerMissing(t *testing.T) {
 	t.Setenv("TALENTS_HUB_SERVER", "")
 
-	client, err := newHTSkillTokenClient(config.HTSkillTokenCfg{ClientID: "CLI"})
+	client, err := NewHTSkillClient(config.HTSkillTokenCfg{ClientID: "CLI"})
 	if err != nil {
-		t.Fatalf("newHTSkillTokenClient: %v", err)
+		t.Fatalf("NewHTSkillClient: %v", err)
 	}
 	token, err := client.Token(context.Background(), "025287")
 	if err != nil {
@@ -80,10 +80,10 @@ func TestHTSkillTokenClientSkipsWhenServerMissing(t *testing.T) {
 	}
 }
 
-func TestHTSkillTokenClientDisabledWhenClientIDMissing(t *testing.T) {
-	client, err := newHTSkillTokenClient(config.HTSkillTokenCfg{})
+func TestHTSkillClientDisabledWhenClientIDMissing(t *testing.T) {
+	client, err := NewHTSkillClient(config.HTSkillTokenCfg{})
 	if err != nil {
-		t.Fatalf("newHTSkillTokenClient: %v", err)
+		t.Fatalf("NewHTSkillClient: %v", err)
 	}
 	if client != nil {
 		t.Fatal("expected nil client when clientId missing")

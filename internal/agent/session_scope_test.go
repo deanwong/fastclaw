@@ -2,11 +2,14 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/fastclaw-ai/fastclaw/internal/agent/sandboxtokens"
 	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
 	"github.com/fastclaw-ai/fastclaw/internal/sandbox"
@@ -37,14 +40,14 @@ func TestBindSessionUsesSessionKeyForWorkspaceAndChatIDForRouting(t *testing.T) 
 
 func TestBindSessionContinuesWhenUnitTokenUnavailable(t *testing.T) {
 	pool := &fakeExecutorPool{executor: &fakeExecutor{}}
-	client, err := newUnitTokenClient(config.UnitTokenCfg{
+	client, err := sandboxtokens.NewUnitClient(config.UnitTokenCfg{
 		Enabled:         true,
 		Endpoint:        "http://127.0.0.1:1",
 		PermissionSetID: "153",
 		ScenarioKey:     "sk-123abc",
 	})
 	if err != nil {
-		t.Fatalf("newUnitTokenClient: %v", err)
+		t.Fatalf("NewUnitClient: %v", err)
 	}
 	ag := &Agent{
 		name:            "agent-1",
@@ -73,9 +76,9 @@ func TestBindSessionContinuesWhenUnitTokenUnavailable(t *testing.T) {
 func TestBindSessionContinuesWhenHTSkillTokenUnavailable(t *testing.T) {
 	t.Setenv("TALENTS_HUB_SERVER", "http://127.0.0.1:1")
 	pool := &fakeExecutorPool{executor: &fakeExecutor{}}
-	client, err := newHTSkillTokenClient(config.HTSkillTokenCfg{ClientID: "CLI"})
+	client, err := sandboxtokens.NewHTSkillClient(config.HTSkillTokenCfg{ClientID: "CLI"})
 	if err != nil {
-		t.Fatalf("newHTSkillTokenClient: %v", err)
+		t.Fatalf("NewHTSkillClient: %v", err)
 	}
 	ag := &Agent{
 		name:               "agent-1",
@@ -98,6 +101,89 @@ func TestBindSessionContinuesWhenHTSkillTokenUnavailable(t *testing.T) {
 	}, "web", "chat-1", "s-123", "")
 	if ts.Executor == nil {
 		t.Fatal("expected sandbox executor to be bound even when htskill token is unavailable")
+	}
+}
+
+func TestSandboxProvisionEnvFetchesTokensConcurrently(t *testing.T) {
+	started := make(chan string, 2)
+	release := make(chan struct{})
+	ag := &Agent{
+		name: "agent-1",
+		unitTokenClient: &fakeTokenClient{
+			name:    "unit",
+			envKey:  "UNIT_TOKEN",
+			token:   "unit-token",
+			started: started,
+			release: release,
+		},
+		htSkillTokenClient: &fakeTokenClient{
+			name:    "htskill",
+			envKey:  "HTSKILL_TOKEN",
+			token:   "htskill-token",
+			started: started,
+			release: release,
+		},
+		enterpriseIdentityResolver: func(context.Context, string) (tools.EnterpriseIdentityContext, error) {
+			return tools.EnterpriseIdentityContext{
+				Found:      true,
+				Provider:   "corp_gateway",
+				ExternalID: "W001",
+			}, nil
+		},
+	}
+	baseCtx := tools.WithTurnState(context.Background(), &tools.TurnState{ChatterUserID: "u-001"})
+
+	done := make(chan context.Context, 1)
+	go func() {
+		done <- ag.withSandboxProvisionEnv(baseCtx, "s-123")
+	}()
+
+	waitStarted(t, started)
+	waitStarted(t, started)
+	close(release)
+
+	select {
+	case ctx := <-done:
+		env := sandbox.ProvisionEnvFromContext(ctx)
+		if got := env["UNIT_TOKEN"]; got != "unit-token" {
+			t.Fatalf("UNIT_TOKEN = %q", got)
+		}
+		if got := env["HTSKILL_TOKEN"]; got != "htskill-token" {
+			t.Fatalf("HTSKILL_TOKEN = %q", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("withSandboxProvisionEnv did not finish")
+	}
+}
+
+func TestSandboxProvisionEnvKeepsSuccessfulTokenWhenPeerFails(t *testing.T) {
+	ag := &Agent{
+		name: "agent-1",
+		unitTokenClient: &fakeTokenClient{
+			envKey: "UNIT_TOKEN",
+			token:  "unit-token",
+		},
+		htSkillTokenClient: &fakeTokenClient{
+			envKey: "HTSKILL_TOKEN",
+			err:    errors.New("boom"),
+		},
+		enterpriseIdentityResolver: func(context.Context, string) (tools.EnterpriseIdentityContext, error) {
+			return tools.EnterpriseIdentityContext{
+				Found:      true,
+				Provider:   "corp_gateway",
+				ExternalID: "W001",
+			}, nil
+		},
+	}
+	baseCtx := tools.WithTurnState(context.Background(), &tools.TurnState{ChatterUserID: "u-001"})
+
+	ctx := ag.withSandboxProvisionEnv(baseCtx, "s-123")
+	env := sandbox.ProvisionEnvFromContext(ctx)
+	if got := env["UNIT_TOKEN"]; got != "unit-token" {
+		t.Fatalf("UNIT_TOKEN = %q", got)
+	}
+	if _, ok := env["HTSKILL_TOKEN"]; ok {
+		t.Fatal("unexpected HTSKILL_TOKEN after token error")
 	}
 }
 
@@ -161,4 +247,38 @@ func (s *sessionScopeStore) SignedURL(context.Context, string, string, string, s
 func (s *sessionScopeStore) LocalScopeDir(_, _, sessionID string) (string, bool) {
 	s.localSessionID = sessionID
 	return "/workspace/" + sessionID, true
+}
+
+type fakeTokenClient struct {
+	name    string
+	envKey  string
+	token   string
+	err     error
+	started chan<- string
+	release <-chan struct{}
+	calls   atomic.Int32
+}
+
+func (c *fakeTokenClient) EnvKey() string {
+	return c.envKey
+}
+
+func (c *fakeTokenClient) Token(_ context.Context, _ string) (string, error) {
+	c.calls.Add(1)
+	if c.started != nil {
+		c.started <- c.name
+	}
+	if c.release != nil {
+		<-c.release
+	}
+	return c.token, c.err
+}
+
+func waitStarted(t *testing.T, started <-chan string) {
+	t.Helper()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("token request did not start")
+	}
 }

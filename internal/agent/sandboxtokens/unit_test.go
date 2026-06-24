@@ -1,4 +1,4 @@
-package agent
+package sandboxtokens
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/config"
 )
 
-func TestUnitTokenClientToken(t *testing.T) {
+func TestUnitClientToken(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			t.Fatalf("method = %s, want POST", r.Method)
@@ -27,16 +27,16 @@ func TestUnitTokenClientToken(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client, err := newUnitTokenClient(config.UnitTokenCfg{
+	client, err := NewUnitClient(config.UnitTokenCfg{
 		Enabled:         true,
 		Endpoint:        srv.URL + "/unittoken",
 		PermissionSetID: "153",
 		ScenarioKey:     "sk-123abc",
 	})
 	if err != nil {
-		t.Fatalf("newUnitTokenClient: %v", err)
+		t.Fatalf("NewUnitClient: %v", err)
 	}
-	if got := client.EnvKey(); got != defaultUnitTokenEnvKey {
+	if got := client.EnvKey(); got != DefaultUnitEnvKey {
 		t.Fatalf("EnvKey = %q", got)
 	}
 	token, err := client.Token(context.Background(), "025287")
@@ -48,20 +48,20 @@ func TestUnitTokenClientToken(t *testing.T) {
 	}
 }
 
-func TestUnitTokenClientRequiresDataToken(t *testing.T) {
+func TestUnitClientRequiresDataToken(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"code":0,"message":"success","data":{}}`))
 	}))
 	defer srv.Close()
 
-	client, err := newUnitTokenClient(config.UnitTokenCfg{
+	client, err := NewUnitClient(config.UnitTokenCfg{
 		Enabled:         true,
 		Endpoint:        srv.URL,
 		PermissionSetID: "153",
 		ScenarioKey:     "sk-123abc",
 	})
 	if err != nil {
-		t.Fatalf("newUnitTokenClient: %v", err)
+		t.Fatalf("NewUnitClient: %v", err)
 	}
 	if _, err := client.Token(context.Background(), "025287"); err == nil {
 		t.Fatalf("expected missing data.token error")
