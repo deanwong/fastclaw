@@ -35,12 +35,22 @@ func loadDirectoryEmployeesV2(ctx context.Context, src SyncSource) ([]syncEmploy
 }
 
 func forEachDirectoryEmployeeV2(ctx context.Context, src SyncSource, fn syncEmployeeFunc) error {
+	total := 0
 	for offset := 0; ; offset += directoryEmployeesV2BatchSize {
+		page := offset/directoryEmployeesV2BatchSize + 1
+		fmt.Printf("enterpriseauth hr_sync_v2 employees page start page=%d offset=%d limit=%d\n",
+			page, offset, directoryEmployeesV2BatchSize)
 		count, err := forEachDirectoryEmployeeV2Batch(ctx, src, offset, fn)
 		if err != nil {
+			fmt.Printf("enterpriseauth hr_sync_v2 employees page error page=%d offset=%d processed=%d error=%v\n",
+				page, offset, count, err)
 			return err
 		}
+		total += count
+		fmt.Printf("enterpriseauth hr_sync_v2 employees page done page=%d offset=%d count=%d total=%d\n",
+			page, offset, count, total)
 		if count < directoryEmployeesV2BatchSize {
+			fmt.Printf("enterpriseauth hr_sync_v2 employees done total=%d\n", total)
 			return nil
 		}
 	}
