@@ -251,8 +251,41 @@ export default function ModelsPage() {
             ...sysRows.map((r) => toEntry(r, "system")),
           ];
       setProviders(entries);
-      setModel(cfg?.agents?.defaults?.model || "");
-      setSystemDefault(cfg?.meta?.systemDefaultModel || "");
+
+      const validModels = new Set(entries.flatMap((p) => p.models.map((m) => `${p.name}/${m.id}`)));
+      
+      let loadedModel = cfg?.agents?.defaults?.model || "";
+      if (loadedModel && !validModels.has(loadedModel)) {
+        loadedModel = "";
+        // Self-heal the database in the background to prevent a deleted provider's
+        // string from persisting and confusing the runtime.
+        updateConfig({ agents: { defaults: { model: "" } } }).catch((err) =>
+          console.warn("Failed to clean up orphaned default model", err)
+        );
+      }
+      
+      let loadedSystemDefault = cfg?.meta?.systemDefaultModel || "";
+      if (loadedSystemDefault && !validModels.has(loadedSystemDefault)) {
+        loadedSystemDefault = "";
+      }
+
+      const effFallback = inAgentContext && agentShares && agentScopeModel 
+        ? agentScopeModel 
+        : loadedSystemDefault;
+
+      if (!loadedModel && !effFallback) {
+        const allAvailable = entries.flatMap((p) => p.models.map((m) => `${p.name}/${m.id}`));
+        if (allAvailable.length > 0) {
+          loadedModel = allAvailable[0];
+          updateConfig({ agents: { defaults: { model: loadedModel } } }).catch((err) =>
+            console.warn("Failed to auto-select default model", err)
+          );
+        }
+      }
+
+      setModel(loadedModel);
+      setSystemDefault(loadedSystemDefault);
+
       setMaaSProviderKey(applyMaaSPreset(cfg?.meta?.maasProvider));
       const ag = (agentRec as { agent?: { name?: string; model?: string; shareModelConfig?: boolean } } | null)?.agent;
       setAgentName(ag?.name || "");

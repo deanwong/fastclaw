@@ -138,6 +138,11 @@ export const zhCN: Messages = {
     disabled: "已禁用",
   },
   agents: {
+    noModelsError: "尚未配置任何大语言模型 (LLM)。在创建智能体之前，请先配置模型。",
+    configureModels: "去配置模型",
+    defaultModel: "默认模型",
+    defaultModelHint: "请为该智能体选择初始模型，您可以在这之后随时更改。",
+    selectModelPlaceholder: "选择一个模型",
     title: "智能体",
     subtitle: "你的 AI 智能体",
     subtitleAdmin: "管理你的 AI 智能体及其配置",
