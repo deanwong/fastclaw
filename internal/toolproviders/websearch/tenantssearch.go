@@ -62,7 +62,7 @@ func (p *TenantsSearch) Execute(ctx context.Context, req toolproviders.Request) 
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+req.Config.APIKey)
 	if workcode := strings.TrimSpace(req.Config.Options["workcode"]); workcode != "" {
-		httpReq.Header.Set("X-WORKCODE", workcode)
+		httpReq.Header.Set("USERID", workcode)
 	}
 
 	resp, err := http.DefaultClient.Do(httpReq)
