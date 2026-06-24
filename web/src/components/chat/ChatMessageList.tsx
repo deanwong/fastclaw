@@ -163,6 +163,7 @@ export interface ChatMessageListProps {
   onLightbox: (src: string) => void;
   onOpenFiles: () => void;
   onEditInput: () => void;
+  onNewChat?: () => void;
   onScrollRef?: (handle: VirtuosoHandle | null) => void;
 }
 
@@ -190,6 +191,7 @@ export const ChatMessageList = memo(function ChatMessageList({
   onLightbox,
   onOpenFiles,
   onEditInput,
+  onNewChat,
   onScrollRef,
 }: ChatMessageListProps) {
   const virtuosoRef = useRef<VirtuosoHandle>(null);
@@ -340,6 +342,7 @@ export const ChatMessageList = memo(function ChatMessageList({
               onLightbox={onLightbox}
               onOpenFiles={onOpenFiles}
               onEditInput={onEditInput}
+              onNewChat={onNewChat}
             />
           </div>
         );
@@ -365,6 +368,7 @@ export const ChatMessageList = memo(function ChatMessageList({
             onLightbox={onLightbox}
             onOpenFiles={onOpenFiles}
             onEditInput={onEditInput}
+            onNewChat={onNewChat}
           />
         </div>
       );
@@ -386,6 +390,7 @@ export const ChatMessageList = memo(function ChatMessageList({
       onLightbox,
       onOpenFiles,
       onEditInput,
+      onNewChat,
       projectId,
     ],
   );

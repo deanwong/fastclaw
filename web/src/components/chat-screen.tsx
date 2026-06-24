@@ -1051,6 +1051,32 @@ export function ChatScreen() {
     setAttachments((prev) => prev.filter((_, i) => i !== idx));
   }, []);
 
+  const handlePaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (composerActionDisabled) return;
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const imageFiles: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) {
+          const ext = item.type.split("/")[1]?.split("+")[0] || "png";
+          const namedFile = new File(
+            [file],
+            `pasted-image-${Date.now()}-${i}.${ext}`,
+            { type: item.type },
+          );
+          imageFiles.push(namedFile);
+        }
+      }
+    }
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      setAttachments((prev) => [...prev, ...imageFiles]);
+    }
+  }, [composerActionDisabled]);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Don't submit while an IME composition is active — Enter in that state
     // is the user confirming the IME candidate (e.g. pinyin → 好), not
@@ -1198,6 +1224,7 @@ export function ChatScreen() {
             onLightbox={setLightboxSrc}
             onOpenFiles={() => setFilesSheetOpen(true)}
             onEditInput={() => { setInput(""); textareaRef.current?.focus(); }}
+            onNewChat={handleNewChat}
             onScrollRef={(h) => { virtuosoHandleRef.current = h; }}
           />
         </div>
@@ -1359,6 +1386,7 @@ export function ChatScreen() {
                     value={input}
                     onChange={handleInputChange}
                     onKeyDown={handleKeyDown}
+                    onPaste={handlePaste}
                     onBlur={() => setTimeout(() => setSlashOpen(false), 120)}
                     placeholder={
                       isActAsView
@@ -1447,6 +1475,7 @@ export function ChatScreen() {
                     value={input}
                     onChange={handleInputChange}
                     onKeyDown={handleKeyDown}
+                    onPaste={handlePaste}
                     onBlur={() => setTimeout(() => setSlashOpen(false), 120)}
                     placeholder={
                       isActAsView

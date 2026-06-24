@@ -2175,7 +2175,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 
 		if err != nil {
 			logx.Error(ctx, "LLM chat failed", "agent", a.name, "error", err)
-			reason, terminationContent, terminationMessage := terminationForModelError(ctx, err, "Sorry, I encountered an error processing your request.")
+			reason, terminationContent, terminationMessage := terminationForModelErrorWithImages(ctx, err, "Sorry, I encountered an error processing your request.", messages)
 			appendAndEmitTerminatedTurn(ctx, sess, terminationContent, reason, terminationMessage, nil)
 			iterSpan.End(err)
 			return terminationContent
@@ -2952,7 +2952,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 
 		if err != nil {
 			logx.Error(ctx, "LLM chat failed", "agent", a.name, "error", err)
-			reason, terminationContent, terminationMessage := terminationForModelError(ctx, err, "Sorry, I encountered an error processing your request.")
+			reason, terminationContent, terminationMessage := terminationForModelErrorWithImages(ctx, err, "Sorry, I encountered an error processing your request.", messages)
 			appendAndEmitTerminatedTurn(ctx, sess, terminationContent, reason, terminationMessage, nil)
 			streamTurnHandle.End(err)
 			return a.stringStream(terminationContent)
@@ -3054,7 +3054,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 					}
 				}
 				if err := sr.Err(); err != nil {
-					reason, terminationContent, terminationMessage := terminationContentForStreamError(ctx, err, full.String(), "Sorry, I encountered an error processing your request.")
+					reason, terminationContent, terminationMessage := terminationContentForStreamErrorWithImages(ctx, err, full.String(), "Sorry, I encountered an error processing your request.", messagesAtTurnStart)
 					appendAndEmitTerminatedTurn(ctx, sess, terminationContent, reason, terminationMessage, nil)
 					replyPersisted = true
 					endErr = err
@@ -3415,21 +3415,61 @@ func forcedFinalDeliveryMetadata(reason TurnTerminationReason, maxIterations int
 }
 
 func terminationForModelError(ctx context.Context, err error, fallbackContent string) (TurnTerminationReason, string, string) {
+	return terminationForModelErrorWithImages(ctx, err, fallbackContent, nil)
+}
+
+// terminationForModelErrorWithImages is like terminationForModelError but also
+// inspects the outgoing message slice: when the request carried image content
+// and the provider returned a 400 error (even without the keyword patterns
+// that isUnsupportedImageInputError looks for), we treat it as an image-input
+// rejection and surface the user-facing guidance message instead of the
+// generic fallback.
+func terminationForModelErrorWithImages(ctx context.Context, err error, fallbackContent string, messages []provider.Message) (TurnTerminationReason, string, string) {
 	if isTurnContextTimeout(ctx, err) {
 		return TurnTerminationReasonContextTimeout, contextTimeoutTerminationContent(), contextTimeoutTerminationMessage()
 	}
 	if isUnsupportedImageInputError(err) {
 		return TurnTerminationReasonLLMError, unsupportedImageInputTerminationContent(), err.Error()
 	}
+	// When images were in the request and the provider returned 400, it is
+	// very likely the model does not support vision — even if the error body
+	// didn't match any of our keyword patterns (providers vary widely).
+	if messagesHaveImageContent(messages) {
+		var apiErr *provider.APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest {
+			return TurnTerminationReasonLLMError, unsupportedImageInputTerminationContent(), err.Error()
+		}
+	}
 	return TurnTerminationReasonLLMError, fallbackContent, err.Error()
 }
 
 func terminationContentForStreamError(ctx context.Context, err error, partialContent, fallbackContent string) (TurnTerminationReason, string, string) {
-	reason, content, message := terminationForModelError(ctx, err, fallbackContent)
+	return terminationContentForStreamErrorWithImages(ctx, err, partialContent, fallbackContent, nil)
+}
+
+func terminationContentForStreamErrorWithImages(ctx context.Context, err error, partialContent, fallbackContent string, messages []provider.Message) (TurnTerminationReason, string, string) {
+	reason, content, message := terminationForModelErrorWithImages(ctx, err, fallbackContent, messages)
 	if strings.TrimSpace(partialContent) != "" {
 		content = partialContent
 	}
 	return reason, content, message
+}
+
+// messagesHaveImageContent returns true when any user message in the slice
+// contains an image_url content part. Used to broaden error classification
+// when a provider rejects a request that included images.
+func messagesHaveImageContent(messages []provider.Message) bool {
+	for _, m := range messages {
+		if m.Role != "user" {
+			continue
+		}
+		for _, p := range m.ContentParts {
+			if p.Type == "image_url" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isTurnContextTimeout(ctx context.Context, err error) bool {
@@ -3480,7 +3520,7 @@ func contextTimeoutTerminationMessage() string {
 }
 
 func unsupportedImageInputTerminationContent() string {
-	return "Model do not support image input."
+	return "The current model does not support image input. Please switch to a vision-capable model (e.g. GPT-4o, Claude 3.5 Sonnet, Gemini 1.5 Pro) in the model settings and try again."
 }
 
 func panicTerminationContent() string {

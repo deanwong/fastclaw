@@ -13,6 +13,12 @@ import {
 } from "lucide-react";
 import { ChatMarkdown } from "@/components/chat-markdown";
 import { FilesPanel } from "@/components/chat/FilesPanel";
+import {
+  terminationDescription,
+  terminationNoticeTone,
+  terminationTitle,
+} from "@/lib/turn-termination";
+import { useLocale } from "@/i18n";
 import type { ChatMessage, FileScope } from "@/types/chat";
 
 export interface AttachedImage {
@@ -43,6 +49,8 @@ export interface ChatMessageBubbleProps {
   onLightbox: (src: string) => void;
   onOpenFiles: () => void;
   onEditInput: () => void;
+  /** Called when the user clicks "New conversation" from an error notice */
+  onNewChat?: () => void;
 }
 
 export const ChatMessageBubble = memo(function ChatMessageBubble({
@@ -62,7 +70,9 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   onLightbox,
   onOpenFiles,
   onEditInput,
+  onNewChat,
 }: ChatMessageBubbleProps) {
+  const { t } = useLocale();
   const isPlan = msg.id === pendingPlanId;
 
   return (
@@ -183,13 +193,50 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
             </div>
           )}
 
+          {/* Termination notice — shown for all terminated-turn states except
+              iteration_cap (rendered separately above) and plan-mode (not an error).
+              Provides a structured title + guidance the user can act on. */}
+          {msg.role === "agent" &&
+            msg.metadata?.turnTerminated &&
+            !msg.metadata?.iterationCapReached &&
+            !msg.metadata?.planMode && (
+              <div
+                className={`mt-3 rounded-md border px-3 py-2 text-[13px] leading-5 ${terminationNoticeTone(msg.metadata)}`}
+              >
+                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                  <span className="font-medium">
+                    {terminationTitle(msg.metadata, t)}.
+                  </span>
+                  {terminationDescription(msg.metadata, t) && (
+                    <span className="opacity-75">
+                      {terminationDescription(msg.metadata, t)}
+                    </span>
+                  )}
+                </div>
+                {onNewChat && (
+                  <div className="mt-1.5">
+                    <button
+                      type="button"
+                      onClick={onNewChat}
+                      className="underline underline-offset-2 opacity-80 hover:opacity-100 transition-opacity"
+                    >
+                      {t("chat.termination.startNewConversation")}
+                    </button>
+                    <span className="opacity-60">
+                      {" "}{t("chat.termination.startNewConversationSuffix")}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
           {/* Plan mode badge */}
           {msg.role === "agent" && msg.metadata?.planMode && (
             <div className="mt-3 flex items-start gap-1.5 rounded-md border border-blue-500/40 bg-blue-500/10 px-3 py-2 text-[13px] leading-5 text-blue-700 dark:text-blue-300">
               <ListChecks className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span className="font-medium">Plan only — review before executing.</span>
+              <span className="font-medium">{t("chat.planOnly")}</span>
               <span className="opacity-80">
-                Tools were disabled for this turn. Reply with &quot;go&quot; (or edits) to run it.
+                {t("chat.planOnlyDesc")}
               </span>
             </div>
           )}
