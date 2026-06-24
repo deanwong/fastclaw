@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -42,10 +43,12 @@ import {
   updateAgent,
   updateAgentACL,
   deleteAgent,
+  listProviders,
   type AgentACLItem,
   type AgentDetail,
   type GroupDetail,
   type UserSummary,
+  type ProviderRow,
 } from "@/lib/api";
 import { absoluteAppURL, appPath } from "@/lib/base-path";
 import { useLocale } from "@/i18n";
@@ -103,6 +106,7 @@ function AgentAvatar({
 }
 
 export default function AgentsPage() {
+  const router = useRouter();
   const [agents, setAgents] = useState<AgentDetail[]>([]);
   const { t } = useLocale();
   const [otherAgents, setOtherAgents] = useState<OtherAgent[]>([]);
@@ -129,6 +133,8 @@ export default function AgentsPage() {
   const [newAvatar, setNewAvatar] = useState<File | null>(null);
   const [newAvatarPreview, setNewAvatarPreview] = useState<string | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [availableModels, setAvailableModels] = useState<{id: string, name: string}[]>([]);
+  const [selectedModel, setSelectedModel] = useState<string>("");
   const createAvatarInput = useRef<HTMLInputElement>(null);
 
   // Edit dialog state
@@ -251,6 +257,8 @@ export default function AgentsPage() {
   }, [userSearchTerm]);
 
   // Resolve quotaLocked from /api/me. agent_quota === 0 means the
+  const [currentUser, setCurrentUser] = useState<{id: string, role: string} | null>(null);
+
   // caller can't self-create — we hide the Create button but still
   // render the list so they can see admin-provisioned agents and
   // jump into chat.
@@ -259,6 +267,7 @@ export default function AgentsPage() {
     getMe()
       .then((me) => {
         if (aborted) return;
+        if (me?.user) setCurrentUser({ id: me.user.id, role: me.user.role });
         if (me?.user?.agentQuota === 0) setQuotaLocked(true);
       })
       .catch(() => {});
@@ -274,6 +283,42 @@ export default function AgentsPage() {
     setAvatarBust((m) => ({ ...m, [agentID]: Date.now() }));
   }
 
+  const handleOpenCreate = async () => {
+    // Before opening the dialog, check if there are any available models.
+    const asAdmin = currentUser?.role === "super_admin";
+    const [sysRes, userRes] = await Promise.all([
+      listProviders("system", "").catch(() => null),
+      asAdmin ? Promise.resolve(null) : listProviders("user", currentUser?.id || "").catch(() => null),
+    ]);
+    const sysRows = Array.isArray(sysRes?.providers) ? sysRes.providers : [];
+    const userRows = Array.isArray(userRes?.providers) ? userRes.providers : [];
+    const providers = [...sysRows, ...userRows] as ProviderRow[];
+    
+    let modelOpts: {id: string, name: string}[] = [];
+    providers.forEach(p => {
+      if (p.models && Array.isArray(p.models)) {
+        p.models.forEach(m => {
+          const mObj = m as any;
+          modelOpts.push({
+            id: mObj.id || mObj.name,
+            name: mObj.name || mObj.id
+          });
+        });
+      }
+    });
+
+    if (modelOpts.length === 0) {
+      setCreateError("NO_MODELS");
+      setAvailableModels([]);
+      setSelectedModel("");
+    } else {
+      setCreateError(null);
+      setAvailableModels(modelOpts);
+      setSelectedModel(modelOpts[0].id);
+    }
+    setCreateOpen(true);
+  };
+
   const handleCreate = async () => {
     if (!newName.trim()) return;
     setSaving(true);
@@ -281,6 +326,7 @@ export default function AgentsPage() {
     const resp = await createAgent({
       name: newName.trim(),
       description: newDescription.trim() || undefined,
+      model: selectedModel || undefined,
     });
     if (resp && (resp.ok === false || resp.error)) {
       setCreateError(resp.error || "Failed to create agent");
@@ -402,7 +448,7 @@ export default function AgentsPage() {
           </p>
         </div>
         {!quotaLocked && (
-          <Button onClick={() => setCreateOpen(true)}>
+          <Button onClick={handleOpenCreate}>
             <Plus className="h-4 w-4 mr-2" />
             {t("agents.newAgent")}
           </Button>
@@ -428,7 +474,7 @@ export default function AgentsPage() {
             </p>
             {!quotaLocked && (
               <Button
-                onClick={() => setCreateOpen(true)}
+                onClick={handleOpenCreate}
                 variant="outline"
                 className="mt-4"
               >
@@ -651,7 +697,42 @@ export default function AgentsPage() {
                 rows={3}
               />
             </div>
-            {createError && (
+            {availableModels.length > 0 && (
+              <div className="space-y-2">
+                <Label>{t("agents.defaultModel")}</Label>
+                <div className="flex flex-col gap-2 rounded-md border border-primary/20 bg-primary/5 p-3 text-sm text-foreground/80 dark:text-foreground/80">
+                  <p>{t("agents.defaultModelHint")}</p>
+                  <Select value={selectedModel} onValueChange={(v: string | null) => { if (v) setSelectedModel(v) }}>
+                    <SelectTrigger className="w-full">
+                      <SelectValue placeholder={t("agents.selectModelPlaceholder")} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {availableModels.map((m) => (
+                        <SelectItem key={m.id} value={m.id}>
+                          {m.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            )}
+            {createError === "NO_MODELS" && (
+              <div className="flex flex-col gap-3 rounded-md border border-amber-500/20 bg-amber-500/10 p-3 text-sm text-amber-600 dark:text-amber-500">
+                <p>{t("agents.noModelsError")}</p>
+                <Button
+                  variant="outline"
+                  className="w-fit"
+                  onClick={() => {
+                    setCreateOpen(false);
+                    router.push("/models");
+                  }}
+                >
+                  {t("agents.configureModels")}
+                </Button>
+              </div>
+            )}
+            {createError && createError !== "NO_MODELS" && (
               <p className="text-sm text-destructive">{createError}</p>
             )}
           </div>
@@ -659,7 +740,7 @@ export default function AgentsPage() {
             <Button variant="outline" onClick={() => setCreateOpen(false)}>
               {t("common.cancel")}
             </Button>
-            <Button onClick={handleCreate} disabled={!newName.trim() || saving}>
+            <Button onClick={handleCreate} disabled={!newName.trim() || saving || createError === "NO_MODELS"}>
               {saving ? t("common.creating") : t("agents.createTitle")}
             </Button>
           </DialogFooter>

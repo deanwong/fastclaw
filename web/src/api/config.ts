@@ -198,8 +198,14 @@ export async function listProviders(scope?: ScopeName, scopeId?: string) {
   const params = new URLSearchParams();
   if (scope) params.set("scope", scope);
   if (scopeId) params.set("scopeId", scopeId);
+  params.set("_t", String(Date.now())); // Bypass browser cache
   const qs = params.toString();
-  const res = await apiFetch("/api/providers" + (qs ? `?${qs}` : ""));
+  const res = await apiFetch("/api/providers" + (qs ? `?${qs}` : ""), {
+    cache: "no-store",
+    headers: {
+      "Cache-Control": "no-cache"
+    }
+  });
   return res.json();
 }
 

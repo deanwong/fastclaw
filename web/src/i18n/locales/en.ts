@@ -136,6 +136,11 @@ export const en = {
     disabled: "Disabled",
   },
   agents: {
+    noModelsError: "No LLM models are configured. Please configure a model before creating an agent.",
+    configureModels: "Configure Models",
+    defaultModel: "Default Model",
+    defaultModelHint: "Select the starting model for this agent. You can change this later.",
+    selectModelPlaceholder: "Select a model",
     title: "Agents",
     subtitle: "Your AI agents",
     subtitleAdmin: "Manage your AI agents and their configurations",
