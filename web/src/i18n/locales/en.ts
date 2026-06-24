@@ -649,6 +649,9 @@ export const en = {
   },
   chat: {
     files: "Files",
+    yourFiles: "Your files",
+    showMoreFiles: "Show {count} more files",
+    showLessFiles: "Show less",
     inputLabel: "Input",
     outputLabel: "Output",
     nameCol: "Name",

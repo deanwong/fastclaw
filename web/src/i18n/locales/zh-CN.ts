@@ -651,6 +651,9 @@ export const zhCN: Messages = {
   },
   chat: {
     files: "文件",
+    yourFiles: "你的文件",
+    showMoreFiles: "展开剩余 {count} 个文件",
+    showLessFiles: "收起文件",
     inputLabel: "输入",
     outputLabel: "输出",
     nameCol: "名称",
