@@ -400,8 +400,7 @@ function ChannelIcon({ type }: { type: string }) {
   // Brand SVG/PNG assets live in /public/channels — copied from the
   // workany-web icon set. We size them at 16x16 to match the lucide
   // icons they replace; the asset's intrinsic colors carry the brand
-  // tint so we don't need a `text-*` class. WeChat has no asset yet so
-  // it falls through to the lucide MessageSquare in emerald.
+  // tint so we don't need a `text-*` class.
   const asset: Record<string, string> = {
     telegram: appPath("/channels/telegram.svg"),
     discord: appPath("/channels/discord.svg"),
@@ -409,15 +408,14 @@ function ChannelIcon({ type }: { type: string }) {
     line: appPath("/channels/line.png"),
     feishu: appPath("/channels/feishu.png"),
     wechat: appPath("/channels/wechat.svg"),
-    // TODO: replace with a dedicated WeCom asset when one is added.
-    wecom: appPath("/channels/wechat.svg"),
+    wecom: appPath("/channels/wecom.svg"),
   };
   if (asset[type]) {
     // WeChat's artwork is non-square (50×40) — object-contain letterboxes
     // it inside the 16×16 box, leaving a visible gap on top/bottom. Scale
     // up just this one so it reads at the same visual weight as the
     // square brand icons next to it.
-    const extra = type === "wechat" || type === "wecom" ? "scale-150" : "";
+    const extra = type === "wechat" ? "scale-150" : "";
     return (
       <img
         src={asset[type]}

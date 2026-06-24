@@ -76,9 +76,9 @@ export function ConnectWeComDialog({
           <DialogTitle className="flex items-center gap-2">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src={appPath("/channels/wechat.svg")}
+              src={appPath("/channels/wecom.svg")}
               alt="WeCom"
-              className="h-5 w-5 object-contain scale-150"
+              className="h-5 w-5 object-contain"
             />
             {t("agent.channels.wecomConnectTitle")}
           </DialogTitle>
