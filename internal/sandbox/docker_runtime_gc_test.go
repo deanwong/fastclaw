@@ -305,6 +305,7 @@ func newTestDockerRuntimeForGC(t *testing.T, root string) (*dockerRuntimeManager
 	files.SetSnapshotWorker(nil)
 	rt := &workspace.WorkspaceRuntime{
 		Files:        files,
+		Backend:      workspace.NewCatalogBackedStore(files, mat),
 		Store:        workspace.NewCatalogBackedStore(files, mat),
 		Materializer: mat,
 	}

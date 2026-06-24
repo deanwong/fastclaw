@@ -155,6 +155,21 @@ func TestLoadEnvDefaultsEnterpriseHRSyncStrategy(t *testing.T) {
 	}
 }
 
+func TestLoadEnvAppliesWorkspaceStoreConfig(t *testing.T) {
+	t.Setenv("FASTCLAW_WORKSPACE_STORE_TYPE", "directfs")
+	t.Setenv("FASTCLAW_WORKSPACE_STORE_ROOT", "/mnt/directfs/fastclaw/workspace")
+
+	cfg := &Config{}
+	LoadEnv().ApplyToConfig(cfg)
+
+	if got := cfg.WorkspaceStore.Type; got != "directfs" {
+		t.Fatalf("workspace store type = %q", got)
+	}
+	if got := cfg.WorkspaceStore.Root; got != "/mnt/directfs/fastclaw/workspace" {
+		t.Fatalf("workspace store root = %q", got)
+	}
+}
+
 func TestPluginsDirReadsEnv(t *testing.T) {
 	t.Setenv("FASTCLAW_PLUGINS_DIR", "/tmp/fastclaw-custom/plugins")
 

@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/json"
@@ -16,10 +15,6 @@ import (
 )
 
 const envFastclawWorkspaceRuntimeRoot = "FASTCLAW_WORKSPACE_RUNTIME_ROOT"
-
-type dockerRevisionStore interface {
-	CurrentViewRevision(ctx context.Context, agentID, projectID, sessionID string) (workspace2.ViewRevision, error)
-}
 
 type dockerRuntimeFileSource uint8
 

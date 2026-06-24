@@ -216,7 +216,7 @@ export function WorkspacePanel({
       }
       const f = entry.file;
       const { icon: Icon } = fileKind(f.path);
-      const downloadUrl = fileUrl(agentId, f.id, true);
+      const downloadUrl = fileUrl(agentId, f.id || f.path, true, { sessionId, projectId });
       return (
         <div
           key={f.path}
@@ -224,7 +224,7 @@ export function WorkspacePanel({
           style={{ paddingLeft: `${12 + depth * 16}px` }}
         >
           <button
-            onClick={() => setPreviewing({ id: f.id, path: f.path, size: f.size })}
+            onClick={() => setPreviewing({ id: f.id || f.path, path: f.path, size: f.size })}
             className="flex items-center gap-2 min-w-0 text-left"
             title="Open preview"
           >
@@ -348,4 +348,3 @@ export function WorkspacePanel({
     </>
   );
 }
-

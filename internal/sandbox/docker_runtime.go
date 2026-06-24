@@ -55,6 +55,16 @@ func (m *dockerRuntimeManager) lock(view workspace2.ViewRef) func() {
 	return mu.Unlock
 }
 
+func (m *dockerRuntimeManager) workspaceBackend() (workspace2.WorkspaceBackend, error) {
+	if m == nil || m.ws == nil {
+		return nil, fmt.Errorf("docker runtime manager unavailable")
+	}
+	if m.ws.Backend != nil {
+		return m.ws.Backend, nil
+	}
+	return nil, fmt.Errorf("workspace backend unavailable")
+}
+
 func (m *dockerRuntimeManager) prepareRuntime(ctx context.Context, view workspace2.ViewRef) (string, int64, error) {
 	if m == nil || m.ws == nil {
 		return "", 0, fmt.Errorf("docker runtime manager unavailable")
@@ -66,20 +76,19 @@ func (m *dockerRuntimeManager) prepareRuntime(ctx context.Context, view workspac
 		return "", 0, err
 	}
 
-	materializedRoot, revision, err := m.ws.Materializer.Materialize(ctx, view)
+	backend, err := m.workspaceBackend()
 	if err != nil {
 		return "", 0, err
 	}
-	rev := workspace2.ViewRevision{ViewRef: view, Revision: revision}
-	if store, ok := any(m.ws.Store).(dockerRevisionStore); ok {
-		current, err := store.CurrentViewRevision(ctx, view.AgentID, view.ProjectID, view.SessionID)
-		if err != nil {
-			return "", 0, err
-		}
-		if current.Revision == revision {
-			rev = current
-		}
+	runtimeView, err := backend.RuntimeView(ctx, view)
+	if err != nil {
+		return "", 0, err
 	}
+	if runtimeView.Mode != workspace2.RuntimeViewMaterialized {
+		return "", 0, fmt.Errorf("docker runtime view mode %q is not supported in phase 1", runtimeView.Mode)
+	}
+	revision := runtimeView.Revision
+	rev := workspace2.ViewRevision{ViewRef: view, Revision: revision, Watermark: runtimeView.Watermark}
 	runtimeRoot := m.resolver.runtimeRoot(view)
 	if err := os.MkdirAll(runtimeRoot, 0o755); err != nil {
 		return "", 0, err
@@ -90,9 +99,9 @@ func (m *dockerRuntimeManager) prepareRuntime(ctx context.Context, view workspac
 		"project", view.ProjectID,
 		"session", view.SessionID,
 		"runtime_root", runtimeRoot,
-		"materialized_root", materializedRoot,
+		"materialized_root", runtimeView.Root,
 		"revision", revision)
-	if err := m.reconcileRuntimeRoot(ctx, view, runtimeRoot, materializedRoot, rev); err != nil {
+	if err := m.reconcileRuntimeRoot(ctx, view, runtimeRoot, runtimeView.Root, rev); err != nil {
 		return "", 0, err
 	}
 	return runtimeRoot, revision, nil
@@ -102,11 +111,11 @@ func (m *dockerRuntimeManager) reconcileIfStale(ctx context.Context, view worksp
 	if m == nil || m.ws == nil {
 		return nil
 	}
-	store, ok := any(m.ws.Store).(dockerRevisionStore)
-	if !ok {
-		return nil
+	backend, err := m.workspaceBackend()
+	if err != nil {
+		return err
 	}
-	rev, err := store.CurrentViewRevision(ctx, view.AgentID, view.ProjectID, view.SessionID)
+	rev, err := backend.CurrentViewRevision(ctx, view.AgentID, view.ProjectID, view.SessionID)
 	if err != nil {
 		return err
 	}
@@ -122,10 +131,14 @@ func (m *dockerRuntimeManager) reconcileIfStale(ctx context.Context, view worksp
 	if state != nil && state.LastCatalogRevision == rev.Revision {
 		return nil
 	}
-	materializedRoot, revision, err := m.ws.Materializer.Materialize(ctx, view)
+	runtimeView, err := backend.RuntimeView(ctx, view)
 	if err != nil {
 		return err
 	}
+	if runtimeView.Mode != workspace2.RuntimeViewMaterialized {
+		return fmt.Errorf("docker runtime view mode %q is not supported in phase 1", runtimeView.Mode)
+	}
+	revision := runtimeView.Revision
 	runtimeRoot := m.resolver.runtimeRoot(view)
 	if err := os.MkdirAll(runtimeRoot, 0o755); err != nil {
 		return err
@@ -136,11 +149,12 @@ func (m *dockerRuntimeManager) reconcileIfStale(ctx context.Context, view worksp
 		"project", view.ProjectID,
 		"session", view.SessionID,
 		"runtime_root", runtimeRoot,
-		"materialized_root", materializedRoot,
+		"materialized_root", runtimeView.Root,
 		"current_revision", rev.Revision,
 		"target_revision", revision)
 	rev.Revision = revision
-	return m.reconcileRuntimeRoot(ctx, view, runtimeRoot, materializedRoot, rev)
+	rev.Watermark = runtimeView.Watermark
+	return m.reconcileRuntimeRoot(ctx, view, runtimeRoot, runtimeView.Root, rev)
 }
 
 func (m *dockerRuntimeManager) tombstoneFor(agentID, projectID, sessionID, path string) (dockerRuntimeFileState, bool, error) {

@@ -1559,7 +1559,7 @@ func workspaceScopeFromAggregatePath(relPath string) (projectID, sessionID, logi
 			return project, "", ""
 		}
 		session, path, hasSessionPath := strings.Cut(afterProject, "/")
-		if hasSessionPath && strings.HasPrefix(session, "s-") {
+		if hasSessionPath && workspace.IsSessionPathSegment(session) {
 			return project, session, path
 		}
 		return project, "", afterProject

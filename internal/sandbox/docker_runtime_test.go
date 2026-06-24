@@ -48,6 +48,7 @@ func TestDockerRuntimeManagerPrepareRuntimeCopiesToStableRoot(t *testing.T) {
 	files.SetSnapshotWorker(nil)
 	rt := &workspace2.WorkspaceRuntime{
 		Files:        files,
+		Backend:      workspace2.NewCatalogBackedStore(files, mat),
 		Store:        workspace2.NewCatalogBackedStore(files, mat),
 		Materializer: mat,
 	}
@@ -97,6 +98,7 @@ func TestDockerRuntimeManagerCleanupRemovesRuntimeAndState(t *testing.T) {
 	files.SetSnapshotWorker(nil)
 	rt := &workspace2.WorkspaceRuntime{
 		Files:        files,
+		Backend:      workspace2.NewCatalogBackedStore(files, mat),
 		Store:        workspace2.NewCatalogBackedStore(files, mat),
 		Materializer: mat,
 	}
@@ -135,6 +137,7 @@ func TestDockerRuntimeManagerMovesDirectoryConflictAside(t *testing.T) {
 	files.SetSnapshotWorker(nil)
 	rt := &workspace2.WorkspaceRuntime{
 		Files:        files,
+		Backend:      workspace2.NewCatalogBackedStore(files, mat),
 		Store:        workspace2.NewCatalogBackedStore(files, mat),
 		Materializer: mat,
 	}
@@ -182,6 +185,7 @@ func TestDockerRuntimeManagerFailsOnCorruptRuntimeState(t *testing.T) {
 	files.SetSnapshotWorker(nil)
 	rt := &workspace2.WorkspaceRuntime{
 		Files:        files,
+		Backend:      workspace2.NewCatalogBackedStore(files, mat),
 		Store:        workspace2.NewCatalogBackedStore(files, mat),
 		Materializer: mat,
 	}
@@ -226,6 +230,7 @@ func TestDockerRuntimeManagerKeepsSandboxSourceOnCatalogConflict(t *testing.T) {
 	files.SetSnapshotWorker(nil)
 	rt := &workspace2.WorkspaceRuntime{
 		Files:        files,
+		Backend:      workspace2.NewCatalogBackedStore(files, mat),
 		Store:        workspace2.NewCatalogBackedStore(files, mat),
 		Materializer: mat,
 	}
@@ -273,6 +278,7 @@ func TestDockerRuntimeManagerCatalogSyncedFileCanReconcileFromCatalog(t *testing
 	files.SetSnapshotWorker(nil)
 	rt := &workspace2.WorkspaceRuntime{
 		Files:        files,
+		Backend:      workspace2.NewCatalogBackedStore(files, mat),
 		Store:        workspace2.NewCatalogBackedStore(files, mat),
 		Materializer: mat,
 	}
@@ -326,6 +332,7 @@ func TestDockerRuntimeManagerSandboxSourceNeedsCatalogUploadEvenWithSameSize(t *
 	files.SetSnapshotWorker(nil)
 	rt := &workspace2.WorkspaceRuntime{
 		Files:        files,
+		Backend:      workspace2.NewCatalogBackedStore(files, mat),
 		Store:        workspace2.NewCatalogBackedStore(files, mat),
 		Materializer: mat,
 	}
@@ -367,6 +374,7 @@ func TestDockerRuntimeManagerDoesNotMarkCatalogSyncedWhenRuntimeChanged(t *testi
 	files.SetSnapshotWorker(nil)
 	rt := &workspace2.WorkspaceRuntime{
 		Files:        files,
+		Backend:      workspace2.NewCatalogBackedStore(files, mat),
 		Store:        workspace2.NewCatalogBackedStore(files, mat),
 		Materializer: mat,
 	}

@@ -158,6 +158,7 @@ func TestHandleAgentFileListUsesSessionKeyScope(t *testing.T) {
 	}
 	var resp struct {
 		Files []struct {
+			ID          string `json:"id"`
 			LogicalPath string `json:"logicalPath"`
 		} `json:"files"`
 	}
@@ -166,6 +167,56 @@ func TestHandleAgentFileListUsesSessionKeyScope(t *testing.T) {
 	}
 	if len(resp.Files) != 1 || resp.Files[0].LogicalPath != "session-key.txt" {
 		t.Fatalf("files = %+v, want only session-key.txt", resp.Files)
+	}
+	if resp.Files[0].ID == "" || resp.Files[0].ID == resp.Files[0].LogicalPath {
+		t.Fatalf("file id = %q, want catalog file id", resp.Files[0].ID)
+	}
+}
+
+func TestHandleAgentFileListPreservesNonPrefixedProjectSessionScope(t *testing.T) {
+	ctx := context.Background()
+	s, st := newWorkspaceScopeTestServer(t, ctx)
+
+	const (
+		ownerID = "u-owner"
+		agentID = "agt-owner"
+		project = "p-1"
+		session = "api-key-session"
+	)
+	saveWorkspaceScopeAgent(t, ctx, st, agentID, ownerID)
+	rt, err := workspace.NewRuntime(st, workspace.NewLocalBlobStore(filepath.Join(t.TempDir(), "blobs")), filepath.Join(t.TempDir(), "materialized"))
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	t.Cleanup(rt.Close)
+	s.SetWorkspace(rt)
+	if _, err := rt.Files.Upload(ctx, workspace.ScopeRef{Kind: workspace.ScopeKindProjectSession, AgentID: agentID, ProjectID: project, SessionID: session}, "api.txt", []byte("api"), "text/plain"); err != nil {
+		t.Fatalf("upload project session file: %v", err)
+	}
+
+	req := workspaceScopeRequest("", ownerID)
+	req.SetPathValue("id", agentID)
+	rr := httptest.NewRecorder()
+	s.handleAgentFileList(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		Files []struct {
+			Path        string `json:"path"`
+			LogicalPath string `json:"logicalPath"`
+			ScopeKind   string `json:"scopeKind"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp.Files) != 1 {
+		t.Fatalf("files = %+v, want one file", resp.Files)
+	}
+	got := resp.Files[0]
+	if got.Path != "projects/p-1/api-key-session/api.txt" || got.LogicalPath != "api.txt" || got.ScopeKind != string(workspace.ScopeKindProjectSession) {
+		t.Fatalf("file = %+v, want project-session aggregate path with api.txt logical path", got)
 	}
 }
 
@@ -294,6 +345,21 @@ func TestHandleAgentFileUploadAllowsReadableChatterSession(t *testing.T) {
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var uploadResp struct {
+		Files []struct {
+			ID          string `json:"id"`
+			LogicalPath string `json:"logicalPath"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &uploadResp); err != nil {
+		t.Fatalf("decode upload response: %v", err)
+	}
+	if len(uploadResp.Files) != 1 || uploadResp.Files[0].LogicalPath != "report.txt" {
+		t.Fatalf("upload files = %+v, want report.txt", uploadResp.Files)
+	}
+	if uploadResp.Files[0].ID == "" || uploadResp.Files[0].ID == uploadResp.Files[0].LogicalPath {
+		t.Fatalf("upload file id = %q, want catalog file id", uploadResp.Files[0].ID)
 	}
 	rc, err := rt.Store.Get(ctx, agentID, "", sessionID, "report.txt")
 	if err != nil {

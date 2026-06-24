@@ -40,6 +40,34 @@ func (f *fakeMaterializedWorkspace) MaterializeScope(ctx context.Context, agentI
 	return f.root, 1, nil
 }
 
+type fakeRuntimeWorkspace struct {
+	fakeMaterializedWorkspace
+	runtimeRoot string
+	workdir     string
+}
+
+func (f *fakeRuntimeWorkspace) RuntimeView(ctx context.Context, view workspace.ViewRef) (workspace.RuntimeView, error) {
+	return workspace.RuntimeView{
+		View:     view,
+		Root:     f.runtimeRoot,
+		Workdir:  f.workdir,
+		Revision: 2,
+		Mode:     workspace.RuntimeViewMaterialized,
+	}, nil
+}
+
+func (f *fakeRuntimeWorkspace) CurrentViewRevision(ctx context.Context, agentID, projectID, sessionID string) (workspace.ViewRevision, error) {
+	return workspace.ViewRevision{Revision: 2}, nil
+}
+
+func (f *fakeRuntimeWorkspace) BackendName() string {
+	return "fake"
+}
+
+func (f *fakeRuntimeWorkspace) Close() error {
+	return nil
+}
+
 type captureBundler struct {
 	paths []string
 }
@@ -94,5 +122,36 @@ func TestAddMaterializedWorkspaceToBundle_ProjectChatIncludesSessionSubdir(t *te
 	}
 	if len(want) != 0 {
 		t.Fatalf("missing bundled paths: %+v", want)
+	}
+}
+
+func TestAddMaterializedWorkspaceToBundle_UsesRuntimeViewWhenAvailable(t *testing.T) {
+	materializedRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(materializedRoot, "old.txt"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runtimeRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(runtimeRoot, "chat-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runtimeRoot, "chat-1", "note.txt"), []byte("runtime"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	b := &captureBundler{}
+	ws := &fakeRuntimeWorkspace{
+		fakeMaterializedWorkspace: fakeMaterializedWorkspace{root: materializedRoot},
+		runtimeRoot:               runtimeRoot,
+		workdir:                   "chat-1",
+	}
+	n, err := addMaterializedWorkspaceToBundle(context.Background(), b, ws, "agt", "proj", "chat-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("expected 1 file, got %d", n)
+	}
+	if len(b.paths) != 1 || b.paths[0] != "workspace/chat-1/note.txt" {
+		t.Fatalf("unexpected bundled paths: %#v", b.paths)
 	}
 }

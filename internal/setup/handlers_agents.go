@@ -2,6 +2,7 @@ package setup
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
@@ -996,17 +998,17 @@ func (s *Server) handleAgentFileList(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	headRevision, files, err := s.workspace.Files.ListView(r.Context(), view)
+	headRevision, files, err := s.listWorkspaceFiles(r.Context(), view)
 	if err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	resp := make([]map[string]any, 0, len(files))
 	for _, f := range files {
-		if isHiddenScratchFile(workspacePathForView(view, &f)) {
+		if isHiddenScratchFile(f.Path) {
 			continue
 		}
-		item := workspaceFileResponse(view, &f)
+		item := workspaceFileItemResponse(f)
 		if item == nil || item["path"] == "" {
 			continue
 		}
@@ -1032,14 +1034,14 @@ func (s *Server) handleAgentFileHead(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	head, err := s.workspace.Files.Head(r.Context(), workspaceHeadScopeForView(view))
-	if err != nil {
-		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+	revision, ok := s.currentWorkspaceRevision(r.Context(), view)
+	if !ok {
+		jsonResponse(w, http.StatusNotImplemented, map[string]any{"error": "workspace revision unavailable for selected backend"})
 		return
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{
 		"viewKind": string(view.Kind),
-		"revision": head.Revision,
+		"revision": revision,
 	})
 }
 
@@ -1065,6 +1067,10 @@ func (s *Server) handleAgentFileDelta(w http.ResponseWriter, r *http.Request) {
 			jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "invalid since"})
 			return
 		}
+	}
+	if s.workspace.Files == nil {
+		jsonResponse(w, http.StatusNotImplemented, map[string]any{"error": "workspace file delta is available only for catalog workspace backend"})
+		return
 	}
 	revision, events, err := s.workspace.Files.Delta(r.Context(), workspaceHeadScopeForView(view), since)
 	if err != nil {
@@ -1242,7 +1248,7 @@ func workspaceViewContainsEvent(view workspace.ViewRef, event workspace.FileDelt
 
 func (s *Server) handleAgentFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	fileID := r.PathValue("path")
+	fileID := normalizedFilePathValue(r)
 	if fileID == "" {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "file id required"})
 		return
@@ -1259,29 +1265,52 @@ func (s *Server) handleAgentFile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if s.workspace != nil {
-		var firstErr error
+		view, vErr := s.workspaceViewForRequest(r, id)
+		if vErr != nil {
+			jsonResponse(w, http.StatusBadRequest, map[string]any{"error": vErr.Error()})
+			return
+		}
+		firstErr := workspace.ErrNotFound
 		for _, candidate := range fileIDs {
-			file, rc, err := s.workspace.Files.OpenFile(r.Context(), candidate)
+			rc, displayName, err := s.openWorkspaceFile(r.Context(), view, candidate)
 			if err == nil {
 				defer rc.Close()
-				setFileResponseHeaders(w, r, file.DisplayName)
+				setFileResponseHeaders(w, r, displayName)
 				_, _ = io.Copy(w, rc)
 				return
 			}
-			if firstErr == nil {
+			if !errors.Is(err, workspace.ErrNotFound) {
 				firstErr = err
 			}
 		}
-		if view, vErr := s.workspaceViewForRequest(r, id); vErr == nil {
+		if s.workspace.Files != nil {
 			for _, candidate := range fileIDs {
-				if resolved, rErr := s.workspace.Files.ResolveByLogicalPath(r.Context(), view, candidate); rErr == nil {
-					file, rc, openErr := s.workspace.Files.OpenFile(r.Context(), resolved.ID)
-					if openErr == nil {
-						defer rc.Close()
-						setFileResponseHeaders(w, r, file.DisplayName)
-						_, _ = io.Copy(w, rc)
-						return
+				file, rc, err := s.workspace.Files.OpenFile(r.Context(), candidate)
+				if err == nil {
+					defer rc.Close()
+					setFileResponseHeaders(w, r, file.DisplayName)
+					_, _ = io.Copy(w, rc)
+					return
+				}
+				if !errors.Is(err, workspace.ErrNotFound) {
+					firstErr = err
+				}
+				resolved, rErr := s.workspace.Files.ResolveByLogicalPath(r.Context(), view, candidate)
+				if rErr != nil {
+					if !errors.Is(rErr, workspace.ErrNotFound) {
+						firstErr = rErr
 					}
+					continue
+				}
+				file, rc, openErr := s.workspace.Files.OpenFile(r.Context(), resolved.ID)
+				if openErr == nil {
+					defer rc.Close()
+					setFileResponseHeaders(w, r, file.DisplayName)
+					_, _ = io.Copy(w, rc)
+					return
+				}
+				if !errors.Is(openErr, workspace.ErrNotFound) {
+					firstErr = openErr
 				}
 			}
 		}
@@ -1289,6 +1318,10 @@ func (s *Server) handleAgentFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonResponse(w, http.StatusServiceUnavailable, map[string]any{"error": "no workspace"})
+}
+
+func normalizedFilePathValue(r *http.Request) string {
+	return strings.TrimPrefix(r.PathValue("path"), "/")
 }
 
 func workspaceFilePathCandidates(fileID string) []string {
@@ -1427,7 +1460,7 @@ func (s *Server) handleAgentFilePatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	fileID := r.PathValue("path")
+	fileID := normalizedFilePathValue(r)
 	if s.workspace == nil {
 		jsonResponse(w, http.StatusServiceUnavailable, map[string]any{"error": "no workspace"})
 		return
@@ -1461,6 +1494,10 @@ func (s *Server) handleAgentFilePatch(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "scopeKind does not match project/session context"})
 		return
 	}
+	if s.workspace.Files == nil {
+		jsonResponse(w, http.StatusNotImplemented, map[string]any{"error": "workspace file patch is available only for catalog workspace backend"})
+		return
+	}
 	file, err := s.workspace.Files.UpdateFile(r.Context(), fileID, scope, req.LogicalPath)
 	if err != nil {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -1483,7 +1520,7 @@ func (s *Server) handleAgentFileDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	fileID := r.PathValue("path")
+	fileID := normalizedFilePathValue(r)
 	if s.workspace == nil {
 		jsonResponse(w, http.StatusServiceUnavailable, map[string]any{"error": "no workspace"})
 		return
@@ -1495,9 +1532,21 @@ func (s *Server) handleAgentFileDelete(w http.ResponseWriter, r *http.Request) {
 	if s.requireAgentOwner(w, r, id) == nil {
 		return
 	}
-	if err := s.workspace.Files.DeleteFile(r.Context(), fileID); err != nil {
+	view, err := s.workspaceViewForRequest(r, id)
+	if err != nil {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
+	}
+	err = s.workspace.Store.Delete(r.Context(), view.AgentID, view.ProjectID, view.SessionID, fileID)
+	if err != nil {
+		if s.workspace.Files == nil || !errors.Is(err, workspace.ErrNotFound) {
+			jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if err := s.workspace.Files.DeleteFile(r.Context(), fileID); err != nil {
+			jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -1556,12 +1605,18 @@ func (s *Server) handleAgentFileUpload(w http.ResponseWriter, r *http.Request) {
 			jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		file, err := s.workspace.Files.Upload(r.Context(), scope, h.Filename, data, h.Header.Get("Content-Type"))
+		if err := s.workspace.Store.Put(r.Context(), scope.AgentID, scope.ProjectID, scope.SessionID, h.Filename, bytes.NewReader(data), int64(len(data)), h.Header.Get("Content-Type")); err != nil {
+			jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		info, err := s.workspace.Store.Stat(r.Context(), scope.AgentID, scope.ProjectID, scope.SessionID, h.Filename)
 		if err != nil {
 			jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
-		item := workspaceFileResponse(view, file)
+		fileItem := workspaceFileItemFromObject(view, *info)
+		s.fillCatalogWorkspaceFileID(r.Context(), view, &fileItem)
+		item := workspaceFileItemResponse(fileItem)
 		if item != nil {
 			saved = append(saved, item)
 		}
@@ -1587,7 +1642,7 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	_, files, err := s.workspace.Files.ListView(r.Context(), view)
+	_, files, err := s.listWorkspaceFiles(r.Context(), view)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1613,11 +1668,11 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 	zw := zip.NewWriter(w)
 	written, skipped, failed := 0, 0, 0
 	for _, file := range files {
-		if isHiddenScratchFile(workspacePathForView(view, &file)) {
+		if isHiddenScratchFile(file.Path) {
 			skipped++
 			continue
 		}
-		entryName := workspacePathForView(view, &file)
+		entryName := file.Path
 		if entryName == "" {
 			skipped++
 			continue
@@ -1625,7 +1680,7 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 		hdr := &zip.FileHeader{
 			Name:     wrapper + entryName,
 			Method:   zip.Deflate,
-			Modified: file.UpdatedAt,
+			Modified: time.Unix(file.ModTime, 0),
 		}
 		entry, err := zw.CreateHeader(hdr)
 		if err != nil {
@@ -1633,9 +1688,9 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 			failed++
 			continue
 		}
-		_, rc, err := s.workspace.Files.OpenFile(r.Context(), file.ID)
+		rc, _, err := s.openWorkspaceFile(r.Context(), view, file.Path)
 		if err != nil {
-			slog.Warn("zip: open object failed", "agent", id, "path", entryName, "file_id", file.ID, "err", err)
+			slog.Warn("zip: open object failed", "agent", id, "path", entryName, "err", err)
 			failed++
 			continue
 		}

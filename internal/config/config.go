@@ -301,28 +301,29 @@ type SkillsLearnerCfg struct {
 // channels, agents). Callers never serialize it back out — DB tables are
 // the persistent source of truth.
 type Config struct {
-	Providers     map[string]ProviderConfig  `json:"providers"`
-	Agents        AgentsConfig               `json:"agents"`
-	Channels      map[string]ChannelConfig   `json:"channels"`
-	Bindings      []Binding                  `json:"bindings,omitempty"`
-	Teams         map[string]TeamEntry       `json:"teams,omitempty"`
-	MCPServers    map[string]MCPServerConfig `json:"mcpServers,omitempty"`
-	CronJobs      []CronJob                  `json:"cronJobs,omitempty"`
-	Heartbeat     HeartbeatCfg               `json:"heartbeat,omitempty"`
-	Storage       StorageCfg                 `json:"storage,omitempty"`
-	Sandbox       SandboxCfg                 `json:"sandbox,omitempty"`
-	ToolProviders map[string]ToolProviderCfg `json:"toolProviders,omitempty"`
-	Tools         map[string]ToolCategoryCfg `json:"tools,omitempty"`
-	ObjectStore   ObjectStoreCfg             `json:"objectStore,omitempty"`
-	Hooks         HooksCfg                   `json:"hooks,omitempty"`
-	Plugins       PluginsCfg                 `json:"plugins,omitempty"`
-	Gateway       GatewayCfg                 `json:"gateway,omitempty"`
-	TaskQueue     TaskQueueCfg               `json:"taskQueue,omitempty"`
-	Skills        SkillsCfg                  `json:"skills,omitempty"`
-	Memory        MemoryCfg                  `json:"memory,omitempty"`
-	Privacy       PrivacyCfg                 `json:"privacy,omitempty"`
-	SkillsLearner SkillsLearnerCfg           `json:"skillsLearner,omitempty"`
-	Observability ObservabilityCfg           `json:"observability,omitempty"`
+	Providers      map[string]ProviderConfig  `json:"providers"`
+	Agents         AgentsConfig               `json:"agents"`
+	Channels       map[string]ChannelConfig   `json:"channels"`
+	Bindings       []Binding                  `json:"bindings,omitempty"`
+	Teams          map[string]TeamEntry       `json:"teams,omitempty"`
+	MCPServers     map[string]MCPServerConfig `json:"mcpServers,omitempty"`
+	CronJobs       []CronJob                  `json:"cronJobs,omitempty"`
+	Heartbeat      HeartbeatCfg               `json:"heartbeat,omitempty"`
+	Storage        StorageCfg                 `json:"storage,omitempty"`
+	Sandbox        SandboxCfg                 `json:"sandbox,omitempty"`
+	ToolProviders  map[string]ToolProviderCfg `json:"toolProviders,omitempty"`
+	Tools          map[string]ToolCategoryCfg `json:"tools,omitempty"`
+	ObjectStore    ObjectStoreCfg             `json:"objectStore,omitempty"`
+	WorkspaceStore WorkspaceStoreCfg          `json:"workspaceStore,omitempty"`
+	Hooks          HooksCfg                   `json:"hooks,omitempty"`
+	Plugins        PluginsCfg                 `json:"plugins,omitempty"`
+	Gateway        GatewayCfg                 `json:"gateway,omitempty"`
+	TaskQueue      TaskQueueCfg               `json:"taskQueue,omitempty"`
+	Skills         SkillsCfg                  `json:"skills,omitempty"`
+	Memory         MemoryCfg                  `json:"memory,omitempty"`
+	Privacy        PrivacyCfg                 `json:"privacy,omitempty"`
+	SkillsLearner  SkillsLearnerCfg           `json:"skillsLearner,omitempty"`
+	Observability  ObservabilityCfg           `json:"observability,omitempty"`
 }
 
 // ObservabilityCfg holds Langfuse / OTel observability settings.

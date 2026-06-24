@@ -84,6 +84,13 @@ func displayNameForPath(p string) string {
 	return path.Base(p)
 }
 
+// IsSessionPathSegment reports whether a path segment follows the default web
+// session namespace convention. Session keys may be arbitrary, so catalog-aware
+// callers must not rely on this as the only way to identify project sessions.
+func IsSessionPathSegment(segment string) bool {
+	return strings.HasPrefix(segment, "s-")
+}
+
 func materializedPathForFile(file *FileRecord, view ViewRef) string {
 	if file == nil {
 		return ""
@@ -136,7 +143,7 @@ func scopeAndLogicalPathFromStorePath(projectID, sessionID, p string) (string, s
 			return pid, "", ""
 		}
 		sid, logicalPath, hasSessionPath := strings.Cut(afterProject, "/")
-		if hasSessionPath && strings.HasPrefix(sid, "s-") {
+		if hasSessionPath && IsSessionPathSegment(sid) {
 			return pid, sid, logicalPath
 		}
 		return pid, "", afterProject

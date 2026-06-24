@@ -22,6 +22,7 @@ type EnvConfig struct {
 	Channels       EnvChannels
 	EnterpriseAuth EnvEnterpriseAuth
 	Storage        EnvStorage
+	WorkspaceStore EnvWorkspaceStore
 	Sandbox        EnvSandbox
 	LLM            EnvLLM
 	Log            EnvLog
@@ -142,6 +143,13 @@ func LoadEnv() *EnvConfig {
 	}
 	if v := os.Getenv("FASTCLAW_STORAGE_AUTO_MIGRATE"); v != "" {
 		cfg.Storage.AutoMigrate = v == "true" || v == "1"
+	}
+
+	if v := os.Getenv("FASTCLAW_WORKSPACE_STORE_TYPE"); v != "" {
+		cfg.WorkspaceStore.Type = v
+	}
+	if v := os.Getenv("FASTCLAW_WORKSPACE_STORE_ROOT"); v != "" {
+		cfg.WorkspaceStore.Root = v
 	}
 
 	if v := os.Getenv("FASTCLAW_SANDBOX_ENABLED"); v != "" {
@@ -466,6 +474,12 @@ func (e *EnvConfig) ApplyToConfig(cfg *Config) {
 	}
 	if e.Storage.AutoMigrate {
 		cfg.Storage.AutoMigrate = true
+	}
+	if e.WorkspaceStore.Type != "" {
+		cfg.WorkspaceStore.Type = e.WorkspaceStore.Type
+	}
+	if e.WorkspaceStore.Root != "" {
+		cfg.WorkspaceStore.Root = e.WorkspaceStore.Root
 	}
 	if e.Sandbox.Enabled {
 		cfg.Sandbox.Enabled = true

@@ -413,6 +413,9 @@ func (s *FileService) MoveScope(ctx context.Context, agentID, fromProjectID, fro
 		return err
 	}
 	defer tx.Rollback()
+	if err := s.ensureMoveDestinationEmpty(ctx, tx, toScope); err != nil {
+		return err
+	}
 	rows, err := tx.QueryContext(ctx,
 		`SELECT id FROM workspace_files WHERE agent_id = `+s.catalog.ph(1)+` AND scope_kind = `+s.catalog.ph(2)+` AND project_id = `+s.catalog.ph(3)+`
 		  AND session_id = `+s.catalog.ph(4)+` AND deleted_at IS NULL`,

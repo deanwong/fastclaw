@@ -241,7 +241,9 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 	// Blob backend for workspace content. Catalog metadata lives in SQL;
 	// this config only selects where authoritative file bytes are stored.
 	osCfg := readObjectStoreCfg(st, env)
+	wsCfg := readWorkspaceStoreCfg(st, env)
 	slog.Info("workspace blob backend", "type", defaultStr(osCfg.Type, "local"))
+	slog.Info("workspace store backend", "type", defaultStr(wsCfg.Type, "catalog"))
 
 	// LLM token metering: SQLMeter UPSERTs into token_usage_daily on the
 	// same DB the Store opened, so admin reports survive restart. Falls
@@ -251,11 +253,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 	if dbs, ok := st.(*store.DBStore); ok {
 		meter = usage.NewSQLMeter(dbs.DB(), dbs.Dialect())
 	}
-	blobStore, err := workspace.NewConfiguredBlobStore(osCfg, filepath.Join(homeDir, "blobs"))
-	if err != nil {
-		return nil, fmt.Errorf("open workspace blob store: %w", err)
-	}
-	wsRuntime, err := workspace.NewRuntime(st, blobStore, filepath.Join(homeDir, "workspace-materialized"))
+	wsRuntime, err := workspace.NewRuntimeFromConfig(context.Background(), st, wsCfg, osCfg, homeDir)
 	if err != nil {
 		return nil, fmt.Errorf("open workspace runtime: %w", err)
 	}
@@ -676,6 +674,18 @@ func readObjectStoreCfg(st store.Store, env *config.EnvConfig) config.ObjectStor
 	return cfg.ObjectStore
 }
 
+func readWorkspaceStoreCfg(st store.Store, env *config.EnvConfig) config.WorkspaceStoreCfg {
+	cfg := &config.Config{}
+	if st != nil {
+		_ = scope.SettingInto(context.Background(), st, NSWorkspaceStore, "", "", &cfg.WorkspaceStore)
+	}
+	if env == nil {
+		env = config.LoadEnv()
+	}
+	env.ApplyToConfig(cfg)
+	return cfg.WorkspaceStore
+}
+
 func readSystemHooks(st store.Store) config.HooksCfg {
 	var out config.HooksCfg
 	if st != nil {
@@ -722,6 +732,7 @@ const (
 	NSAgentDefaults  = "agents.defaults"
 	NSSandbox        = "sandbox"
 	NSObjectStore    = "objectstore"
+	NSWorkspaceStore = "workspaceStore"
 	NSHooks          = "hooks"
 	NSPlugins        = "plugins"
 	NSTaskQueue      = "taskqueue"

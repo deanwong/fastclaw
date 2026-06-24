@@ -16,6 +16,18 @@ func addMaterializedWorkspaceToBundle(ctx context.Context, b localDirBundler, ws
 	if ws == nil {
 		return 0, nil
 	}
+	if backend, ok := ws.(workspace.WorkspaceBackend); ok {
+		view, err := backend.RuntimeView(ctx, workspaceRuntimeView(agentID, projectID, sessionID))
+		if err != nil {
+			return 0, err
+		}
+		if view.Workdir != "" {
+			if err := os.MkdirAll(filepath.Join(view.Root, filepath.FromSlash(view.Workdir)), 0o755); err != nil {
+				return 0, err
+			}
+		}
+		return b.addLocalDir(view.Root, "workspace")
+	}
 	ms, ok := ws.(workspace.MaterializedStore)
 	if !ok {
 		return 0, workspace.ErrNotFound
@@ -30,4 +42,15 @@ func addMaterializedWorkspaceToBundle(ctx context.Context, b localDirBundler, ws
 		}
 	}
 	return b.addLocalDir(root, "workspace")
+}
+
+func workspaceRuntimeView(agentID, projectID, sessionID string) workspace.ViewRef {
+	view := workspace.ViewRef{Kind: workspace.ViewKindAgentTree, AgentID: agentID, ProjectID: projectID, SessionID: sessionID}
+	switch {
+	case projectID != "":
+		view.Kind = workspace.ViewKindProjectTree
+	case sessionID != "":
+		view.Kind = workspace.ViewKindSession
+	}
+	return view
 }

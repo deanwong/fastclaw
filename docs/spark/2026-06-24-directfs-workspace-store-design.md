@@ -91,6 +91,10 @@ DirectFS has one hard invariant:
   workspace state from any SQL table whose name starts with `workspace_`.
 - Existing `workspace_*` tables may remain in the database for catalog mode,
   but DirectFS mode ignores them.
+- DirectFS must not create or manage a separate workspace-runtime cache tree
+  for Docker, and must not participate in the catalog workspace-runtime GC
+  strategy. The authoritative filesystem tree is the runtime tree for local
+  Docker execution.
 - DirectFS may still use non-workspace database tables for agents, users,
   sessions, auth, config, and other non-file domain state.
 
@@ -191,7 +195,8 @@ The distinction between the two runtime modes is important:
   projected into a directory tree.
 - `RuntimeViewDirect`: the returned root is the backend's authoritative
   filesystem tree. This is how DirectFS works. There is no workspace snapshot
-  table, no workspace head table, and no separate materialized copy.
+  table, no workspace head table, no separate materialized copy, and no
+  workspace-runtime GC ownership for this view.
 
 ### Runtime Factory
 
@@ -915,8 +920,10 @@ deployment layout and should only be logged at normal operational granularity.
 7. Store contract tests pass for both `CatalogBackedStore` and `DirectFSStore`.
 8. Docker runtime bind-mounts the direct DirectFS runtime view without requiring
    a persistent materialized copy.
-9. Project/session path compatibility matches catalog mode.
-10. Multi-owner isolation tests cover `_global`, `_user_<uid>`, and normal agent
+9. DirectFS Docker execution does not register direct runtime views for
+   workspace-runtime GC and no GC path can delete authoritative DirectFS files.
+10. Project/session path compatibility matches catalog mode.
+11. Multi-owner isolation tests cover `_global`, `_user_<uid>`, and normal agent
    owners.
 
 ### Phase 2 Implementation Plan
@@ -1035,13 +1042,17 @@ Teach Docker runtime to handle `RuntimeViewDirect`:
 - bind-mount `RuntimeView.Root` directly as `/workspace`
 - set container workdir to `/workspace` plus `RuntimeView.Workdir`
 - skip materialized-root reconciliation for direct views
+- skip workspace-runtime GC registration, eviction, and cleanup for direct
+  views; those files are the authoritative store, not disposable runtime cache
 - keep post-exec sync idempotent; if the sandbox wrote directly into the
   authoritative tree, avoid rewriting unchanged files back through `Put`
 - keep deletion/tombstone logic compatible with direct-mounted files
 
 This is where DirectFS avoids the catalog backend's three-layer path:
 authoritative tree, materialized view, and runtime tree collapse into the same
-filesystem view for Docker.
+filesystem view for Docker. Because there is no separate runtime tree, the
+existing runtime GC strategy applies only to catalog materialized/runtime
+caches, not to DirectFS.
 
 #### Step 9: Verify Remote Sandbox Paths
 
