@@ -676,7 +676,7 @@ export default function AgentsPage() {
           }
         }}
       >
-        <DialogContent>
+        <DialogContent className="max-h-[85vh] grid-rows-[auto_minmax(0,1fr)_auto]">
           <DialogHeader>
             <DialogTitle>{t("agents.editTitle")}</DialogTitle>
             <DialogDescription>
@@ -686,7 +686,7 @@ export default function AgentsPage() {
               </code>
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-4 py-2">
+          <div className="min-h-0 space-y-4 overflow-y-auto py-2 pr-1">
             <div className="flex items-start gap-4">
               <button
                 type="button"

@@ -131,6 +131,14 @@ const PROSE_CLASS =
   "prose-th:py-1 prose-th:px-2 prose-td:py-1 prose-td:px-2 prose-td:leading-snug " +
   "prose-hr:my-3";
 
+function decodeWorkspaceURLPath(path: string): string {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
+
 // ── Component ─────────────────────────────────────────────────────────────────
 
 /**
@@ -186,7 +194,12 @@ export function ChatMarkdown({
         if (url.startsWith("/workspace/")) rel = url.slice("/workspace/".length);
         else if (url.startsWith("workspace/")) rel = url.slice("workspace/".length);
         if (rel !== null) {
-          return fileUrl(agentId, rel, key === "href", sessionId ? { sessionId } : undefined);
+          return fileUrl(
+            agentId,
+            decodeWorkspaceURLPath(rel),
+            key === "href",
+            sessionId ? { sessionId } : undefined,
+          );
         }
       }
       return defaultUrlTransform(url, key, node);

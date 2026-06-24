@@ -1250,34 +1250,53 @@ func (s *Server) handleAgentFile(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAgentReadable(w, r, id) {
 		return
 	}
-	if data, displayName, ok := s.tryReadSkillFileForRequest(r, id, fileID); ok {
-		setFileResponseHeaders(w, r, displayName)
-		_, _ = w.Write(data)
-		return
-	}
-	if s.workspace != nil {
-		file, rc, err := s.workspace.Files.OpenFile(r.Context(), fileID)
-		if err == nil {
-			defer rc.Close()
-			setFileResponseHeaders(w, r, file.DisplayName)
-			_, _ = io.Copy(w, rc)
+	fileIDs := workspaceFilePathCandidates(fileID)
+	for _, candidate := range fileIDs {
+		if data, displayName, ok := s.tryReadSkillFileForRequest(r, id, candidate); ok {
+			setFileResponseHeaders(w, r, displayName)
+			_, _ = w.Write(data)
 			return
 		}
+	}
+	if s.workspace != nil {
+		var firstErr error
+		for _, candidate := range fileIDs {
+			file, rc, err := s.workspace.Files.OpenFile(r.Context(), candidate)
+			if err == nil {
+				defer rc.Close()
+				setFileResponseHeaders(w, r, file.DisplayName)
+				_, _ = io.Copy(w, rc)
+				return
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
 		if view, vErr := s.workspaceViewForRequest(r, id); vErr == nil {
-			if resolved, rErr := s.workspace.Files.ResolveByLogicalPath(r.Context(), view, fileID); rErr == nil {
-				file, rc, openErr := s.workspace.Files.OpenFile(r.Context(), resolved.ID)
-				if openErr == nil {
-					defer rc.Close()
-					setFileResponseHeaders(w, r, file.DisplayName)
-					_, _ = io.Copy(w, rc)
-					return
+			for _, candidate := range fileIDs {
+				if resolved, rErr := s.workspace.Files.ResolveByLogicalPath(r.Context(), view, candidate); rErr == nil {
+					file, rc, openErr := s.workspace.Files.OpenFile(r.Context(), resolved.ID)
+					if openErr == nil {
+						defer rc.Close()
+						setFileResponseHeaders(w, r, file.DisplayName)
+						_, _ = io.Copy(w, rc)
+						return
+					}
 				}
 			}
 		}
-		jsonResponse(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		jsonResponse(w, http.StatusNotFound, map[string]any{"error": firstErr.Error()})
 		return
 	}
 	jsonResponse(w, http.StatusServiceUnavailable, map[string]any{"error": "no workspace"})
+}
+
+func workspaceFilePathCandidates(fileID string) []string {
+	candidates := []string{fileID}
+	if decoded, err := url.PathUnescape(fileID); err == nil && decoded != fileID {
+		candidates = append(candidates, decoded)
+	}
+	return candidates
 }
 
 // tryReadSkillFileForRequest serves chat-surfaced `skills/<name>/<rel>` files

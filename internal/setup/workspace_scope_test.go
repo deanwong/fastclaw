@@ -7,7 +7,9 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
@@ -198,6 +200,58 @@ func TestHandleAgentFileReadsUserScopeSkillFile(t *testing.T) {
 	}
 	if got := rr.Body.String(); got != "# daily quote\n" {
 		t.Fatalf("body = %q", got)
+	}
+}
+
+func TestHandleAgentFileReadsDoubleEscapedChineseLogicalPath(t *testing.T) {
+	ctx := context.Background()
+	s, st := newWorkspaceScopeTestServer(t, ctx)
+
+	const (
+		ownerID = "u-owner"
+		agentID = "agt-owner"
+		session = "s-existing"
+		chatID  = "chat-existing"
+	)
+	saveWorkspaceScopeAgent(t, ctx, st, agentID, ownerID)
+	if err := st.SaveSession(ctx, ownerID, agentID, session, &store.SessionRecord{
+		Channel:  "web",
+		ChatID:   chatID,
+		Messages: []store.SessionMessage{{Role: "user", Content: "hi"}},
+	}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	rt, err := workspace.NewRuntime(st, workspace.NewLocalBlobStore(filepath.Join(t.TempDir(), "blobs")), filepath.Join(t.TempDir(), "materialized"))
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	t.Cleanup(rt.Close)
+	s.SetWorkspace(rt)
+
+	filename := "2026世界杯战况汇总.html"
+	if _, err := rt.Files.Upload(ctx, workspace.ScopeRef{Kind: workspace.ScopeKindSession, AgentID: agentID, SessionID: session}, filename, []byte("<html>ok</html>"), "text/html"); err != nil {
+		t.Fatalf("upload chinese file: %v", err)
+	}
+
+	escapedOnce := url.PathEscape(filename)
+	escapedTwice := url.PathEscape(escapedOnce)
+	req := httptest.NewRequest(http.MethodGet, "/api/agents/"+agentID+"/files/"+escapedTwice+"?download=1&sessionId="+session, nil)
+	ident := auth.Identity{UserID: ownerID, Role: users.RoleUser, AuthMethod: "session"}
+	req = req.WithContext(auth.WithIdentity(req.Context(), ident))
+	req.SetPathValue("id", agentID)
+	req.SetPathValue("path", escapedOnce)
+	rr := httptest.NewRecorder()
+
+	s.handleAgentFile(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	if got := rr.Body.String(); got != "<html>ok</html>" {
+		t.Fatalf("body = %q", got)
+	}
+	if got := rr.Header().Get("Content-Disposition"); !strings.Contains(got, "2026%E4%B8%96%E7%95%8C%E6%9D%AF") {
+		t.Fatalf("Content-Disposition = %q", got)
 	}
 }
 
