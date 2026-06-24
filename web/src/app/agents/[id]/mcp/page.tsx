@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -31,6 +32,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { AlertTriangle, Pencil, Plus, Server, Trash2 } from "lucide-react";
 import {
+  getAgent,
   getAgentConfig,
   getMe,
   updateAgent,
@@ -45,6 +47,7 @@ type MCPEntry = { name: string } & MCPServerConfig;
 export default function AgentMCPPage() {
   const agentId = useAgentIdFromURL();
   const agentName = useAgentName(agentId);
+  const router = useRouter();
   const { t } = useLocale();
   const [servers, setServers] = useState<Record<string, MCPServerConfig>>({});
   const [loading, setLoading] = useState(true);
@@ -57,6 +60,11 @@ export default function AgentMCPPage() {
     if (!agentId) return;
     setLoading(true);
     try {
+      const agent = await getAgent(agentId);
+      if (!agent || agent.role === "viewer") {
+        router.replace(`/agents/${agentId}/skills/`);
+        return;
+      }
       const [cfg, me] = await Promise.all([
         getAgentConfig(agentId),
         getMe().catch(() => null),
@@ -66,7 +74,7 @@ export default function AgentMCPPage() {
     } finally {
       setLoading(false);
     }
-  }, [agentId]);
+  }, [agentId, router]);
 
   useEffect(() => {
     fetchConfig();

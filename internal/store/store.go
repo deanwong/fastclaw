@@ -707,9 +707,9 @@ type GoalRecord struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
-// CronJobRecord holds a scheduled job. agent_id is mandatory; user_id is
-// also stored so "list a user's crons" doesn't need a join against
-// agents and ownership checks can short-circuit.
+// CronJobRecord holds a scheduled job. agent_id is mandatory; user_id is the
+// user who created/owns this task. Agent owners/admins can manage all rows for
+// the agent; regular chatters are limited to rows with their own user_id.
 type CronJobRecord struct {
 	ID        string     `json:"id"`
 	UserID    string     `json:"userId,omitempty"`

@@ -8,9 +8,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/fastclaw-ai/fastclaw/internal/auth"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
 	"github.com/fastclaw-ai/fastclaw/internal/cron"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
+	"github.com/fastclaw-ai/fastclaw/internal/users"
 )
 
 // --- Per-agent cron jobs (DB-backed) ---
@@ -23,9 +25,15 @@ import (
 // So those agent-authored jobs were invisible to the dashboard.
 // handleListAgentCronJobs surfaces them at /api/agents/{id}/cron.
 
+type agentCronAccessResult struct {
+	userID    string
+	manageAll bool
+}
+
 func (s *Server) handleListAgentCronJobs(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if s.requireAgentOwner(w, r, id) == nil {
+	access, ok := s.agentCronAccess(w, r, id)
+	if !ok {
 		return
 	}
 	jobs, err := s.dataStore.ListCronJobsByAgent(r.Context(), id)
@@ -36,21 +44,31 @@ func (s *Server) handleListAgentCronJobs(w http.ResponseWriter, r *http.Request)
 	if jobs == nil {
 		jobs = []store.CronJobRecord{}
 	}
+	if !access.manageAll {
+		jobs = filterCronJobsForUser(jobs, access.userID)
+	}
 	jsonResponse(w, http.StatusOK, map[string]any{"jobs": jobs})
 }
 
 func (s *Server) handleDeleteAgentCronJob(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	jobID := r.PathValue("jobId")
-	if s.requireAgentOwner(w, r, id) == nil {
+	if !s.requireWritable(w, r) {
 		return
 	}
-	// Verify the job belongs to this agent before deleting — otherwise
-	// the path param could be used to delete jobs the caller doesn't
-	// own (the cron table has no user_id; we gate via agent ownership).
+	id := r.PathValue("id")
+	jobID := r.PathValue("jobId")
+	access, ok := s.agentCronAccess(w, r, id)
+	if !ok {
+		return
+	}
+	// Verify the job belongs to this agent before deleting; non-owner
+	// chatters are further scoped to rows they created.
 	job, err := s.dataStore.GetCronJob(r.Context(), jobID)
 	if err != nil || job == nil || job.AgentID != id {
 		jsonResponse(w, http.StatusNotFound, map[string]any{"error": "job not found for this agent"})
+		return
+	}
+	if !access.canManageJob(job) {
+		jsonResponse(w, http.StatusForbidden, map[string]any{"error": "not your scheduled task"})
 		return
 	}
 	if err := s.dataStore.DeleteCronJob(r.Context(), jobID); err != nil {
@@ -61,9 +79,13 @@ func (s *Server) handleDeleteAgentCronJob(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleToggleAgentCronJob(w http.ResponseWriter, r *http.Request) {
+	if !s.requireWritable(w, r) {
+		return
+	}
 	id := r.PathValue("id")
 	jobID := r.PathValue("jobId")
-	if s.requireAgentOwner(w, r, id) == nil {
+	access, ok := s.agentCronAccess(w, r, id)
+	if !ok {
 		return
 	}
 	var req struct {
@@ -78,12 +100,64 @@ func (s *Server) handleToggleAgentCronJob(w http.ResponseWriter, r *http.Request
 		jsonResponse(w, http.StatusNotFound, map[string]any{"error": "job not found for this agent"})
 		return
 	}
+	if !access.canManageJob(job) {
+		jsonResponse(w, http.StatusForbidden, map[string]any{"error": "not your scheduled task"})
+		return
+	}
 	job.Enabled = req.Enabled
 	if err := s.dataStore.SaveCronJob(r.Context(), job); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"ok": true, "job": job})
+}
+
+func (s *Server) agentCronAccess(w http.ResponseWriter, r *http.Request, agentID string) (agentCronAccessResult, bool) {
+	uid := s.effectiveUserID(r)
+	if uid == "" {
+		jsonResponse(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		return agentCronAccessResult{}, false
+	}
+	if !s.requireAgentReadable(w, r, agentID) {
+		return agentCronAccessResult{}, false
+	}
+	return agentCronAccessResult{
+		userID:    uid,
+		manageAll: s.agentCronManageAll(r, agentID),
+	}, true
+}
+
+func (s *Server) agentCronManageAll(r *http.Request, agentID string) bool {
+	rec, err := s.dataStore.GetAgent(r.Context(), agentID)
+	if err != nil || rec == nil {
+		return false
+	}
+	uid := s.effectiveUserID(r)
+	ident, _ := auth.FromContext(r.Context())
+	if rec.UserID == uid || ident.CanAdminPlatform() {
+		return true
+	}
+	if ident.AuthMethod == "apikey" && ident.Role != users.RoleAppUser && ident.CanAccessAgent(agentID) {
+		return true
+	}
+	return false
+}
+
+func (a agentCronAccessResult) canManageJob(job *store.CronJobRecord) bool {
+	if a.manageAll {
+		return true
+	}
+	return job != nil && job.UserID != "" && job.UserID == a.userID
+}
+
+func filterCronJobsForUser(jobs []store.CronJobRecord, userID string) []store.CronJobRecord {
+	out := make([]store.CronJobRecord, 0, len(jobs))
+	for _, job := range jobs {
+		if job.UserID == userID {
+			out = append(out, job)
+		}
+	}
+	return out
 }
 
 // --- Cron Jobs ---
@@ -205,8 +279,12 @@ func (s *Server) handleDeleteCronJob(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateAgentCronJob(w http.ResponseWriter, r *http.Request) {
+	if !s.requireWritable(w, r) {
+		return
+	}
 	id := r.PathValue("id")
-	if s.requireAgentOwner(w, r, id) == nil {
+	access, ok := s.agentCronAccess(w, r, id)
+	if !ok {
 		return
 	}
 	var req struct {
@@ -255,6 +333,7 @@ func (s *Server) handleCreateAgentCronJob(w http.ResponseWriter, r *http.Request
 
 	job := &store.CronJobRecord{
 		ID:       uuid.New().String(),
+		UserID:   access.userID,
 		AgentID:  id,
 		Name:     req.Name,
 		Type:     req.Type,

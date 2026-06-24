@@ -334,6 +334,13 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
   }, [activeAgentId]);
 
   const isAdmin = status?.isAdmin ?? false;
+  const isAgentViewer =
+    !!activeAgentId && agentRoles[activeAgentId] === "viewer";
+  const agentNavItems = isAgentViewer
+    ? AGENT_NAV_ITEMS.filter(
+        (item) => item.url !== `/agents/${activeAgentId}/mcp/`,
+      )
+    : AGENT_NAV_ITEMS;
   // quotaLocked = caller has agent_quota=0 (admin-provisions-only,
   // typical single-agent customer model). The agent switcher header
   // is locked (static label, no "Manage agents" dropdown), but the
@@ -356,7 +363,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
       </SidebarHeader>
       <SidebarContent>
         {activeAgentId ? (
-          <NavMain items={AGENT_NAV_ITEMS} size="lg" />
+          <NavMain items={agentNavItems} size="lg" />
         ) : (
           <>
             {isAdmin && <NavMain items={[OVERVIEW_ITEM]} />}

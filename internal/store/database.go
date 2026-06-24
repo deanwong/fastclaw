@@ -575,10 +575,10 @@ func (d *DBStore) migrateConfigsScopeToUserAgentSQLite(ctx context.Context) erro
 	return nil
 }
 
-// migrateCronJobsAddUserID retrofits user_id onto cron_jobs so the
-// (user_id, agent_id) keying matches the rest of the codebase. Backfill
-// joins agents to recover the owning user. New rows must populate
-// user_id explicitly (SaveCronJob enforces).
+// migrateCronJobsAddUserID retrofits user_id onto cron_jobs so each scheduled
+// task has an explicit creator/owner. Historical rows are backfilled to the
+// agent owner because they predate per-chatter ownership. New runtime rows
+// should populate user_id with the current chatter.
 func (d *DBStore) migrateCronJobsAddUserID(ctx context.Context) error {
 	has, err := d.tableHasColumn(ctx, "cron_jobs", "user_id")
 	if err != nil {
@@ -3637,10 +3637,9 @@ func (d *DBStore) SaveCronJob(ctx context.Context, job *CronJobRecord) error {
 	if job.AgentID == "" {
 		return errors.New("store: cron job.agent_id is required")
 	}
-	// user_id was added to keep cron_jobs consistent with the rest of
-	// the codebase's (user_id, agent_id) keying. SaveCronJob auto-fills
-	// it from agents.user_id when the caller didn't set it, so existing
-	// callers don't have to be touched all at once.
+	// user_id identifies the chatter/user who owns the task. Fall back
+	// to the agent owner for legacy/internal callers that have no
+	// per-turn chatter context.
 	if job.UserID == "" {
 		var uid sql.NullString
 		row := d.db.QueryRowContext(ctx,

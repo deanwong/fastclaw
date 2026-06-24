@@ -64,7 +64,7 @@ func RegisterCronTools(r *Registry, st store.Store, userID, agentID string) {
 			"type":       "object",
 			"properties": map[string]interface{}{},
 		},
-		makeListCronJobs(st, userID, agentID),
+		makeListCronJobs(st, r, userID, agentID),
 	)
 
 	r.Register("delete_cron_job",
@@ -79,7 +79,7 @@ func RegisterCronTools(r *Registry, st store.Store, userID, agentID string) {
 			},
 			"required": []string{"id"},
 		},
-		makeDeleteCronJob(st, userID),
+		makeDeleteCronJob(st, r, agentID),
 	)
 }
 
@@ -145,8 +145,13 @@ func makeCreateCronJob(st store.Store, r *Registry, userID, agentID string) Tool
 			nextRun = cron.NextOccurrenceIn(args.Schedule, now, loc)
 		}
 
+		ownerUserID := r.chatterUserIDFor(ctx)
+		if ownerUserID == "" {
+			ownerUserID = userID
+		}
 		job := &store.CronJobRecord{
 			ID:       id,
+			UserID:   ownerUserID,
 			AgentID:  agentID,
 			Name:     args.Name,
 			Type:     jobType,
@@ -182,13 +187,13 @@ func makeCreateCronJob(st store.Store, r *Registry, userID, agentID string) Tool
 	}
 }
 
-func makeListCronJobs(st store.Store, userID, agentID string) ToolFunc {
+func makeListCronJobs(st store.Store, r *Registry, userID, agentID string) ToolFunc {
 	return func(ctx context.Context, rawArgs json.RawMessage) (string, error) {
 		jobs, err := st.ListCronJobsByAgent(ctx, agentID)
 		if err != nil {
 			return "", fmt.Errorf("list cron jobs: %w", err)
 		}
-		filtered := jobs
+		filtered := filterCronJobsForCaller(ctx, r, userID, jobs)
 
 		if len(filtered) == 0 {
 			return "No cron jobs found for this agent.", nil
@@ -199,7 +204,7 @@ func makeListCronJobs(st store.Store, userID, agentID string) ToolFunc {
 	}
 }
 
-func makeDeleteCronJob(st store.Store, userID string) ToolFunc {
+func makeDeleteCronJob(st store.Store, r *Registry, agentID string) ToolFunc {
 	return func(ctx context.Context, rawArgs json.RawMessage) (string, error) {
 		var args deleteCronJobArgs
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
@@ -208,11 +213,47 @@ func makeDeleteCronJob(st store.Store, userID string) ToolFunc {
 		if args.ID == "" {
 			return "", fmt.Errorf("id is required")
 		}
+		job, err := st.GetCronJob(ctx, args.ID)
+		if err != nil || job == nil || job.AgentID != agentID {
+			return "", fmt.Errorf("cron job not found for this agent")
+		}
+		if !cronJobWritableByCaller(ctx, r, job) {
+			return "", fmt.Errorf("not authorized to delete this scheduled task")
+		}
 		if err := st.DeleteCronJob(ctx, args.ID); err != nil {
 			return "", fmt.Errorf("delete cron job: %w", err)
 		}
 		return fmt.Sprintf("Cron job %s deleted.", args.ID), nil
 	}
+}
+
+func filterCronJobsForCaller(ctx context.Context, r *Registry, fallbackUserID string, jobs []store.CronJobRecord) []store.CronJobRecord {
+	if r != nil && r.callerIsAdminFor(ctx) {
+		return jobs
+	}
+	uid := fallbackUserID
+	if r != nil {
+		if chatter := r.chatterUserIDFor(ctx); chatter != "" {
+			uid = chatter
+		}
+	}
+	out := make([]store.CronJobRecord, 0, len(jobs))
+	for _, job := range jobs {
+		if job.UserID == uid {
+			out = append(out, job)
+		}
+	}
+	return out
+}
+
+func cronJobWritableByCaller(ctx context.Context, r *Registry, job *store.CronJobRecord) bool {
+	if r != nil && r.callerIsAdminFor(ctx) {
+		return true
+	}
+	if r == nil {
+		return false
+	}
+	return job.UserID != "" && job.UserID == r.chatterUserIDFor(ctx)
 }
 
 func generateUUID() string {
