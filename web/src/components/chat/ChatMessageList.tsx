@@ -163,6 +163,7 @@ export interface ChatMessageListProps {
   onLightbox: (src: string) => void;
   onOpenFiles: () => void;
   onEditInput: () => void;
+  onNewChat?: () => void;
   onScrollRef?: (handle: VirtuosoHandle | null) => void;
 }
 
@@ -190,6 +191,7 @@ export const ChatMessageList = memo(function ChatMessageList({
   onLightbox,
   onOpenFiles,
   onEditInput,
+  onNewChat,
   onScrollRef,
 }: ChatMessageListProps) {
   const virtuosoRef = useRef<VirtuosoHandle>(null);
@@ -340,6 +342,7 @@ export const ChatMessageList = memo(function ChatMessageList({
               onLightbox={onLightbox}
               onOpenFiles={onOpenFiles}
               onEditInput={onEditInput}
+              onNewChat={onNewChat}
             />
           </div>
         );
@@ -365,6 +368,7 @@ export const ChatMessageList = memo(function ChatMessageList({
             onLightbox={onLightbox}
             onOpenFiles={onOpenFiles}
             onEditInput={onEditInput}
+            onNewChat={onNewChat}
           />
         </div>
       );
@@ -386,6 +390,7 @@ export const ChatMessageList = memo(function ChatMessageList({
       onLightbox,
       onOpenFiles,
       onEditInput,
+      onNewChat,
       projectId,
     ],
   );
@@ -428,16 +433,17 @@ export const ChatMessageList = memo(function ChatMessageList({
       /**
        * followOutput: keep the list pinned to the bottom while new items
        * stream in, but only when the user is already at the bottom.
-       * "smooth" for casual new messages; "auto" (instant) for the initial
-       * load so history doesn't animate-scroll past the viewport.
+       * Reads stickToBottomRef (set by handleSend or atBottomStateChange)
+       * but does NOT write it — atBottomStateChange is the sole writer so
+       * that an explicit "send" (which sets stickToBottomRef=true) is not
+       * immediately overridden by followOutput seeing isAtBottom=false.
        */
-      followOutput={(isAtBottom) => {
-        stickToBottomRef.current = isAtBottom;
+      followOutput={() => {
         // Use "auto" (instant) instead of "smooth" — smooth causes a
         // visible animated crawl from top-to-bottom when session history
         // loads. "auto" still keeps us pinned during streaming but without
         // the distracting scroll animation.
-        return isAtBottom ? "auto" : false;
+        return stickToBottomRef.current ? "auto" : false;
       }}
       atBottomStateChange={(atBottom) => {
         stickToBottomRef.current = atBottom;

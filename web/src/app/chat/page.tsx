@@ -7,6 +7,7 @@ import { getStatus, getChatHistory, getChatSessions, sendChatStream, type AgentI
 import { useAgentName } from "@/hooks/use-agent-name";
 import { copyText } from "@/lib/utils";
 import { terminationDescription, terminationMetadataFromEventData, terminationNoticeTone, terminationTitle } from "@/lib/turn-termination";
+import { useLocale } from "@/i18n";
 import { Bot, Send, Copy, Check, SquarePen, MessageSquare, Wrench, ChevronDown, ChevronRight } from "lucide-react";
 import { ChatMarkdown } from "@/components/chat-markdown";
 
@@ -95,6 +96,7 @@ function applyTerminationMetadataToMessages(prev: ChatMessage[], meta: ToolResul
 }
 
 export default function ChatPage() {
+  const { t } = useLocale();
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [selectedAgent, setSelectedAgent] = useState<string>("");
   const [sessionId, setSessionId] = useState<string>(() => generateSessionId());
@@ -495,8 +497,8 @@ export default function ChatPage() {
                     </div>
                     {msg.role === "agent" && msg.metadata?.turnTerminated && (
                       <div className={`mt-2 flex items-start gap-1.5 rounded-md border px-2.5 py-1.5 text-xs ${terminationNoticeTone(msg.metadata)}`}>
-                        <span className="font-medium">{terminationTitle(msg.metadata)}</span>
-                        <span className="opacity-80">{terminationDescription(msg.metadata)}</span>
+                        <span className="font-medium">{terminationTitle(msg.metadata, t)}</span>
+                        <span className="opacity-80">{terminationDescription(msg.metadata, t)}</span>
                       </div>
                     )}
                     <div
