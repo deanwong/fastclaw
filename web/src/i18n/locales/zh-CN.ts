@@ -2,6 +2,7 @@ import type { Messages } from "./en";
 
 export const zhCN: Messages = {
   common: {
+    brandName: "泰 為",
     save: "保存",
     saving: "保存中...",
     saved: "已保存",

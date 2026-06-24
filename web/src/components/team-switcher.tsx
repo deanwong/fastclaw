@@ -20,6 +20,7 @@ import {
 import { Bot, ChevronsUpDownIcon, PlusIcon } from "lucide-react";
 import { apiURL, appPath } from "@/lib/base-path";
 import { useLocale } from "@/i18n";
+import { cn } from "@/lib/utils";
 
 // AgentAvatar shows the agent's uploaded /api/agents/{id}/files/avatar.png
 // when available, falls back to the FastClaw logo for the platform header
@@ -32,6 +33,7 @@ function AgentAvatar({
   agentId?: string | null;
   size?: number;
 }) {
+  const { t } = useLocale();
   const [failed, setFailed] = React.useState(false);
   React.useEffect(() => {
     setFailed(false);
@@ -41,7 +43,7 @@ function AgentAvatar({
     return (
       <img
         src={appPath("/logo.png")}
-        alt="TalentsView"
+        alt={t("common.brandName")}
         width={size}
         height={size}
         className="rounded-lg"
@@ -121,7 +123,7 @@ export function AgentSwitcher({
     [onSelect, router],
   );
 
-  const headerLabel = active ? active.name || active.id : "TalentsView";
+  const headerLabel = active ? active.name || active.id : t("common.brandName");
 
   if (locked) {
     return (
@@ -129,8 +131,11 @@ export function AgentSwitcher({
         <SidebarMenuItem>
           <SidebarMenuButton size="lg" className="cursor-default">
             <AgentAvatar agentId={active?.id} size={32} />
-            <div className="grid flex-1 text-left text-sm leading-tight">
-              <span className="truncate font-medium">{headerLabel}</span>
+            <div className="grid flex-1 text-left leading-tight">
+              <span className={cn(
+                "truncate",
+                !active ? "font-extrabold text-lg font-heading tracking-wide" : "font-medium text-sm"
+              )}>{headerLabel}</span>
             </div>
           </SidebarMenuButton>
         </SidebarMenuItem>
@@ -151,8 +156,11 @@ export function AgentSwitcher({
             }
           >
             <AgentAvatar agentId={active?.id} size={32} />
-            <div className="grid flex-1 text-left text-sm leading-tight">
-              <span className="truncate font-medium">{headerLabel}</span>
+            <div className="grid flex-1 text-left leading-tight">
+              <span className={cn(
+                "truncate",
+                !active ? "font-extrabold text-lg font-heading tracking-wide" : "font-medium text-sm"
+              )}>{headerLabel}</span>
             </div>
             <ChevronsUpDownIcon className="ml-auto" />
           </DropdownMenuTrigger>
