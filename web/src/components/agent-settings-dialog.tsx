@@ -3,16 +3,12 @@
 import * as React from "react";
 import {
   BrainIcon,
-  ClockIcon,
   CoinsIcon,
   IdCardIcon,
-  InfoIcon,
   LayersIcon,
   Palette,
   Plug,
   RadioIcon,
-  ServerIcon,
-  SparklesIcon,
   UserCog,
   Wand2Icon,
 } from "lucide-react";
@@ -25,8 +21,6 @@ import AgentProfilePanel from "@/components/agent-profile-panel";
 import AgentCustomizePage from "@/app/agents/[id]/customize/page";
 import AgentModelsPage from "@/app/agents/[id]/models/page";
 import AgentContextPage from "@/app/agents/[id]/context/page";
-import AgentSkillsPage from "@/app/agents/[id]/skills/page";
-import AgentMCPPage from "@/app/agents/[id]/mcp/page";
 import AgentPluginsPage from "@/app/agents/[id]/plugins/page";
 import AgentChannelsPage from "@/app/agents/[id]/channels/page";
 import AgentUsagePage from "@/app/agents/[id]/usage/page";
@@ -40,8 +34,6 @@ export type AgentSettingsTab =
   | "customize"
   | "models"
   | "context"
-  | "skills"
-  | "mcp"
   | "plugins"
   | "channels"
   | "usage"
@@ -55,8 +47,6 @@ const AGENT_TABS: Array<{ id: AgentSettingsTab; label: string; icon: TabIcon }> 
   { id: "customize", label: "agentSettings.customize", icon: Wand2Icon },
   { id: "models", label: "agentSettings.models", icon: BrainIcon },
   { id: "context", label: "agentSettings.context", icon: LayersIcon },
-  { id: "skills", label: "agentSettings.skills", icon: SparklesIcon },
-  { id: "mcp", label: "agentSettings.mcp", icon: ServerIcon },
   { id: "plugins", label: "agentSettings.plugins", icon: Plug },
   { id: "channels", label: "agentSettings.channels", icon: RadioIcon },
   { id: "usage", label: "agentSettings.usage", icon: CoinsIcon },
@@ -73,7 +63,7 @@ const USER_TABS: Array<{ id: AgentSettingsTab; label: string; icon: TabIcon }> =
 export const CLOSE_AGENT_SETTINGS_EVENT = "fastclaw:close-agent-settings";
 
 // Tabbed configuration panel. Hosts both the per-agent pages
-// (Customize / Models / Skills / Channels / Scheduler) and the
+// (Customize / Models / Channels / Usage) and the
 // per-user pages (Account / General / Runtime[admin-only]) so a
 // click on the sidebar Settings button covers everything the user
 // could want to change. Each tab mounts the existing page component
@@ -81,10 +71,10 @@ export const CLOSE_AGENT_SETTINGS_EVENT = "fastclaw:close-agent-settings";
 // because the pages are self-contained and re-fetch on mount.
 //
 // role="viewer" hides the owner-only Agent tabs (Profile, Customize,
-// Skills, Scheduler, Usage) and only exposes Models + Channels under
+// Usage) and only exposes Models + Channels under
 // Agent — viewers can pin their own model for the shared agent and
 // bind their own IM accounts, but can't touch the agent's identity /
-// skills / scheduling. The Models tab id is shared with owners; the
+// scheduling. The Models tab id is shared with owners; the
 // render branch below picks the agent-scope page for owners and the
 // user-scope page for viewers (same tab slot, different writer).
 export function AgentSettingsDialog({
@@ -93,7 +83,6 @@ export function AgentSettingsDialog({
   defaultTab,
   role = "owner",
   userOnly = false,
-  isAdmin = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -103,15 +92,16 @@ export function AgentSettingsDialog({
   // sidebar's Settings button, which has no agent context — it should
   // only expose Account + General.
   userOnly?: boolean;
-  // isAdmin gates super_admin-only tabs (currently just About — the
-  // gateway version + upgrade hint is operator info, not end-user info).
-  isAdmin?: boolean;
 }) {
-  const agentTabs = userOnly
-    ? []
-    : role === "viewer"
-      ? AGENT_TABS.filter((t) => t.id === "models" || t.id === "channels")
-      : AGENT_TABS;
+  const agentTabs = React.useMemo(
+    () =>
+      userOnly
+        ? []
+        : role === "viewer"
+          ? AGENT_TABS.filter((t) => t.id === "models" || t.id === "channels")
+          : AGENT_TABS,
+    [role, userOnly],
+  );
   const { showAccountSettings } = useSettingsAccess();
   const userTabs = React.useMemo(() => {
     if (!showAccountSettings) {
@@ -128,19 +118,8 @@ export function AgentSettingsDialog({
   const [tab, setTab] = React.useState<AgentSettingsTab>(initialTab);
   const { t } = useLocale();
 
-  // Tracks which tabs have been mounted at least once during this dialog
-  // session. The first visit causes a real mount (and its data fetches);
-  // subsequent visits just toggle CSS visibility — the component stays
-  // alive so its state and fetched data are preserved, eliminating both
-  // the remount flash and the redundant API calls.
-  const [visited, setVisited] = React.useState<Set<AgentSettingsTab>>(
-    () => new Set<AgentSettingsTab>([initialTab]),
-  );
-
   // Reset to the requested tab whenever the dialog re-opens, so a fresh
   // click on the sidebar Settings button always lands on the same place.
-  // Also reset the visited set so stale data from a previous open doesn't
-  // persist into a new dialog session.
   const [mountAll, setMountAll] = React.useState(false);
   React.useEffect(() => {
     if (open) {
@@ -220,19 +199,12 @@ export function AgentSettingsDialog({
             />
           ))}
         </aside>
-        {/* Lazy-mount + CSS-hidden pattern:
-            A tab's component is mounted the FIRST time the user selects it,
-            then kept alive (hidden) on subsequent tab switches. This eliminates
-            the unmount→remount cycle that caused the flash and redundant API
-            calls. `visited` tracks which tabs have been mounted so we never
-            render a panel before the user has visited it. */}
+        {/* Lazy-mount + CSS-hidden pattern: mount the active tab first, then keep allowed tabs alive after the background mount phase. */}
         <div className="overflow-y-auto">
           {renderTab("profile", <AgentProfilePanel />)}
           {renderTab("customize", <AgentCustomizePage />)}
           {renderTab("models", role === "viewer" ? <UserModelsPage /> : <AgentModelsPage />)}
           {renderTab("context", <AgentContextPage />)}
-          {renderTab("skills", <AgentSkillsPage />)}
-          {renderTab("mcp", <AgentMCPPage />)}
           {renderTab("plugins", <AgentPluginsPage />)}
           {renderTab("channels", <AgentChannelsPage />)}
           {renderTab("usage", <AgentUsagePage />)}

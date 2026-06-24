@@ -3817,6 +3817,7 @@ func (a *Agent) ReloadWorkspaceFiles() {
 	// post-boot on this one) become visible.
 	loader := NewSkillsLoaderWithGlobal(a.homeDir, a.homePath, "", a.skillsCfg, a.globalSkillsCfg).
 		WithUserID(a.ownerUserID)
+	loader.agentID = a.agentID
 	if a.workspaceStore != nil {
 		loader.WithWorkspaceStore(a.workspaceStore, a.agentID)
 	}

@@ -26,6 +26,7 @@ import {
   LayoutDashboardIcon,
   MessagesSquareIcon,
   PlusIcon,
+  ServerIcon,
   SettingsIcon,
   SparklesIcon,
   UsersIcon,
@@ -54,10 +55,21 @@ import { routePath } from "@/lib/base-path";
 // the sidebar showing the platform nav for /agents/<id>/project/...
 function extractAgentId(pathname: string): string | null {
   const match = pathname.match(
-    /^\/agents\/([^/]+)\/(chat|customize|skills|skillhub|models|sessions|channels|chats|scheduler|project)/,
+    /^\/agents\/([^/]+)\/(chat|customize|skills|mcp|models|sessions|channels|chats|scheduler|project)/,
   );
   return match ? match[1] : null;
 }
+
+type SidebarSessionPayload = Partial<SessionItem> & {
+  id: string;
+  preview?: string;
+};
+
+type SidebarSessionsChangedDetail = {
+  agentId?: string;
+  sessions?: SidebarSessionPayload[];
+  appendSession?: SidebarSessionPayload;
+};
 
 // Sidebar nav is rendered as a series of labeled sections so users can
 // scan it by domain instead of one flat list:
@@ -89,7 +101,6 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
 
   const USER_AGENT_GROUP: NavItem[] = [
     { title: t("nav.agents"), url: "/agents/", icon: BotIcon },
-    { title: t("nav.skillHub"), url: "/skillhub/", icon: SparklesIcon },
     { title: t("nav.skills"), url: "/skills/", icon: SparklesIcon },
     { title: t("nav.models"), url: "/models/", icon: BrainIcon },
     { title: t("nav.groups"), url: "/groups/", icon: UsersRoundIcon },
@@ -97,7 +108,6 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
 
   const ADMIN_AGENT_GROUP: NavItem[] = [
     { title: t("nav.agents"), url: "/agents/", icon: BotIcon },
-    { title: t("nav.skillHub"), url: "/skillhub/", icon: SparklesIcon },
     { title: t("nav.skills"), url: "/skills/", icon: SparklesIcon },
     { title: t("nav.models"), url: "/models/", icon: BrainIcon },
     { title: t("nav.groups"), url: "/groups/", icon: UsersRoundIcon },
@@ -128,9 +138,14 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
       })(),
     },
     {
-      title: t("nav.skillHub"),
-      url: `/agents/${activeAgentId}/skillhub/`,
+      title: t("nav.skills"),
+      url: `/agents/${activeAgentId}/skills/`,
       icon: SparklesIcon,
+    },
+    {
+      title: t("nav.mcp"),
+      url: `/agents/${activeAgentId}/mcp/`,
+      icon: ServerIcon,
     },
     {
       title: t("nav.scheduler"),
@@ -264,14 +279,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
     };
     refetch();
     const onChange = (e: Event) => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const detail = (
-        e as CustomEvent<{
-          agentId?: string;
-          sessions?: any[];
-          appendSession?: any;
-        }>
-      ).detail;
+      const detail = (e as CustomEvent<SidebarSessionsChangedDetail>).detail;
       if (!detail || !detail.agentId || detail.agentId === activeAgentId) {
         if (detail?.sessions) {
           // chat-screen already fetched sessions and bundled the data in the
@@ -286,15 +294,16 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
             })),
           );
         } else if (detail?.appendSession) {
+          const appendSession = detail.appendSession;
           setSessions((prev) => {
-            if (prev.some((s) => s.id === detail.appendSession.id)) return prev;
+            if (prev.some((s) => s.id === appendSession.id)) return prev;
             return [
               {
-                id: detail.appendSession.id,
-                title: detail.appendSession.title || detail.appendSession.id,
-                thumbnailUrl: detail.appendSession.thumbnailUrl,
-                channel: detail.appendSession.channel,
-                projectId: detail.appendSession.projectId,
+                id: appendSession.id,
+                title: appendSession.title || appendSession.id,
+                thumbnailUrl: appendSession.thumbnailUrl,
+                channel: appendSession.channel,
+                projectId: appendSession.projectId,
               },
               ...prev,
             ];
@@ -381,7 +390,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
         {/* Settings is pinned to the footer regardless of route so the
             entry point stays in one place. Mode keys off activeAgentId:
             on an agent route the dialog opens with full agent tabs
-            (Profile / Customize / Models / Skills / Channels / Scheduler)
+            (Profile / Customize / Models / Channels / Usage)
             — viewers get a filtered subset; on platform routes it opens
             in user-only mode (Account / General). */}
         <SidebarMenu>
@@ -409,7 +418,6 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
             ? "viewer"
             : "owner"
         }
-        isAdmin={isAdmin}
       />
     </Sidebar>
   );

@@ -141,6 +141,37 @@ body`
 	}
 }
 
+func TestDisabledSkillsForAgentUsesAgentEntryOverride(t *testing.T) {
+	globalCfg := config.SkillsCfg{
+		Entries: map[string]config.SkillEntryCfg{
+			"global-disabled": {Enabled: false},
+			"agent-enabled":   {Enabled: false},
+			"agent-disabled":  {Enabled: true},
+		},
+		AgentEntries: map[string]map[string]config.SkillEntryCfg{
+			"agent-a": {
+				"agent-enabled":  {Enabled: true},
+				"agent-disabled": {Enabled: false},
+				"forced-off":     {Enabled: true},
+			},
+		},
+	}
+
+	disabled := DisabledSkillsForAgent("agent-a", config.SkillsConfig{Disabled: []string{"forced-off"}}, globalCfg)
+	if !disabled["global-disabled"] {
+		t.Fatal("global-disabled should remain disabled")
+	}
+	if disabled["agent-enabled"] {
+		t.Fatal("agent-enabled should be re-enabled by agent override")
+	}
+	if !disabled["agent-disabled"] {
+		t.Fatal("agent-disabled should be disabled by agent override")
+	}
+	if !disabled["forced-off"] {
+		t.Fatal("forced-off should remain disabled")
+	}
+}
+
 func TestDisabledMetaSkillsHideDirectiveSteps(t *testing.T) {
 	t.Setenv("FASTCLAW_HOME", t.TempDir())
 	home := t.TempDir()

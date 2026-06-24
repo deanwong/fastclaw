@@ -97,12 +97,12 @@ export function NavMain({
           return (
             <SidebarMenuItem key={item.url ?? item.title}>
               <SidebarMenuButton
-                size={size}
+                size={size === "lg" ? "default" : size}
                 isActive={active}
                 tooltip={item.title}
                 className={
                   size === "lg"
-                    ? "h-10 gap-2.5 px-2.5 text-sm [&_svg]:size-[18px]"
+                    ? "h-10 gap-2.5 px-2.5 text-sm [&_svg]:size-[18px] group-data-[collapsible=icon]:!p-2 group-data-[collapsible=icon]:[&_svg]:!size-4"
                     : undefined
                 }
                 onClick={handleClick}

@@ -45,7 +45,6 @@ import { useAgent } from "@/hooks/useAgent";
 import { useAgentSkills } from "@/hooks/useSkills";
 import { usePageHeader } from "@/components/sidebar";
 import { channelLabel } from "@/components/channel-icon";
-import { AgentSettingsDialog } from "@/components/agent-settings-dialog";
 
 const _timeCache = new Map<number, string>();
 const _TIME_CACHE_MAX = 2000;
@@ -172,7 +171,6 @@ export function ChatScreen() {
   const [skillMenuOpen, setSkillMenuOpen] = useState(false);
   const [skillQuery, setSkillQuery] = useState("");
   const [selectedSkills, setSelectedSkills] = useState<ComposerSkill[]>([]);
-  const [skillSettingsOpen, setSkillSettingsOpen] = useState(false);
   // Lightbox for clicking either an attachment thumbnail (compose box)
   // or an inline image in a sent message bubble. `null` = closed.
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
@@ -354,8 +352,11 @@ export function ChatScreen() {
     setSlashOpen(false);
     setSlashQuery("");
     setSlashIndex(0);
-    setSkillSettingsOpen(true);
-  }, [closeSkillMenu]);
+    const href = selectedAgent
+      ? `/agents/${encodeURIComponent(selectedAgent)}/skills/`
+      : "/skills/";
+    router.push(appPath(href));
+  }, [closeSkillMenu, router, selectedAgent]);
 
   const headerSlot = useMemo(
     () => (
@@ -1290,7 +1291,7 @@ export function ChatScreen() {
                   onClose={closeSkillMenu}
 	                  disabled={composerActionDisabled}
 	                  addHref={
-	                    selectedAgent ? `/agents/${selectedAgent}/skillhub/` : "/skillhub/"
+	                    selectedAgent ? `/agents/${selectedAgent}/skills/?tab=skillhub` : "/skills/?tab=skillhub"
 	                  }
                   manageHref={
                     selectedAgent ? `/agents/${selectedAgent}/skills/` : "/skills/"
@@ -1553,13 +1554,6 @@ export function ChatScreen() {
           sessionId={urlSessionId ? sessionId : ""}
           projectId={!urlSessionId && urlProjectId ? urlProjectId : undefined}
           onClose={() => setFilesSheetOpen(false)}
-        />
-      )}
-      {selectedAgent && (
-        <AgentSettingsDialog
-          open={skillSettingsOpen}
-          onOpenChange={setSkillSettingsOpen}
-          defaultTab="skills"
         />
       )}
     </div>
