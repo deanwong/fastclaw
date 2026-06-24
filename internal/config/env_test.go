@@ -135,6 +135,16 @@ func TestLoadEnvReadsWeComWSURL(t *testing.T) {
 	}
 }
 
+func TestLoadEnvReadsGatewayDrainTimeout(t *testing.T) {
+	t.Setenv("FASTCLAW_GATEWAY_DRAIN_TIMEOUT_SEC", "45")
+
+	cfg := LoadEnv()
+
+	if got := cfg.Gateway.DrainTimeoutSec; got != 45 {
+		t.Fatalf("DrainTimeoutSec = %d, want 45", got)
+	}
+}
+
 func TestLoadEnvReadsEnterpriseHRSyncStrategy(t *testing.T) {
 	t.Setenv("FASTCLAW_ENTERPRISE_HR_SYNC_STRATEGY", "hr_sync_v2")
 

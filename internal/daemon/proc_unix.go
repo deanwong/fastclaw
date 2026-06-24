@@ -5,6 +5,7 @@ package daemon
 import (
 	"os"
 	"os/exec"
+	"os/signal"
 	"syscall"
 )
 
@@ -33,4 +34,8 @@ func signalProcess(proc *os.Process, sig string) error {
 		return proc.Signal(syscall.SIGHUP)
 	}
 	return nil
+}
+
+func notifyStopSignals(ch chan<- os.Signal) {
+	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
 }

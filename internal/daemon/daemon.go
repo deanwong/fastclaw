@@ -172,12 +172,18 @@ func RunLoop(port int) error {
 		if err := cmd.Start(); err != nil {
 			return fmt.Errorf("start gateway: %w", err)
 		}
+		childErr, childDone, stopNotifyDone := watchGatewayProcess(cmd, logWriter)
 
 		copyDone := make(chan error, 2)
 		go func() { _, cErr := io.Copy(logWriter, stdout); copyDone <- cErr }()
 		go func() { _, cErr := io.Copy(logWriter, stderr); copyDone <- cErr }()
 
-		err = cmd.Wait()
+		go func() {
+			childErr <- cmd.Wait()
+			close(childDone)
+		}()
+		err = <-childErr
+		stopNotifyDone()
 		for i := 0; i < 2; i++ {
 			if copyErr := <-copyDone; copyErr != nil {
 				fmt.Fprintf(logWriter, "[daemon] log stream error: %v\n", copyErr)
@@ -226,7 +232,7 @@ func RunLoop(port int) error {
 	}
 }
 
-// Stop sends SIGTERM to the daemon, waits up to 5s, then SIGKILL.
+// Stop sends SIGTERM to the daemon, waits up to the stop timeout, then SIGKILL.
 func Stop() error {
 	pidFile, _, _, err := Paths()
 	if err != nil {
@@ -253,8 +259,7 @@ func Stop() error {
 		return fmt.Errorf("signal process %d: %w", pid, err)
 	}
 
-	// Wait up to 5s for clean shutdown
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(stopTimeout())
 	for time.Now().Before(deadline) {
 		if !isProcessAlive(pid) {
 			os.Remove(pidFile)

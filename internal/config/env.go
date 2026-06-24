@@ -30,9 +30,10 @@ type EnvConfig struct {
 }
 
 type EnvGateway struct {
-	Port     int    // FASTCLAW_PORT       — default 18953
-	Bind     string // FASTCLAW_BIND       — "loopback" (default) or "all"
-	BasePath string // FASTCLAW_BASE_PATH  — "/" (default) or e.g. "/gru"
+	Port            int    // FASTCLAW_PORT       — default 18953
+	Bind            string // FASTCLAW_BIND       — "loopback" (default) or "all"
+	BasePath        string // FASTCLAW_BASE_PATH  — "/" (default) or e.g. "/gru"
+	DrainTimeoutSec int    // FASTCLAW_GATEWAY_DRAIN_TIMEOUT_SEC — default 25
 }
 
 type EnvChannels struct {
@@ -124,6 +125,11 @@ func LoadEnv() *EnvConfig {
 	}
 	if v := os.Getenv("FASTCLAW_BASE_PATH"); v != "" {
 		cfg.Gateway.BasePath = v
+	}
+	if v := os.Getenv("FASTCLAW_GATEWAY_DRAIN_TIMEOUT_SEC"); v != "" {
+		if sec, err := strconv.Atoi(v); err == nil {
+			cfg.Gateway.DrainTimeoutSec = sec
+		}
 	}
 	if v := os.Getenv("FASTCLAW_WECOM_WS_URL"); v != "" {
 		cfg.Channels.WeComWSURL = v

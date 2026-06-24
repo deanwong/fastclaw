@@ -14,12 +14,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -533,32 +531,24 @@ func (g *Gateway) EnsureAgent(ctx context.Context, userID, agentID string) error
 // always returns true now: multi-user is unconditional.
 func (g *Gateway) IsCloudMode() bool { return true }
 
-// Run starts the gateway and blocks until the process gets SIGINT/SIGTERM.
+// Run starts the gateway and blocks until ctx is canceled.
 // On Unix, SIGHUP triggers a hot reload of every cached UserSpace so the
 // next request picks up store mutations made by the CLI or another peer.
-func (g *Gateway) Run() error {
-	ctx, cancel := context.WithCancel(context.Background())
+func (g *Gateway) Run(ctx context.Context) error {
+	runCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-
-	stopCh := make(chan os.Signal, 1)
-	signal.Notify(stopCh, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		sig := <-stopCh
-		logx.Info(ctx, "received signal, shutting down", "signal", sig)
-		cancel()
-	}()
 
 	reloadCh := make(chan os.Signal, 1)
 	notifyReloadSignal(reloadCh)
 	go func() {
 		for {
 			select {
-			case <-ctx.Done():
+			case <-runCtx.Done():
 				return
 			case <-reloadCh:
-				logx.Info(ctx, "received reload signal, reloading agents")
+				logx.Info(runCtx, "received reload signal, reloading agents")
 				if err := g.ReloadAgents(); err != nil {
-					logx.Warn(ctx, "agent reload failed", "error", err)
+					logx.Warn(runCtx, "agent reload failed", "error", err)
 				}
 			}
 		}
@@ -566,16 +556,16 @@ func (g *Gateway) Run() error {
 
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go func() { defer wg.Done(); g.users.startEvictor(ctx) }()
+	go func() { defer wg.Done(); g.users.startEvictor(runCtx) }()
 	wg.Add(1)
-	go func() { defer wg.Done(); g.cleanupDedup(ctx) }()
+	go func() { defer wg.Done(); g.cleanupDedup(runCtx) }()
 	wg.Add(1)
-	go func() { defer wg.Done(); g.processInbound(ctx) }()
+	go func() { defer wg.Done(); g.processInbound(runCtx) }()
 	wg.Add(1)
-	go func() { defer wg.Done(); g.chanMgr.Start(ctx) }()
+	go func() { defer wg.Done(); g.chanMgr.Start(runCtx) }()
 	if g.scheduler != nil {
 		wg.Add(1)
-		go func() { defer wg.Done(); g.scheduler.Start(ctx) }()
+		go func() { defer wg.Done(); g.scheduler.Start(runCtx) }()
 	}
 	if g.webhookSrv != nil {
 		wg.Add(1)
@@ -586,26 +576,33 @@ func (g *Gateway) Run() error {
 				port = 18954
 			}
 			addr := fmt.Sprintf(":%d", port)
-			if err := g.webhookSrv.ListenAndServe(ctx, addr); err != nil {
-				logx.Error(ctx, "webhook server error", "error", err)
+			if err := g.webhookSrv.ListenAndServe(runCtx, addr); err != nil {
+				logx.Error(runCtx, "webhook server error", "error", err)
 			}
 		}()
 	}
 	if g.pluginMgr != nil {
-		if err := g.pluginMgr.StartAll(ctx); err != nil {
-			logx.Error(ctx, "plugin start error", "error", err)
+		if err := g.pluginMgr.StartAll(runCtx); err != nil {
+			logx.Error(runCtx, "plugin start error", "error", err)
 		}
 		for _, inst := range g.pluginMgr.ChannelPlugins() {
 			adapter := plugin.NewChannelAdapter(g.pluginMgr, inst.Manifest.ID)
 			g.chanMgr.Register(adapter)
 		}
-		plugin.RegisterPluginProviders(ctx, g.pluginMgr, toolProviderRegistry)
+		plugin.RegisterPluginProviders(runCtx, g.pluginMgr, toolProviderRegistry)
 	}
-	logx.Info(ctx, "gateway started")
-	wg.Wait()
+	logx.Info(runCtx, "gateway started")
+	<-ctx.Done()
+	logx.Info(runCtx, "gateway draining")
 	if g.taskQueue != nil {
-		g.taskQueue.Stop()
+		drainCtx, drainCancel := context.WithTimeout(context.Background(), g.drainTimeout())
+		if err := g.taskQueue.Drain(drainCtx); err != nil {
+			logx.Warn(runCtx, "task queue drain timeout", "error", err)
+		}
+		drainCancel()
 	}
+	cancel()
+	wg.Wait()
 	if g.pluginMgr != nil {
 		g.pluginMgr.StopAll()
 	}
@@ -617,11 +614,18 @@ func (g *Gateway) Run() error {
 		shutCtx, shutCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer shutCancel()
 		if err := g.tracer.Shutdown(shutCtx); err != nil {
-			logx.Warn(ctx, "observability tracer shutdown error", "error", err)
+			logx.Warn(runCtx, "observability tracer shutdown error", "error", err)
 		}
 	}
-	logx.Info(ctx, "gateway stopped")
+	logx.Info(runCtx, "gateway stopped")
 	return nil
+}
+
+func (g *Gateway) drainTimeout() time.Duration {
+	if g != nil && g.envCfg != nil && g.envCfg.Gateway.DrainTimeoutSec > 0 {
+		return time.Duration(g.envCfg.Gateway.DrainTimeoutSec) * time.Second
+	}
+	return 25 * time.Second
 }
 
 // makeStoreFirstAgentFileLoader returns a loader that reads per-agent

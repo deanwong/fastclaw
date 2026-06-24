@@ -6,8 +6,10 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"os/signal"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/gateway"
 	"github.com/fastclaw-ai/fastclaw/internal/observability"
 	"github.com/fastclaw-ai/fastclaw/internal/setup"
+	"github.com/fastclaw-ai/fastclaw/internal/shutdown"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 )
 
@@ -187,6 +190,7 @@ func runGateway(port int) error {
 		},
 	}
 
+	shutdownState := shutdown.NewState()
 	webSrv := setup.NewServer(port)
 	webSrv.SetBasePath(env.Gateway.BasePath)
 	webSrv.SetTaskQueue(gw.TaskQueue())
@@ -197,6 +201,7 @@ func runGateway(port int) error {
 	webSrv.SetUsageMeter(gw.Usage())
 	webSrv.SetAuth(authResolver)
 	webSrv.SetWebChannel(gw.WebChannel())
+	webSrv.SetShutdownState(shutdownState)
 	// Share the chat-event hub so bus-fired web turns (cron / goal
 	// continuation / heartbeat / sub-agent) stream through the same
 	// SSE pipeline a user-typed turn uses. Must be wired before
@@ -213,8 +218,13 @@ func runGateway(port int) error {
 	basePath := setup.NormalizeBasePath(env.Gateway.BasePath)
 	slog.Info("gateway starting", "port", port, "bind", bindMode, "basePath", basePath)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		shutdownState.StartDrain()
+		slog.Info("shutdown signal received, entering drain mode")
+	}()
 	go func() {
 		if err := webSrv.Run(ctx); err != nil {
 			slog.Error("web server error", "error", err)
@@ -228,7 +238,7 @@ func runGateway(port int) error {
 		go openBrowser(url)
 	}
 
-	return gw.Run()
+	return gw.Run(ctx)
 }
 
 func parseLogLevel(raw string) (slog.Level, bool) {

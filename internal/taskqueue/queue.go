@@ -2,6 +2,7 @@ package taskqueue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -59,7 +60,12 @@ type Queue struct {
 	seq        uint64 // task ID sequence
 	ctx        context.Context
 	cancel     context.CancelFunc
+	draining   bool
+	running    int
+	drainDone  chan struct{}
 }
+
+var ErrDraining = errors.New("task queue is draining")
 
 // NewQueue creates a new task queue.
 func NewQueue(maxConcurrent int, taskTimeout time.Duration, handler TaskHandler) *Queue {
@@ -91,8 +97,12 @@ func NewQueue(maxConcurrent int, taskTimeout time.Duration, handler TaskHandler)
 }
 
 // Submit adds a task to the queue for processing.
-func (q *Queue) Submit(ctx context.Context, agentID, chatKey string, msg bus.InboundMessage, accountID string) string {
+func (q *Queue) Submit(ctx context.Context, agentID, chatKey string, msg bus.InboundMessage, accountID string) (string, error) {
 	q.mu.Lock()
+	if q.draining {
+		q.mu.Unlock()
+		return "", ErrDraining
+	}
 
 	q.seq++
 	taskID := fmt.Sprintf("task-%d-%d", time.Now().UnixMilli(), q.seq)
@@ -135,8 +145,14 @@ func (q *Queue) Submit(ctx context.Context, agentID, chatKey string, msg bus.Inb
 		logx.Warn(ctx, "queue depth high", "chat_key", chatKey, "depth", pendingCount+1)
 	}
 
-	cq.ch <- task
-	return taskID
+	select {
+	case cq.ch <- task:
+		return taskID, nil
+	case <-q.ctx.Done():
+		return "", q.ctx.Err()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 }
 
 // processChatQueue drains tasks for a single chat, running them serially.
@@ -160,6 +176,11 @@ func (q *Queue) processChatQueue(chatKey string, cq *chatQueue) {
 
 // executeTask runs a single task with concurrency control and timeout.
 func (q *Queue) executeTask(task *Task) {
+	if !q.beginTask(task) {
+		return
+	}
+	defer q.endTask()
+
 	// Acquire global semaphore
 	select {
 	case q.sem <- struct{}{}:
@@ -218,6 +239,38 @@ func (q *Queue) executeTask(task *Task) {
 			"duration_ms", duration.Milliseconds(),
 		)
 	}
+}
+
+func (q *Queue) beginTask(task *Task) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.draining {
+		now := time.Now()
+		task.DoneAt = &now
+		task.Error = ErrDraining
+		task.Status = TaskFailed
+		return false
+	}
+	q.running++
+	return true
+}
+
+func (q *Queue) endTask() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.running > 0 {
+		q.running--
+	}
+	if q.draining && q.running == 0 && q.drainDone != nil {
+		close(q.drainDone)
+		q.drainDone = nil
+	}
+}
+
+func (q *Queue) IsDraining() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.draining
 }
 
 // cleanupIdleQueues removes chat queues that have been idle too long.
@@ -312,7 +365,36 @@ func (q *Queue) pruneOldTasks() {
 	}
 }
 
+// Drain stops accepting new tasks and waits for running tasks to finish.
+func (q *Queue) Drain(ctx context.Context) error {
+	q.mu.Lock()
+	q.draining = true
+	if q.running == 0 {
+		q.mu.Unlock()
+		q.cancel()
+		return nil
+	}
+	done := q.drainDone
+	if done == nil {
+		done = make(chan struct{})
+		q.drainDone = done
+	}
+	q.mu.Unlock()
+
+	select {
+	case <-done:
+		q.cancel()
+		return nil
+	case <-ctx.Done():
+		q.cancel()
+		return ctx.Err()
+	}
+}
+
 // Stop shuts down the queue.
 func (q *Queue) Stop() {
+	q.mu.Lock()
+	q.draining = true
+	q.mu.Unlock()
 	q.cancel()
 }

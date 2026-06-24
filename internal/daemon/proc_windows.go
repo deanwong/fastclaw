@@ -28,6 +28,8 @@ func signalProcess(proc *os.Process, sig string) error {
 	return nil
 }
 
+func notifyStopSignals(ch chan<- os.Signal) {}
+
 // errReloadUnsupported is returned by signalProcess on Windows so the
 // CLI can detect "no graceful reload available here" and degrade.
 var errReloadUnsupported = winReloadErr("reload via signal is not supported on Windows")

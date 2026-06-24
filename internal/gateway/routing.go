@@ -216,7 +216,9 @@ func (g *Gateway) routeDM(ctx context.Context, msg bus.InboundMessage) {
 	if g.trySteer(ctx, ag, msg, msg.Text) {
 		return
 	}
-	g.taskQueue.Submit(ctx, ag.Name(), chatKey(msg.Channel, msg.AccountID, msg.ChatID), msg, msg.AccountID)
+	if _, err := g.taskQueue.Submit(ctx, ag.Name(), chatKey(msg.Channel, msg.AccountID, msg.ChatID), msg, msg.AccountID); err != nil {
+		logx.Warn(ctx, "task submit failed", "agent", ag.Name(), "chat_id", msg.ChatID, "error", err)
+	}
 }
 
 func (g *Gateway) routeGroup(ctx context.Context, msg bus.InboundMessage) {
@@ -241,7 +243,9 @@ func (g *Gateway) routeGroup(ctx context.Context, msg bus.InboundMessage) {
 				triggerMsg.Text = fmt.Sprintf("\\[%s\\]: %s", msg.SenderName, msg.Text)
 				triggerMsg.IsBotMessage = false
 				if !g.trySteer(ctx, target, triggerMsg, triggerMsg.Text) {
-					g.taskQueue.Submit(ctx, target.Name(), chatKey(triggerMsg.Channel, triggerMsg.AccountID, triggerMsg.ChatID), triggerMsg, g.accountIDForAgent(space, target.Name(), triggerMsg.Channel))
+					if _, err := g.taskQueue.Submit(ctx, target.Name(), chatKey(triggerMsg.Channel, triggerMsg.AccountID, triggerMsg.ChatID), triggerMsg, g.accountIDForAgent(space, target.Name(), triggerMsg.Channel)); err != nil {
+						logx.Warn(ctx, "task submit failed", "agent", target.Name(), "chat_id", triggerMsg.ChatID, "error", err)
+					}
 				}
 			}
 		}
@@ -258,7 +262,9 @@ func (g *Gateway) routeGroup(ctx context.Context, msg bus.InboundMessage) {
 				"user", msg.OwnerUserID, "channel", msg.Channel,
 				"chat_id", msg.ChatID, "agent", target.Name())
 			if !g.trySteer(ctx, target, msg, groupSteerText(msg)) {
-				g.taskQueue.Submit(ctx, target.Name(), chatKey(msg.Channel, msg.AccountID, msg.ChatID), msg, g.accountIDForAgent(space, target.Name(), msg.Channel))
+				if _, err := g.taskQueue.Submit(ctx, target.Name(), chatKey(msg.Channel, msg.AccountID, msg.ChatID), msg, g.accountIDForAgent(space, target.Name(), msg.Channel)); err != nil {
+					logx.Warn(ctx, "task submit failed", "agent", target.Name(), "chat_id", msg.ChatID, "error", err)
+				}
 			}
 			return
 		}
@@ -276,7 +282,9 @@ func (g *Gateway) routeGroup(ctx context.Context, msg bus.InboundMessage) {
 			}
 		}
 		if !g.trySteer(ctx, target, msg, groupSteerText(msg)) {
-			g.taskQueue.Submit(ctx, target.Name(), chatKey(msg.Channel, msg.AccountID, msg.ChatID), msg, g.accountIDForAgent(space, target.Name(), msg.Channel))
+			if _, err := g.taskQueue.Submit(ctx, target.Name(), chatKey(msg.Channel, msg.AccountID, msg.ChatID), msg, g.accountIDForAgent(space, target.Name(), msg.Channel)); err != nil {
+				logx.Warn(ctx, "task submit failed", "agent", target.Name(), "chat_id", msg.ChatID, "error", err)
+			}
 		}
 	default:
 		for _, ag := range boundAgents {

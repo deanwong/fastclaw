@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fastclaw-ai/fastclaw/internal/shutdown"
 	"github.com/fastclaw-ai/fastclaw/internal/users"
 )
 
@@ -128,6 +129,63 @@ func TestServerBasePathPrefixesRoutes(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("root status = %d, want %d", resp.StatusCode, http.StatusNotFound)
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not stop after context cancellation")
+	}
+}
+
+func TestServerDrainingReadinessAndNewWork(t *testing.T) {
+	ctx := context.Background()
+	s, _, _, _ := newAuthTestServer(t, ctx)
+	s.port = freeTCPPort(t)
+	shut := shutdown.NewState()
+	s.SetShutdownState(shut)
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- s.Run(runCtx)
+	}()
+	baseURL := "http://127.0.0.1:" + strconv.Itoa(s.port)
+	waitForSetupServer(t, baseURL, errCh)
+
+	shut.StartDrain()
+
+	resp, err := setupRouteTestHTTPClient.Get(baseURL + "/readyz")
+	if err != nil {
+		t.Fatalf("GET readyz: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("readyz status = %d, want %d", resp.StatusCode, http.StatusServiceUnavailable)
+	}
+
+	resp, err = setupRouteTestHTTPClient.Get(baseURL + "/healthz")
+	if err != nil {
+		t.Fatalf("GET healthz: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("healthz status = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+
+	resp, err = setupRouteTestHTTPClient.Post(baseURL+"/api/chat", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("POST chat: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("chat status = %d, want %d", resp.StatusCode, http.StatusServiceUnavailable)
 	}
 
 	cancel()

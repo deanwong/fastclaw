@@ -17,6 +17,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/channels"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
 	"github.com/fastclaw-ai/fastclaw/internal/session"
+	"github.com/fastclaw-ai/fastclaw/internal/shutdown"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 	"github.com/fastclaw-ai/fastclaw/internal/taskqueue"
 	"github.com/fastclaw-ai/fastclaw/internal/usage"
@@ -86,6 +87,7 @@ type Server struct {
 	usage      usage.Meter
 	startedAt  time.Time
 	workspace  *workspace.WorkspaceRuntime
+	shutdown   *shutdown.State
 }
 
 // NewServer creates a setup wizard server on the given port.
@@ -178,6 +180,10 @@ func (s *Server) SetWebChannel(wc *channels.WebChannel) {
 	s.webChan = wc
 }
 
+func (s *Server) SetShutdownState(st *shutdown.State) {
+	s.shutdown = st
+}
+
 // chatEventHub returns the lazy-initialized hub. Centralized so every
 // chat handler reaches the same instance — without this, the streaming
 // handler's hub publish would never reach the subscribe handler.
@@ -233,9 +239,17 @@ func (s *Server) Run(ctx context.Context) error {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	}
+	readyz := func(w http.ResponseWriter, _ *http.Request) {
+		if s.isDraining() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("draining"))
+			return
+		}
+		healthz(w, nil)
+	}
 	mux.HandleFunc("GET /healthz", healthz)
 	mux.HandleFunc("GET /livez", healthz)
-	mux.HandleFunc("GET /readyz", healthz)
+	mux.HandleFunc("GET /readyz", readyz)
 
 	auth := s.authMiddleware
 	opt := s.optionalAuth
@@ -453,7 +467,7 @@ func (s *Server) Run(ctx context.Context) error {
 		})
 		handler = outer
 	}
-	srv := &http.Server{Addr: addr, Handler: handler}
+	srv := &http.Server{Addr: addr, Handler: s.rejectNewWorkWhenDraining(handler)}
 
 	go func() {
 		<-ctx.Done()
