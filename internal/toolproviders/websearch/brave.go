@@ -2,12 +2,11 @@ package websearch
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
+	ghttp "github.com/fastclaw-ai/fastclaw/internal/httpclient"
 	"github.com/fastclaw-ai/fastclaw/internal/toolproviders"
 )
 
@@ -28,22 +27,15 @@ func (b *Brave) Execute(ctx context.Context, req toolproviders.Request) (toolpro
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.search.brave.com/res/v1/web/search", nil)
-	if err != nil {
-		return toolproviders.Response{}, err
-	}
-	q := httpReq.URL.Query()
-	q.Set("q", a.Query)
-	q.Set("count", fmt.Sprintf("%d", a.Count))
-	httpReq.URL.RawQuery = q.Encode()
-	httpReq.Header.Set("Accept", "application/json")
-	httpReq.Header.Set("X-Subscription-Token", req.Config.APIKey)
-
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := ghttp.Do(ctx, http.MethodGet, "https://api.search.brave.com/res/v1/web/search", nil,
+		ghttp.WithQueryParam("q", a.Query),
+		ghttp.WithQueryParam("count", fmt.Sprintf("%d", a.Count)),
+		ghttp.WithHeader("Accept", "application/json"),
+		ghttp.WithHeader("X-Subscription-Token", req.Config.APIKey),
+	)
 	if err != nil {
 		return toolproviders.Response{}, toolproviders.Retry(fmt.Errorf("brave request: %w", err))
 	}
-	defer resp.Body.Close()
 	if err := retriableHTTP("brave", resp); err != nil {
 		return toolproviders.Response{}, err
 	}
@@ -56,7 +48,7 @@ func (b *Brave) Execute(ctx context.Context, req toolproviders.Request) (toolpro
 			} `json:"results"`
 		} `json:"web"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	if err := resp.DecodeJSON(&body); err != nil {
 		return toolproviders.Response{}, fmt.Errorf("brave decode: %w", err)
 	}
 	items := make([]resultItem, 0, len(body.Web.Results))
@@ -72,12 +64,15 @@ func (b *Brave) Execute(ctx context.Context, req toolproviders.Request) (toolpro
 // retriableHTTP inspects the response status and either returns nil (200),
 // a retriable error (network-y codes that deserve a fallback) or a fatal
 // error (4xx that signals config problems).
-func retriableHTTP(name string, resp *http.Response) error {
+func retriableHTTP(name string, resp *ghttp.Response) error {
 	if resp.StatusCode == http.StatusOK {
 		return nil
 	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-	err := fmt.Errorf("%s HTTP %d: %s", name, resp.StatusCode, string(body))
+	body := resp.BodyString()
+	if len(body) > 512 {
+		body = body[:512]
+	}
+	err := fmt.Errorf("%s HTTP %d: %s", name, resp.StatusCode, body)
 	switch {
 	case resp.StatusCode == http.StatusTooManyRequests,
 		resp.StatusCode == http.StatusRequestTimeout,

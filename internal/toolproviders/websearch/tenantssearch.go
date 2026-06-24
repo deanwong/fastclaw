@@ -1,22 +1,25 @@
 package websearch
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
+	ghttp "github.com/fastclaw-ai/fastclaw/internal/httpclient"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/toolproviders"
 )
 
-const tenantsSearchDefaultPath = "/search_api/web_search"
+const (
+	tenantsSearchDefaultPath     = "/search_api/web_search"
+	tenantsSearchMaxLogBodyBytes = 1024
+)
 
 // TenantsSearch calls an internal multi-tenant search endpoint that accepts a
-// POST JSON body and bearer-token auth. X-WORKCODE is expected to be injected
-// into req.Config.Options by the caller from the current chatter context.
+// POST JSON body and bearer-token auth. USERID is populated from workcode in
+// req.Config.Options by the caller from the current chatter context.
 type TenantsSearch struct{}
 
 func (TenantsSearch) Category() string { return Category }
@@ -25,14 +28,19 @@ func (TenantsSearch) Name() string     { return "tenantsSearch" }
 func (p *TenantsSearch) Execute(ctx context.Context, req toolproviders.Request) (toolproviders.Response, error) {
 	a, err := parseArgs(req.Args)
 	if err != nil {
+		logx.Error(ctx, "tenantsSearch args invalid", "error", err)
 		return toolproviders.Response{}, err
 	}
 	if req.Config.APIKey == "" {
-		return toolproviders.Response{}, fmt.Errorf("tenantsSearch: missing api key")
+		err := fmt.Errorf("tenantsSearch: missing api key")
+		logx.Error(ctx, "tenantsSearch config invalid", "error", err)
+		return toolproviders.Response{}, err
 	}
 	endpoint := tenantsSearchURL(req.Config.Endpoint)
 	if endpoint == "" {
-		return toolproviders.Response{}, fmt.Errorf("tenantsSearch: missing endpoint")
+		err := fmt.Errorf("tenantsSearch: missing endpoint")
+		logx.Error(ctx, "tenantsSearch config invalid", "error", err)
+		return toolproviders.Response{}, err
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -50,27 +58,32 @@ func (p *TenantsSearch) Execute(ctx context.Context, req toolproviders.Request) 
 		"count":      a.Count,
 		"searchType": searchType,
 	}
-	buf, err := json.Marshal(payload)
-	if err != nil {
-		return toolproviders.Response{}, fmt.Errorf("tenantsSearch: encode request: %w", err)
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(buf))
-	if err != nil {
-		return toolproviders.Response{}, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+req.Config.APIKey)
+	headers := http.Header{}
+	headers.Set("Authorization", "Bearer "+req.Config.APIKey)
 	if workcode := strings.TrimSpace(req.Config.Options["workcode"]); workcode != "" {
-		httpReq.Header.Set("USERID", workcode)
+		headers.Set("USERID", workcode)
 	}
-
-	resp, err := http.DefaultClient.Do(httpReq)
+	logHeaders := headers.Clone()
+	logHeaders.Set("Content-Type", ghttp.ContentTypeJSON)
+	logx.Info(ctx, "tenantsSearch request",
+		"method", http.MethodPost,
+		"url", endpoint,
+		"headers", logHeaders,
+		"body", payload)
+	resp, err := ghttp.DoJSON(ctx, http.MethodPost, endpoint, payload, ghttp.WithHeaders(headers))
 	if err != nil {
-		return toolproviders.Response{}, toolproviders.Retry(fmt.Errorf("tenantsSearch request: %w", err))
+		err = fmt.Errorf("tenantsSearch request: %w", err)
+		logx.Error(ctx, "tenantsSearch request failed", "error", err)
+		return toolproviders.Response{}, toolproviders.Retry(err)
 	}
-	defer resp.Body.Close()
+	logx.Info(ctx, "tenantsSearch response",
+		"status", resp.StatusCode,
+		"bytes", len(resp.Body),
+		"body", tenantsSearchLogBody(resp.Body))
 	if err := retriableHTTP("tenantsSearch", resp); err != nil {
+		logx.Error(ctx, "tenantsSearch response failed",
+			"status", resp.StatusCode,
+			"error", err)
 		return toolproviders.Response{}, err
 	}
 
@@ -85,7 +98,8 @@ func (p *TenantsSearch) Execute(ctx context.Context, req toolproviders.Request) 
 			} `json:"WebResults"`
 		} `json:"Result"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := resp.DecodeJSON(&out); err != nil {
+		logx.Error(ctx, "tenantsSearch decode failed", "error", err)
 		return toolproviders.Response{}, fmt.Errorf("tenantsSearch decode: %w", err)
 	}
 
@@ -108,6 +122,14 @@ func (p *TenantsSearch) Execute(ctx context.Context, req toolproviders.Request) 
 		return toolproviders.Response{}, toolproviders.ErrNoResults
 	}
 	return toolproviders.Response{Text: render(a.Query, items)}, nil
+}
+
+func tenantsSearchLogBody(body []byte) string {
+	body = []byte(strings.TrimSpace(string(body)))
+	if len(body) <= tenantsSearchMaxLogBodyBytes {
+		return string(body)
+	}
+	return string(body[:tenantsSearchMaxLogBodyBytes])
 }
 
 func tenantsSearchURL(endpoint string) string {

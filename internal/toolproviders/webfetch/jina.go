@@ -3,11 +3,11 @@ package webfetch
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
 
+	ghttp "github.com/fastclaw-ai/fastclaw/internal/httpclient"
 	"github.com/fastclaw-ai/fastclaw/internal/toolproviders"
 )
 
@@ -38,20 +38,17 @@ func (j *Jina) Execute(ctx context.Context, req toolproviders.Request) (toolprov
 	// r.jina.ai expects the target URL appended verbatim (not query-
 	// escaped) — query-escaping breaks their router and yields 4xx.
 	target := jinaBase + strings.TrimSpace(a.URL)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	if err != nil {
-		return toolproviders.Response{}, err
+	opts := []ghttp.RequestOption{
+		ghttp.WithHeader("Accept", "text/plain"),
+		ghttp.WithMaxBodyBytes(int64(a.MaxLen * 3)),
 	}
-	httpReq.Header.Set("Accept", "text/plain")
 	if k := strings.TrimSpace(req.Config.APIKey); k != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+k)
+		opts = append(opts, ghttp.WithHeader("Authorization", "Bearer "+k))
 	}
-
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := ghttp.Do(ctx, http.MethodGet, target, nil, opts...)
 	if err != nil {
 		return toolproviders.Response{}, toolproviders.Retry(fmt.Errorf("jina request: %w", err))
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		err := fmt.Errorf("jina HTTP %d", resp.StatusCode)
 		switch {
@@ -61,11 +58,7 @@ func (j *Jina) Execute(ctx context.Context, req toolproviders.Request) (toolprov
 			return toolproviders.Response{}, err
 		}
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(a.MaxLen*3)))
-	if err != nil {
-		return toolproviders.Response{}, toolproviders.Retry(fmt.Errorf("jina read: %w", err))
-	}
 	// Jina already returns clean markdown — no HTML stripping needed,
 	// just truncate to the caller's cap.
-	return toolproviders.Response{Text: truncate(strings.TrimSpace(string(body)), a.MaxLen)}, nil
+	return toolproviders.Response{Text: truncate(strings.TrimSpace(string(resp.Body)), a.MaxLen)}, nil
 }

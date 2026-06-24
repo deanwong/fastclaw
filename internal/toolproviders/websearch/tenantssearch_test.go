@@ -24,8 +24,11 @@ func TestTenantsSearchExecute(t *testing.T) {
 		if got := r.Header.Get("Authorization"); got != "Bearer secret" {
 			t.Fatalf("authorization = %q, want bearer token", got)
 		}
-		if got := r.Header.Get("X-WORKCODE"); got != "W12345" {
-			t.Fatalf("X-WORKCODE = %q, want W12345", got)
+		if got := r.Header.Get("USERID"); got != "W12345" {
+			t.Fatalf("USERID = %q, want W12345", got)
+		}
+		if got := r.Header.Get("X-WORKCODE"); got != "" {
+			t.Fatalf("X-WORKCODE = %q, want empty", got)
 		}
 
 		var body map[string]any

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -15,13 +14,14 @@ import (
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/config"
+	ghttp "github.com/fastclaw-ai/fastclaw/internal/httpclient"
 )
 
 const DefaultHTSkillEnvKey = "HTSKILL_TOKEN"
 
 type HTSkillClient struct {
 	cfg    config.HTSkillTokenCfg
-	client *http.Client
+	client *ghttp.Client
 }
 
 func NewHTSkillClient(cfg config.HTSkillTokenCfg) (*HTSkillClient, error) {
@@ -35,7 +35,7 @@ func NewHTSkillClient(cfg config.HTSkillTokenCfg) (*HTSkillClient, error) {
 	}
 	return &HTSkillClient{
 		cfg:    cfg,
-		client: &http.Client{Timeout: 15 * time.Second},
+		client: ghttp.New(ghttp.WithTimeout(15*time.Second), ghttp.WithMaxResponseBytes(1<<20)),
 	}, nil
 }
 
@@ -61,30 +61,25 @@ func (c *HTSkillClient) Token(ctx context.Context, workcode string) (string, err
 	if tokenURL == "" {
 		return "", nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, http.NoBody)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-user-id", workcode)
 	slog.Info("htskill token request",
-		"method", req.Method,
-		"url", req.URL.String(),
+		"method", http.MethodPost,
+		"url", tokenURL,
 		"clientId", c.cfg.ClientID,
 		"xUserID", workcode,
 		"body", "")
-	resp, err := c.client.Do(req)
+	resp, err := c.client.Do(ctx, http.MethodPost, tokenURL, http.NoBody,
+		ghttp.WithHeader("Content-Type", ghttp.ContentTypeJSON),
+		ghttp.WithHeader("X-user-id", workcode),
+	)
 	if err != nil {
 		return "", fmt.Errorf("getHTSkillToken request: %w", err)
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	slog.Info("htskill token response",
 		"status", resp.StatusCode,
-		"bytes", len(body),
-		"body", strings.TrimSpace(string(body)))
+		"bytes", len(resp.Body),
+		"body", resp.BodyString())
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("getHTSkillToken HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return "", fmt.Errorf("getHTSkillToken HTTP %d: %s", resp.StatusCode, resp.BodyString())
 	}
 	var out struct {
 		Code    string `json:"code"`
@@ -94,7 +89,7 @@ func (c *HTSkillClient) Token(ctx context.Context, workcode string) (string, err
 		} `json:"data"`
 		Success bool `json:"success"`
 	}
-	if err := json.Unmarshal(body, &out); err != nil {
+	if err := json.Unmarshal(resp.Body, &out); err != nil {
 		return "", fmt.Errorf("decode getHTSkillToken response: %w", err)
 	}
 	if !out.Success || strings.TrimSpace(out.Code) != "200" {

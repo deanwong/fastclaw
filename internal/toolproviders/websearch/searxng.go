@@ -2,12 +2,12 @@ package websearch
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
+	ghttp "github.com/fastclaw-ai/fastclaw/internal/httpclient"
 	"github.com/fastclaw-ai/fastclaw/internal/toolproviders"
 )
 
@@ -30,22 +30,15 @@ func (s *SearxNG) Execute(ctx context.Context, req toolproviders.Request) (toolp
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/search", nil)
-	if err != nil {
-		return toolproviders.Response{}, err
-	}
-	q := httpReq.URL.Query()
-	q.Set("q", a.Query)
-	q.Set("format", "json")
-	httpReq.URL.RawQuery = q.Encode()
-	// Most SearxNG deployments want a browser-like UA; an empty UA gets 403.
-	httpReq.Header.Set("User-Agent", "fastclaw/1.0")
-
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := ghttp.Do(ctx, http.MethodGet, endpoint+"/search", nil,
+		ghttp.WithQueryParam("q", a.Query),
+		ghttp.WithQueryParam("format", "json"),
+		// Most SearxNG deployments want a browser-like UA; an empty UA gets 403.
+		ghttp.WithHeader("User-Agent", "fastclaw/1.0"),
+	)
 	if err != nil {
 		return toolproviders.Response{}, toolproviders.Retry(fmt.Errorf("searxng request: %w", err))
 	}
-	defer resp.Body.Close()
 	if err := retriableHTTP("searxng", resp); err != nil {
 		return toolproviders.Response{}, err
 	}
@@ -56,7 +49,7 @@ func (s *SearxNG) Execute(ctx context.Context, req toolproviders.Request) (toolp
 			Content string `json:"content"`
 		} `json:"results"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := resp.DecodeJSON(&out); err != nil {
 		return toolproviders.Response{}, fmt.Errorf("searxng decode: %w", err)
 	}
 	limit := a.Count

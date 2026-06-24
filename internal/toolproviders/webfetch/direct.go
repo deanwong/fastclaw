@@ -3,10 +3,10 @@ package webfetch
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
+	ghttp "github.com/fastclaw-ai/fastclaw/internal/httpclient"
 	"github.com/fastclaw-ai/fastclaw/internal/toolproviders"
 )
 
@@ -16,9 +16,9 @@ import (
 // pick any other provider.
 type Direct struct{}
 
-func (Direct) Category() string       { return Category }
-func (Direct) Name() string           { return "direct" }
-func (Direct) CredentialFree() bool   { return true }
+func (Direct) Category() string     { return Category }
+func (Direct) Name() string         { return "direct" }
+func (Direct) CredentialFree() bool { return true }
 
 const (
 	directTimeout   = 30 * time.Second
@@ -33,17 +33,13 @@ func (d *Direct) Execute(ctx context.Context, req toolproviders.Request) (toolpr
 	ctx, cancel := context.WithTimeout(ctx, directTimeout)
 	defer cancel()
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL, nil)
-	if err != nil {
-		return toolproviders.Response{}, err
-	}
-	httpReq.Header.Set("User-Agent", directUserAgent)
-
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := ghttp.Do(ctx, http.MethodGet, a.URL, nil,
+		ghttp.WithHeader("User-Agent", directUserAgent),
+		ghttp.WithMaxBodyBytes(int64(a.MaxLen*3)),
+	)
 	if err != nil {
 		return toolproviders.Response{}, toolproviders.Retry(fmt.Errorf("direct fetch: %w", err))
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		// Promote 429/5xx to retriable so the chain falls through to the
 		// next provider; 4xx config-style errors are surfaced as-is.
@@ -58,10 +54,6 @@ func (d *Direct) Execute(ctx context.Context, req toolproviders.Request) (toolpr
 
 	// Read 3× the cap because HTML is verbose and stripping tags shrinks
 	// it substantially — same heuristic the legacy direct fetcher used.
-	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(a.MaxLen*3)))
-	if err != nil {
-		return toolproviders.Response{}, toolproviders.Retry(fmt.Errorf("direct read: %w", err))
-	}
-	text := truncate(stripHTML(string(body)), a.MaxLen)
+	text := truncate(stripHTML(string(resp.Body)), a.MaxLen)
 	return toolproviders.Response{Text: text}, nil
 }

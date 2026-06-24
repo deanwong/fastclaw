@@ -1,15 +1,13 @@
 package webfetch
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
 
+	ghttp "github.com/fastclaw-ai/fastclaw/internal/httpclient"
 	"github.com/fastclaw-ai/fastclaw/internal/toolproviders"
 )
 
@@ -47,22 +45,18 @@ func (f *Firecrawl) Execute(ctx context.Context, req toolproviders.Request) (too
 		"url":     a.URL,
 		"formats": []string{format},
 	}
-	buf, _ := json.Marshal(body)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, firecrawlURL, bytes.NewReader(buf))
-	if err != nil {
-		return toolproviders.Response{}, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+req.Config.APIKey)
-
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := ghttp.DoJSON(ctx, http.MethodPost, firecrawlURL, body,
+		ghttp.WithHeader("Authorization", "Bearer "+req.Config.APIKey),
+	)
 	if err != nil {
 		return toolproviders.Response{}, toolproviders.Retry(fmt.Errorf("firecrawl request: %w", err))
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		err := fmt.Errorf("firecrawl HTTP %d: %s", resp.StatusCode, string(raw))
+		raw := resp.BodyString()
+		if len(raw) > 512 {
+			raw = raw[:512]
+		}
+		err := fmt.Errorf("firecrawl HTTP %d: %s", resp.StatusCode, raw)
 		switch {
 		case resp.StatusCode == http.StatusTooManyRequests, resp.StatusCode >= 500:
 			return toolproviders.Response{}, toolproviders.Retry(err)
@@ -78,7 +72,7 @@ func (f *Firecrawl) Execute(ctx context.Context, req toolproviders.Request) (too
 		} `json:"data"`
 		Error string `json:"error"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := resp.DecodeJSON(&out); err != nil {
 		return toolproviders.Response{}, fmt.Errorf("firecrawl decode: %w", err)
 	}
 	if !out.Success && out.Error != "" {

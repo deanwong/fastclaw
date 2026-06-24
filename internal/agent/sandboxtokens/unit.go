@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -14,13 +13,14 @@ import (
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/config"
+	ghttp "github.com/fastclaw-ai/fastclaw/internal/httpclient"
 )
 
 const DefaultUnitEnvKey = "AGENTOS_UNIT_TOKEN"
 
 type UnitClient struct {
 	cfg    config.UnitTokenCfg
-	client *http.Client
+	client *ghttp.Client
 }
 
 func NewUnitClient(cfg config.UnitTokenCfg) (*UnitClient, error) {
@@ -48,7 +48,7 @@ func NewUnitClient(cfg config.UnitTokenCfg) (*UnitClient, error) {
 	}
 	return &UnitClient{
 		cfg:    cfg,
-		client: &http.Client{Timeout: 15 * time.Second},
+		client: ghttp.New(ghttp.WithTimeout(15*time.Second), ghttp.WithMaxResponseBytes(1<<20)),
 	}, nil
 }
 
@@ -67,30 +67,26 @@ func (c *UnitClient) Token(ctx context.Context, workcode string) (string, error)
 	if workcode == "" {
 		return "", nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.tokenURL(), nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+c.cfg.ScenarioKey)
-	req.Header.Set("X-External-User-Id", workcode)
+	tokenURL := c.tokenURL()
 	slog.Info("unit token request",
-		"method", req.Method,
-		"url", req.URL.String(),
+		"method", http.MethodPost,
+		"url", tokenURL,
 		"authorization", "Bearer "+c.cfg.ScenarioKey,
 		"externalUserID", workcode,
 		"permissionSetID", c.cfg.PermissionSetID)
-	resp, err := c.client.Do(req)
+	resp, err := c.client.Do(ctx, http.MethodPost, tokenURL, nil,
+		ghttp.WithHeader("Authorization", "Bearer "+c.cfg.ScenarioKey),
+		ghttp.WithHeader("X-External-User-Id", workcode),
+	)
 	if err != nil {
 		return "", fmt.Errorf("getUnitToken request: %w", err)
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	slog.Info("unit token response",
 		"status", resp.StatusCode,
-		"bytes", len(body),
-		"body", strings.TrimSpace(string(body)))
+		"bytes", len(resp.Body),
+		"body", resp.BodyString())
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("getUnitToken HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return "", fmt.Errorf("getUnitToken HTTP %d: %s", resp.StatusCode, resp.BodyString())
 	}
 	var out struct {
 		Code    int    `json:"code"`
@@ -99,7 +95,7 @@ func (c *UnitClient) Token(ctx context.Context, workcode string) (string, error)
 			Token string `json:"token"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(body, &out); err != nil {
+	if err := json.Unmarshal(resp.Body, &out); err != nil {
 		return "", fmt.Errorf("decode getUnitToken response: %w", err)
 	}
 	if out.Code != 0 {

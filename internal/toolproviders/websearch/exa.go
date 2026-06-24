@@ -1,13 +1,12 @@
 package websearch
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
 
+	ghttp "github.com/fastclaw-ai/fastclaw/internal/httpclient"
 	"github.com/fastclaw-ai/fastclaw/internal/toolproviders"
 )
 
@@ -39,19 +38,12 @@ func (e *Exa) Execute(ctx context.Context, req toolproviders.Request) (toolprovi
 		"numResults": a.Count,
 		"type":       mode,
 	}
-	buf, _ := json.Marshal(body)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.exa.ai/search", bytes.NewReader(buf))
-	if err != nil {
-		return toolproviders.Response{}, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("x-api-key", req.Config.APIKey)
-
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := ghttp.DoJSON(ctx, http.MethodPost, "https://api.exa.ai/search", body,
+		ghttp.WithHeader("x-api-key", req.Config.APIKey),
+	)
 	if err != nil {
 		return toolproviders.Response{}, toolproviders.Retry(fmt.Errorf("exa request: %w", err))
 	}
-	defer resp.Body.Close()
 	if err := retriableHTTP("exa", resp); err != nil {
 		return toolproviders.Response{}, err
 	}
@@ -62,7 +54,7 @@ func (e *Exa) Execute(ctx context.Context, req toolproviders.Request) (toolprovi
 			Text  string `json:"text"`
 		} `json:"results"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := resp.DecodeJSON(&out); err != nil {
 		return toolproviders.Response{}, fmt.Errorf("exa decode: %w", err)
 	}
 	items := make([]resultItem, 0, len(out.Results))
