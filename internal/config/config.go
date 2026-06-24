@@ -187,6 +187,7 @@ type UnitTokenCfg struct {
 // sandbox environments for SkillHub runtime calls. Workcode is resolved from
 // the active chatter and sent as X-user-id by the caller.
 type HTSkillTokenCfg struct {
+	Enabled  bool   `json:"enabled,omitempty"`
 	ClientID string `json:"clientId,omitempty"`
 	EnvKey   string `json:"envKey,omitempty"`
 }

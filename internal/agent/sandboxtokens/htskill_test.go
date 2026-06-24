@@ -32,7 +32,7 @@ func TestHTSkillClientToken(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("TALENTS_HUB_SERVER", srv.URL)
 
-	client, err := NewHTSkillClient(config.HTSkillTokenCfg{ClientID: "CLI"})
+	client, err := NewHTSkillClient(config.HTSkillTokenCfg{Enabled: true, ClientID: "CLI"})
 	if err != nil {
 		t.Fatalf("NewHTSkillClient: %v", err)
 	}
@@ -55,7 +55,7 @@ func TestHTSkillClientRequiresAccessToken(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("TALENTS_HUB_SERVER", srv.URL)
 
-	client, err := NewHTSkillClient(config.HTSkillTokenCfg{ClientID: "CLI"})
+	client, err := NewHTSkillClient(config.HTSkillTokenCfg{Enabled: true, ClientID: "CLI"})
 	if err != nil {
 		t.Fatalf("NewHTSkillClient: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestHTSkillClientRequiresAccessToken(t *testing.T) {
 func TestHTSkillClientSkipsWhenServerMissing(t *testing.T) {
 	t.Setenv("TALENTS_HUB_SERVER", "")
 
-	client, err := NewHTSkillClient(config.HTSkillTokenCfg{ClientID: "CLI"})
+	client, err := NewHTSkillClient(config.HTSkillTokenCfg{Enabled: true, ClientID: "CLI"})
 	if err != nil {
 		t.Fatalf("NewHTSkillClient: %v", err)
 	}
@@ -80,12 +80,22 @@ func TestHTSkillClientSkipsWhenServerMissing(t *testing.T) {
 	}
 }
 
-func TestHTSkillClientDisabledWhenClientIDMissing(t *testing.T) {
-	client, err := NewHTSkillClient(config.HTSkillTokenCfg{})
+func TestHTSkillClientDisabledWhenNotEnabled(t *testing.T) {
+	client, err := NewHTSkillClient(config.HTSkillTokenCfg{ClientID: "CLI"})
 	if err != nil {
 		t.Fatalf("NewHTSkillClient: %v", err)
 	}
 	if client != nil {
-		t.Fatal("expected nil client when clientId missing")
+		t.Fatal("expected nil client when htskill token is not enabled")
+	}
+}
+
+func TestHTSkillClientRequiresClientIDWhenEnabled(t *testing.T) {
+	client, err := NewHTSkillClient(config.HTSkillTokenCfg{Enabled: true})
+	if err == nil {
+		t.Fatal("expected missing clientId error")
+	}
+	if client != nil {
+		t.Fatal("expected nil client when clientId is missing")
 	}
 }

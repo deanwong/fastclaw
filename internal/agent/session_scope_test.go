@@ -76,7 +76,7 @@ func TestBindSessionContinuesWhenUnitTokenUnavailable(t *testing.T) {
 func TestBindSessionContinuesWhenHTSkillTokenUnavailable(t *testing.T) {
 	t.Setenv("TALENTS_HUB_SERVER", "http://127.0.0.1:1")
 	pool := &fakeExecutorPool{executor: &fakeExecutor{}}
-	client, err := sandboxtokens.NewHTSkillClient(config.HTSkillTokenCfg{ClientID: "CLI"})
+	client, err := sandboxtokens.NewHTSkillClient(config.HTSkillTokenCfg{Enabled: true, ClientID: "CLI"})
 	if err != nil {
 		t.Fatalf("NewHTSkillClient: %v", err)
 	}

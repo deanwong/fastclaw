@@ -27,8 +27,11 @@ type HTSkillClient struct {
 func NewHTSkillClient(cfg config.HTSkillTokenCfg) (*HTSkillClient, error) {
 	cfg.ClientID = strings.TrimSpace(cfg.ClientID)
 	cfg.EnvKey = strings.TrimSpace(cfg.EnvKey)
-	if cfg.ClientID == "" {
+	if !cfg.Enabled {
 		return nil, nil
+	}
+	if cfg.ClientID == "" {
+		return nil, errors.New("htskill token clientId is required")
 	}
 	if cfg.EnvKey == "" {
 		cfg.EnvKey = DefaultHTSkillEnvKey

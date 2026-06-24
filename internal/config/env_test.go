@@ -91,8 +91,9 @@ func TestLoadEnvAppliesSandboxUnitToken(t *testing.T) {
 	}
 }
 
-func TestLoadEnvAppliesSandboxHTSkillTokenClientID(t *testing.T) {
+func TestLoadEnvAppliesSandboxHTSkillToken(t *testing.T) {
 	t.Setenv("FASTCLAW_SANDBOX_BACKEND", "docker")
+	t.Setenv("FASTCLAW_SANDBOX_HTSKILL_TOKEN_ENABLED", "true")
 	t.Setenv("FASTCLAW_SANDBOX_HTSKILL_CLIENT_ID", "CLI")
 
 	cfg := &Config{}
@@ -100,6 +101,24 @@ func TestLoadEnvAppliesSandboxHTSkillTokenClientID(t *testing.T) {
 
 	if !cfg.Sandbox.Enabled {
 		t.Fatal("sandbox should be enabled by backend env")
+	}
+	if !cfg.Sandbox.HTSkillToken.Enabled {
+		t.Fatal("htskill token should be enabled")
+	}
+	if got := cfg.Sandbox.HTSkillToken.ClientID; got != "CLI" {
+		t.Fatalf("clientId = %q", got)
+	}
+}
+
+func TestLoadEnvDoesNotEnableSandboxHTSkillTokenWithClientIDOnly(t *testing.T) {
+	t.Setenv("FASTCLAW_SANDBOX_BACKEND", "docker")
+	t.Setenv("FASTCLAW_SANDBOX_HTSKILL_CLIENT_ID", "CLI")
+
+	cfg := &Config{}
+	LoadEnv().ApplyToConfig(cfg)
+
+	if cfg.Sandbox.HTSkillToken.Enabled {
+		t.Fatal("htskill token should not be enabled by clientId alone")
 	}
 	if got := cfg.Sandbox.HTSkillToken.ClientID; got != "CLI" {
 		t.Fatalf("clientId = %q", got)
