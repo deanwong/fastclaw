@@ -72,10 +72,6 @@ func (m *dockerRuntimeManager) prepareRuntime(ctx context.Context, view workspac
 	unlock := m.lock(view)
 	defer unlock()
 
-	if err := m.resolver.ensureParents(view); err != nil {
-		return "", 0, err
-	}
-
 	backend, err := m.workspaceBackend()
 	if err != nil {
 		return "", 0, err
@@ -84,8 +80,28 @@ func (m *dockerRuntimeManager) prepareRuntime(ctx context.Context, view workspac
 	if err != nil {
 		return "", 0, err
 	}
+	if runtimeView.Mode == workspace2.RuntimeViewDirect {
+		if runtimeView.Workdir != "" {
+			if err := os.MkdirAll(filepath.Join(runtimeView.Root, filepath.FromSlash(runtimeView.Workdir)), 0o755); err != nil {
+				return "", 0, err
+			}
+		} else if err := os.MkdirAll(runtimeView.Root, 0o755); err != nil {
+			return "", 0, err
+		}
+		logx.Debug(ctx, "docker runtime prepare direct view",
+			"view_kind", view.Kind,
+			"agent", view.AgentID,
+			"project", view.ProjectID,
+			"session", view.SessionID,
+			"runtime_root", runtimeView.Root,
+			"revision", runtimeView.Revision)
+		return runtimeView.Root, runtimeView.Revision, nil
+	}
 	if runtimeView.Mode != workspace2.RuntimeViewMaterialized {
-		return "", 0, fmt.Errorf("docker runtime view mode %q is not supported in phase 1", runtimeView.Mode)
+		return "", 0, fmt.Errorf("docker runtime view mode %q is not supported", runtimeView.Mode)
+	}
+	if err := m.resolver.ensureParents(view); err != nil {
+		return "", 0, err
 	}
 	revision := runtimeView.Revision
 	rev := workspace2.ViewRevision{ViewRef: view, Revision: revision, Watermark: runtimeView.Watermark}
@@ -115,6 +131,13 @@ func (m *dockerRuntimeManager) reconcileIfStale(ctx context.Context, view worksp
 	if err != nil {
 		return err
 	}
+	runtimeView, err := backend.RuntimeView(ctx, view)
+	if err != nil {
+		return err
+	}
+	if runtimeView.Mode == workspace2.RuntimeViewDirect {
+		return nil
+	}
 	rev, err := backend.CurrentViewRevision(ctx, view.AgentID, view.ProjectID, view.SessionID)
 	if err != nil {
 		return err
@@ -131,12 +154,8 @@ func (m *dockerRuntimeManager) reconcileIfStale(ctx context.Context, view worksp
 	if state != nil && state.LastCatalogRevision == rev.Revision {
 		return nil
 	}
-	runtimeView, err := backend.RuntimeView(ctx, view)
-	if err != nil {
-		return err
-	}
 	if runtimeView.Mode != workspace2.RuntimeViewMaterialized {
-		return fmt.Errorf("docker runtime view mode %q is not supported in phase 1", runtimeView.Mode)
+		return fmt.Errorf("docker runtime view mode %q is not supported", runtimeView.Mode)
 	}
 	revision := runtimeView.Revision
 	runtimeRoot := m.resolver.runtimeRoot(view)
@@ -162,6 +181,9 @@ func (m *dockerRuntimeManager) tombstoneFor(agentID, projectID, sessionID, path 
 		return dockerRuntimeFileState{}, false, nil
 	}
 	view := m.runtimeView(agentID, projectID, sessionID)
+	if m.isDirectRuntimeView(context.Background(), view) {
+		return dockerRuntimeFileState{}, false, nil
+	}
 	unlock := m.lock(view)
 	defer unlock()
 	statePath := m.resolver.runtimeStatePath(view)
@@ -191,6 +213,9 @@ func (m *dockerRuntimeManager) markUsed(agentID, projectID, sessionID string, wh
 		return nil
 	}
 	view := m.runtimeView(agentID, projectID, sessionID)
+	if m.isDirectRuntimeView(context.Background(), view) {
+		return nil
+	}
 	unlock := m.lock(view)
 	defer unlock()
 	return updateDockerRuntimeState(m.resolver.runtimeStatePath(view), func(state *dockerRuntimeState) {
@@ -203,6 +228,9 @@ func (m *dockerRuntimeManager) markSnapshotSync(agentID, projectID, sessionID st
 		return nil
 	}
 	view := m.runtimeView(agentID, projectID, sessionID)
+	if m.isDirectRuntimeView(context.Background(), view) {
+		return nil
+	}
 	unlock := m.lock(view)
 	defer unlock()
 	return updateDockerRuntimeState(m.resolver.runtimeStatePath(view), func(state *dockerRuntimeState) {
@@ -220,6 +248,9 @@ func (m *dockerRuntimeManager) runtimeFileNeedsCatalogUpload(agentID, projectID,
 		return false, nil
 	}
 	view := m.runtimeView(agentID, projectID, sessionID)
+	if m.isDirectRuntimeView(context.Background(), view) {
+		return false, nil
+	}
 	unlock := m.lock(view)
 	defer unlock()
 
@@ -253,6 +284,9 @@ func (m *dockerRuntimeManager) markCatalogSynced(agentID, projectID, sessionID, 
 		return nil
 	}
 	view := m.runtimeView(agentID, projectID, sessionID)
+	if m.isDirectRuntimeView(context.Background(), view) {
+		return nil
+	}
 	unlock := m.lock(view)
 	defer unlock()
 
@@ -314,6 +348,9 @@ func (m *dockerRuntimeManager) noteSandboxWrite(agentID, projectID, sessionID, p
 		return nil
 	}
 	view := m.runtimeView(agentID, projectID, sessionID)
+	if m.isDirectRuntimeView(context.Background(), view) {
+		return nil
+	}
 	unlock := m.lock(view)
 	defer unlock()
 	statePath := m.resolver.runtimeStatePath(view)
@@ -354,6 +391,9 @@ func (m *dockerRuntimeManager) removeRuntimePath(agentID, projectID, sessionID, 
 		return nil
 	}
 	view := m.runtimeView(agentID, projectID, sessionID)
+	if m.isDirectRuntimeView(context.Background(), view) {
+		return nil
+	}
 	unlock := m.lock(view)
 	defer unlock()
 	statePath := m.resolver.runtimeStatePath(view)
@@ -373,6 +413,9 @@ func (m *dockerRuntimeManager) clearTombstonesMissingFromSnapshot(agentID, proje
 		return nil
 	}
 	view := m.runtimeView(agentID, projectID, sessionID)
+	if m.isDirectRuntimeView(context.Background(), view) {
+		return nil
+	}
 	unlock := m.lock(view)
 	defer unlock()
 
@@ -404,6 +447,9 @@ func (m *dockerRuntimeManager) cleanupRuntime(agentID, projectID, sessionID stri
 		return nil
 	}
 	view := m.runtimeView(agentID, projectID, sessionID)
+	if m.isDirectRuntimeView(context.Background(), view) {
+		return nil
+	}
 	unlock := m.lock(view)
 	defer unlock()
 

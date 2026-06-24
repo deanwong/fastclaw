@@ -306,6 +306,74 @@ func TestHandleAgentFileReadsDoubleEscapedChineseLogicalPath(t *testing.T) {
 	}
 }
 
+func TestHandleAgentFileServesUniqueSessionFileWithoutQueryScope(t *testing.T) {
+	ctx := context.Background()
+	s, st := newWorkspaceScopeTestServer(t, ctx)
+
+	const (
+		ownerID = "u-owner"
+		agentID = "agt-owner"
+		session = "s-store"
+	)
+	saveWorkspaceScopeAgent(t, ctx, st, agentID, ownerID)
+	rt, err := workspace.NewRuntime(st, workspace.NewLocalBlobStore(filepath.Join(t.TempDir(), "blobs")), filepath.Join(t.TempDir(), "materialized"))
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	t.Cleanup(rt.Close)
+	s.SetWorkspace(rt)
+	if err := rt.Store.Put(ctx, agentID, "", session, "Huatai_Securities_Introduction.txt", strings.NewReader("ok"), 2, "text/plain"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/agents/"+agentID+"/files/Huatai_Securities_Introduction.txt", nil)
+	req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{UserID: ownerID, Role: users.RoleUser, AuthMethod: "session"}))
+	req.SetPathValue("id", agentID)
+	req.SetPathValue("path", "Huatai_Securities_Introduction.txt")
+	rr := httptest.NewRecorder()
+
+	s.handleAgentFile(rr, req)
+
+	if rr.Code != http.StatusOK || rr.Body.String() != "ok" {
+		t.Fatalf("status/body = %d/%q, want 200/ok", rr.Code, rr.Body.String())
+	}
+}
+
+func TestHandleAgentFileDoesNotGuessAmbiguousSessionFileWithoutQueryScope(t *testing.T) {
+	ctx := context.Background()
+	s, st := newWorkspaceScopeTestServer(t, ctx)
+
+	const (
+		ownerID = "u-owner"
+		agentID = "agt-owner"
+	)
+	saveWorkspaceScopeAgent(t, ctx, st, agentID, ownerID)
+	rt, err := workspace.NewRuntime(st, workspace.NewLocalBlobStore(filepath.Join(t.TempDir(), "blobs")), filepath.Join(t.TempDir(), "materialized"))
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	t.Cleanup(rt.Close)
+	s.SetWorkspace(rt)
+	if err := rt.Store.Put(ctx, agentID, "", "s-one", "same.txt", strings.NewReader("one"), 3, "text/plain"); err != nil {
+		t.Fatalf("Put one: %v", err)
+	}
+	if err := rt.Store.Put(ctx, agentID, "", "s-two", "same.txt", strings.NewReader("two"), 3, "text/plain"); err != nil {
+		t.Fatalf("Put two: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/agents/"+agentID+"/files/same.txt", nil)
+	req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{UserID: ownerID, Role: users.RoleUser, AuthMethod: "session"}))
+	req.SetPathValue("id", agentID)
+	req.SetPathValue("path", "same.txt")
+	rr := httptest.NewRecorder()
+
+	s.handleAgentFile(rr, req)
+
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, body = %s, want 404", rr.Code, rr.Body.String())
+	}
+}
+
 func TestHandleAgentFileUploadAllowsReadableChatterSession(t *testing.T) {
 	ctx := context.Background()
 	s, st := newWorkspaceScopeTestServer(t, ctx)

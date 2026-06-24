@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 	workspace2 "github.com/fastclaw-ai/fastclaw/internal/workspace"
@@ -122,6 +124,50 @@ func TestDockerRuntimeManagerCleanupRemovesRuntimeAndState(t *testing.T) {
 	}
 	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
 		t.Fatalf("expected runtime state removed, stat err=%v", err)
+	}
+}
+
+func TestDockerRuntimeManagerDirectViewSkipsRuntimeStateAndCleanup(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	t.Setenv(envFastclawWorkspaceRuntimeRoot, filepath.Join(root, "runtime"))
+
+	directRoot := filepath.Join(root, "directfs")
+	ws, err := workspace2.NewDirectFSStore(directRoot)
+	if err != nil {
+		t.Fatalf("NewDirectFSStore: %v", err)
+	}
+	if err := ws.Put(ctx, "agt", "proj", "chat-existing", "note.txt", strings.NewReader("direct"), int64(len("direct")), "text/plain"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	rt := &workspace2.WorkspaceRuntime{
+		Store:   ws,
+		Backend: ws,
+	}
+	mgr := newDockerRuntimeManager(root, rt)
+	view := workspace2.ViewRef{Kind: workspace2.ViewKindProjectTree, AgentID: "agt", ProjectID: "proj", SessionID: "chat-existing"}
+
+	runtimeRoot, _, err := mgr.prepareRuntime(ctx, view)
+	if err != nil {
+		t.Fatalf("prepareRuntime: %v", err)
+	}
+	if runtimeRoot != filepath.Join(directRoot, "agents", "agt", "projects", "proj") {
+		t.Fatalf("runtimeRoot = %q, want direct project root", runtimeRoot)
+	}
+	if _, err := os.Stat(filepath.Join(runtimeRoot, "chat-existing", "note.txt")); err != nil {
+		t.Fatalf("direct runtime file missing: %v", err)
+	}
+	if err := mgr.markUsed("agt", "proj", "chat-existing", time.Now()); err != nil {
+		t.Fatalf("markUsed: %v", err)
+	}
+	if _, err := os.Stat(mgr.resolver.runtimeStatePath(view)); !os.IsNotExist(err) {
+		t.Fatalf("direct runtime state path err = %v, want not exist", err)
+	}
+	if err := mgr.cleanupRuntime("agt", "proj", "chat-existing"); err != nil {
+		t.Fatalf("cleanupRuntime: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(runtimeRoot, "chat-existing", "note.txt")); err != nil {
+		t.Fatalf("direct runtime cleanup removed authoritative file: %v", err)
 	}
 }
 

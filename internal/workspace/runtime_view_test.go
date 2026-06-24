@@ -58,9 +58,79 @@ func TestNewRuntimeFromConfigPhase1StoreSelection(t *testing.T) {
 	}
 	rt.Close()
 
+	directRoot := filepath.Join(root, "directfs")
+	directRT, err := NewRuntimeFromConfig(ctx, db, config.WorkspaceStoreCfg{Type: "directfs", Root: directRoot}, config.ObjectStoreCfg{}, root)
+	if err != nil {
+		t.Fatalf("NewRuntimeFromConfig(directfs): %v", err)
+	}
+	if directRT.Backend == nil || directRT.Backend.BackendName() != "directfs" {
+		t.Fatalf("unexpected directfs backend: %#v", directRT.Backend)
+	}
+	if directRT.Files != nil || directRT.Materializer != nil {
+		t.Fatalf("directfs should not construct catalog runtime components: files=%#v materializer=%#v", directRT.Files, directRT.Materializer)
+	}
+	directRT.Close()
+
 	_, err = NewRuntimeFromConfig(ctx, db, config.WorkspaceStoreCfg{Type: "directfs"}, config.ObjectStoreCfg{}, root)
-	if err == nil || !strings.Contains(err.Error(), "not implemented") {
-		t.Fatalf("NewRuntimeFromConfig(directfs) error = %v, want not implemented", err)
+	if err == nil || !strings.Contains(err.Error(), "root") {
+		t.Fatalf("NewRuntimeFromConfig(directfs without root) error = %v, want root error", err)
+	}
+}
+
+func TestDirectFSRuntimeViewReturnsDirectView(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	ws, err := NewDirectFSStore(filepath.Join(root, "directfs"))
+	if err != nil {
+		t.Fatalf("NewDirectFSStore: %v", err)
+	}
+	if err := ws.Put(ctx, "agt", "proj", "chat-existing", "note.txt", strings.NewReader("v1"), 2, "text/plain"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	view := ViewRef{Kind: ViewKindProjectTree, AgentID: "agt", ProjectID: "proj", SessionID: "chat-existing"}
+	rv, err := ws.RuntimeView(ctx, view)
+	if err != nil {
+		t.Fatalf("RuntimeView: %v", err)
+	}
+	if rv.Mode != RuntimeViewDirect {
+		t.Fatalf("RuntimeView mode = %q want %q", rv.Mode, RuntimeViewDirect)
+	}
+	if rv.Workdir != "chat-existing" {
+		t.Fatalf("RuntimeView workdir = %q want chat-existing", rv.Workdir)
+	}
+	if _, err := os.Stat(filepath.Join(rv.Root, "chat-existing", "note.txt")); err != nil {
+		t.Fatalf("direct project session file missing: %v", err)
+	}
+	if rv.Revision == 0 {
+		t.Fatalf("RuntimeView revision = 0, want opaque non-zero token")
+	}
+}
+
+func TestDirectFSRuntimeViewUsesEncodedWorkdir(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	ws, err := NewDirectFSStore(filepath.Join(root, "directfs"))
+	if err != nil {
+		t.Fatalf("NewDirectFSStore: %v", err)
+	}
+	sessionID := "chat/中文"
+	if err := ws.Put(ctx, "agt", "proj", sessionID, "note.txt", strings.NewReader("v1"), 2, "text/plain"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	view := ViewRef{Kind: ViewKindProjectTree, AgentID: "agt", ProjectID: "proj", SessionID: sessionID}
+	rv, err := ws.RuntimeView(ctx, view)
+	if err != nil {
+		t.Fatalf("RuntimeView: %v", err)
+	}
+	wantWorkdir := directFSEncodeSegment(sessionID)
+	if rv.Workdir != wantWorkdir {
+		t.Fatalf("RuntimeView workdir = %q want encoded %q", rv.Workdir, wantWorkdir)
+	}
+	if _, err := os.Stat(filepath.Join(rv.Root, wantWorkdir, "note.txt")); err != nil {
+		t.Fatalf("direct encoded project session file missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(rv.Root, sessionID, "note.txt")); !os.IsNotExist(err) {
+		t.Fatalf("raw session path stat err = %v, want not exist", err)
 	}
 }
 

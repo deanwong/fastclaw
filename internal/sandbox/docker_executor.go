@@ -342,14 +342,21 @@ func (p *DockerExecutorPool) Get(ctx context.Context, agentID, projectID, sessio
 		return nil, fmt.Errorf("prepare docker runtime: %w", err)
 	}
 	workspace = root
+	runtimeWorkdir := ""
+	if projectID != "" && sessionID != "" {
+		runtimeWorkdir, err = p.runtime.runtimeWorkdir(ctx, view)
+		if err != nil {
+			return nil, fmt.Errorf("resolve docker runtime workdir: %w", err)
+		}
+	}
 	switch {
 	case projectID != "" && sessionID != "":
-		workdir = "/workspace/" + sessionID
+		workdir = "/workspace/" + runtimeWorkdir
 	case projectID != "":
 	case sessionID != "":
 	}
 	if projectID != "" && sessionID != "" {
-		if err := os.MkdirAll(filepath.Join(workspace, sessionID), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(workspace, runtimeWorkdir), 0o755); err != nil {
 			return nil, fmt.Errorf("create chat workspace subdir: %w", err)
 		}
 	}

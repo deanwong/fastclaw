@@ -352,7 +352,14 @@ func NewRuntimeFromConfig(
 		materializedRoot := filepath.Join(homeDir, "workspace-materialized")
 		return NewRuntime(st, blobStore, materializedRoot)
 	case "directfs":
-		return nil, fmt.Errorf("workspace store type %q is not implemented in phase 1", cfg.Type)
+		backend, err := NewDirectFSStore(cfg.Root)
+		if err != nil {
+			return nil, fmt.Errorf("open directfs workspace store: %w", err)
+		}
+		return &WorkspaceRuntime{
+			Backend: backend,
+			Store:   backend,
+		}, nil
 	default:
 		return nil, fmt.Errorf("unsupported workspace store type %q", cfg.Type)
 	}

@@ -1283,6 +1283,20 @@ func (s *Server) handleAgentFile(w http.ResponseWriter, r *http.Request) {
 				firstErr = err
 			}
 		}
+		if view.Kind == workspace.ViewKindAgentTree {
+			for _, candidate := range fileIDs {
+				rc, displayName, err := s.openUniqueAgentTreeLogicalFile(r.Context(), view, candidate)
+				if err == nil {
+					defer rc.Close()
+					setFileResponseHeaders(w, r, displayName)
+					_, _ = io.Copy(w, rc)
+					return
+				}
+				if !errors.Is(err, workspace.ErrNotFound) {
+					firstErr = err
+				}
+			}
+		}
 		if s.workspace.Files != nil {
 			for _, candidate := range fileIDs {
 				file, rc, err := s.workspace.Files.OpenFile(r.Context(), candidate)

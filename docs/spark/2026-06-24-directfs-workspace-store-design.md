@@ -4,7 +4,30 @@ Author: wwj
 
 ## Status
 
-Draft written for review before implementation.
+Phase 1 abstraction is implemented. Phase 2 DirectFS backend is implemented in
+code with focused unit coverage; broader end-to-end deployment validation is
+still required before treating `directfs` as production default.
+
+Implemented Phase 2 scope:
+
+- `DirectFSStore` implements `workspace.Store` and `WorkspaceBackend`.
+- `FASTCLAW_WORKSPACE_STORE_TYPE=directfs` is wired through
+  `NewRuntimeFromConfig`.
+- DirectFS mode does not construct `FileService`, `BlobStore`,
+  `Materializer`, or the snapshot worker.
+- DirectFS metadata and bytes live under `FASTCLAW_WORKSPACE_STORE_ROOT`.
+- DirectFS tests assert that workspace catalog tables stay empty for DirectFS
+  file writes.
+- Docker runtime accepts `RuntimeViewDirect`, bind-mounts the authoritative
+  DirectFS tree, skips materialized reconciliation, and does not delete
+  authoritative DirectFS files through workspace-runtime cleanup.
+
+Still requiring end-to-end validation:
+
+- full setup UI upload/download paths against a deployed DirectFS root
+- skill install/upload/publish/hydrate/delete flows against DirectFS
+- remote sandbox bundle/sync behavior against DirectFS
+- real Docker exec smoke with a mounted shared filesystem
 
 ## Context
 
@@ -483,7 +506,8 @@ func NewRuntimeFromConfig(
 Phase 1 factory behavior:
 
 - empty store type or `catalog`: construct the existing catalog runtime.
-- `directfs`: return a clear "not implemented" startup error.
+- `directfs`: phase 1 originally returned a clear "not implemented" startup
+  error; phase 2 now constructs `DirectFSStore`.
 - any other value: fail startup with a clear validation error.
 
 Keep `NewRuntime(...)` as a catalog-only compatibility wrapper until all tests
@@ -976,6 +1000,9 @@ Add DirectFS implementation files under `internal/workspace` with generic
 names:
 
 - `directfs_store.go`
+- `directfs_resolve.go`
+- `directfs_list.go`
+- `directfs_scope.go`
 - `directfs_paths.go`
 - `directfs_lock.go`
 - `directfs_revision.go`

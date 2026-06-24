@@ -243,3 +243,31 @@ func (s *Server) openWorkspaceFile(ctx context.Context, view workspace.ViewRef, 
 	}
 	return rc, path.Base(logicalPathForWorkspaceObject(view, p)), nil
 }
+
+func (s *Server) openUniqueAgentTreeLogicalFile(ctx context.Context, view workspace.ViewRef, p string) (io.ReadCloser, string, error) {
+	if s.workspace == nil || s.workspace.Store == nil || view.Kind != workspace.ViewKindAgentTree {
+		return nil, "", workspace.ErrNotFound
+	}
+	logicalPath := strings.Trim(strings.TrimSpace(path.Clean("/"+p)), "/")
+	if logicalPath == "" || strings.Contains(logicalPath, "/") {
+		return nil, "", workspace.ErrNotFound
+	}
+	files, err := s.workspace.Store.List(ctx, view.AgentID, "", "")
+	if err != nil {
+		return nil, "", err
+	}
+	var match string
+	for _, file := range files {
+		if logicalPathForWorkspaceObject(view, file.Path) != logicalPath {
+			continue
+		}
+		if match != "" && match != file.Path {
+			return nil, "", workspace.ErrNotFound
+		}
+		match = file.Path
+	}
+	if match == "" {
+		return nil, "", workspace.ErrNotFound
+	}
+	return s.openWorkspaceFile(ctx, view, match)
+}

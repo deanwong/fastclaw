@@ -25,6 +25,17 @@ func TestCatalogBackedStoreContract(t *testing.T) {
 	})
 }
 
+func TestDirectFSStoreContract(t *testing.T) {
+	runWorkspaceStoreContract(t, func(t *testing.T) Store {
+		t.Helper()
+		ws, err := NewDirectFSStore(filepath.Join(t.TempDir(), "directfs"))
+		if err != nil {
+			t.Fatalf("NewDirectFSStore: %v", err)
+		}
+		return ws
+	})
+}
+
 func runWorkspaceStoreContract(t *testing.T, newStore func(t *testing.T) Store) {
 	t.Helper()
 
