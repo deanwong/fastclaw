@@ -1433,6 +1433,7 @@ export function ChatScreen() {
             pendingPlanId={pendingPlanId}
             copiedId={copiedId}
             sending={sending}
+            streamingMsgId={streamingMsgId}
             fileScope={fileScope}
             formatTime={formatTimeFormatted}
             heroTitle={heroTitle}
