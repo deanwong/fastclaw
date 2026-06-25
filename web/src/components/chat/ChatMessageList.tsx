@@ -214,6 +214,8 @@ export const ChatMessageList = memo(function ChatMessageList({
   const initPendingRef = useRef(false);
   const initTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+
+
   // Expose the Virtuoso handle to the parent so it can scroll-to-bottom
   // imperatively (e.g. on new-chat, keyboard shortcut).
   const handleRef = useCallback(
@@ -235,6 +237,14 @@ export const ChatMessageList = memo(function ChatMessageList({
 
   // Sending indicator appended after the last real item
   const allItems = useMemo<RenderItem[]>(() => items, [items]);
+
+  // Synchronously hide the list if we are about to render a new session's
+  // history for the first time. This prevents the list from flashing visibly
+  // for 1 frame before the useEffect below runs to hide it.
+  const needsInitHide = !isLoading && !error && !isEmpty && allItems.length > 1 && !sending && initSessionRef.current !== sessionId;
+  if (needsInitHide && listVisible) {
+    setListVisible(false);
+  }
 
   const scrollToBottomNow = useCallback(() => {
     virtuosoRef.current?.scrollToIndex({
@@ -484,10 +494,11 @@ export const ChatMessageList = memo(function ChatMessageList({
           <DotSpinner className="h-10 w-10 text-muted-foreground/50" />
         </div>
       )}
-      <div style={{ height: "100%", visibility: listVisible ? "visible" : "hidden" }}>
+      <div style={{ height: "100%", opacity: listVisible ? 1 : 0, pointerEvents: listVisible ? "auto" : "none", transition: "opacity 0.15s ease-out" }}>
     <Virtuoso
       ref={handleRef}
       data={allItems}
+      computeItemKey={(index, item) => item.key}
       itemContent={itemContent}
       /**
        * followOutput: keep the list pinned to the bottom while new items
@@ -564,9 +575,10 @@ export const ChatMessageList = memo(function ChatMessageList({
       }}
       style={{ height: "100%" }}
       // Padding is handled inside each bubble (px-4).
-      increaseViewportBy={{ top: 600, bottom: 600 }}
+      increaseViewportBy={{ top: 800, bottom: 800 }}
+      defaultItemHeight={80}
       // Start at bottom on initial mount (history already loaded).
-      initialTopMostItemIndex={{ index: "LAST" }}
+      initialTopMostItemIndex={{ index: "LAST", align: "end" }}
     />
       </div>
     </div>
