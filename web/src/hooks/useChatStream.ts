@@ -292,20 +292,15 @@ export function useChatStream({
             // Metadata-only events (no content) still go through so
             // a forced-final-delivery retro-stamp lands.
             if (sInternal.streamingMsgId && content) {
-              const id = sInternal.streamingMsgId;
-              chatSessionStore.setStreamingMsgId(sid, null);
+              // POST stream is actively rendering this turn via content_delta
+              // into the streaming bubble. Just claim the seq so the POST
+              // stream's trailing `content` event dedupes — leave the bubble
+              // and streamingMsgId alone. Replacing the bubble with the full
+              // text here while in-flight deltas are still arriving causes a
+              // "flash" (partial → full text in one frame) and can produce
+              // duplicate bubbles from any remaining deltas that run after
+              // streamingMsgId was cleared.
               claim();
-              chatSessionStore.updateMessages(sid, (prev) => {
-                const idx = prev.findIndex((m) => m.id === id);
-                if (idx < 0) return prev;
-                const updated = [...prev];
-                updated[idx] = {
-                  ...updated[idx],
-                  content,
-                  metadata: meta ? { ...updated[idx].metadata, ...meta } : updated[idx].metadata,
-                };
-                return updated;
-              });
               break;
             }
             claim();

@@ -264,7 +264,11 @@ export const ChatMessageList = memo(function ChatMessageList({
     lastSessionIdRef.current = sessionId;
     return scheduleScrollToBottom(sessionChanged || stickToBottomRef.current);
   }, [
-    allItems.length,
+    // Use `allItems` (not `allItems.length`) so this effect fires on every
+    // content change during streaming, not just when items are added/removed.
+    // Without this, streaming content_delta events grow an existing bubble's
+    // height but never trigger a scroll, leaving the viewport stuck.
+    allItems,
     error,
     isEmpty,
     isLoading,
@@ -445,6 +449,9 @@ export const ChatMessageList = memo(function ChatMessageList({
         // the distracting scroll animation.
         return stickToBottomRef.current ? "auto" : false;
       }}
+      // Give a generous threshold so minor content-height growth during
+      // streaming does not falsely report "not at bottom" and unpin auto-scroll.
+      atBottomThreshold={300}
       atBottomStateChange={(atBottom) => {
         stickToBottomRef.current = atBottom;
       }}

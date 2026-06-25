@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useRef, useCallback, useMemo } from "react";
+import { useEffect, useState, useRef, useCallback, useMemo, type ReactNode, type UIEvent } from "react";
 import { chatSessionStore } from "@/lib/chat-session-store";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { useAgentIdFromURL } from "@/hooks/use-agent-id";
@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import {
   fileUrl, getChatTodo, listAgentFiles, listProjects,
   sendChatStream, steerChat, uploadAgentFiles,
-  type ChatStreamEvent, type SkillInfo, type ToolResultMetadata,
+  type ChatStreamEvent, type SkillInfo, type ToolResultMetadata, type WorkspaceFile,
 } from "@/lib/api";
 import { apiURL, appPath, routePath } from "@/lib/base-path";
 import { terminationMetadataFromEventData } from "@/lib/turn-termination";
@@ -25,10 +25,11 @@ import {
   parseAgentRoute, generateSessionId, isPendingPlanContent,
   applyTerminationMetadataToMessages, SPLIT_MARKER,
   shouldSurfaceWorkspaceFile, dedupeProducedFiles, hydrateProducedFileIDs,
-  parseWrittenSize,
+  parseWrittenSize, stripWorkspaceScopePrefix,
 } from "@/components/chat/utils";
 import { WorkspacePanel } from "@/components/chat/WorkspacePanel";
 import { SlashMenu, BUILTIN_COMMANDS, type SlashItem } from "@/components/chat/SlashMenu";
+import { FileMentionMenu, type FileMentionItem } from "@/components/chat/FileMentionMenu";
 import { TodoPanel } from "@/components/chat/TodoPanel";
 import { ChatHeaderTitle } from "@/components/chat/ChatHeaderTitle";
 import { ChatMessageList } from "@/components/chat/ChatMessageList";
@@ -59,6 +60,36 @@ function formatTimeCached(locale: string, ts: number): string {
     _timeCache.set(ts, s);
   }
   return s;
+}
+
+const COMPOSER_FILE_MENTION_RE = /(@(?:\/workspace\/|workspace\/)[^\s<>{}\[\]()"']+)/g;
+
+function renderComposerMentionText(value: string): ReactNode[] {
+  if (!value) return [];
+  const nodes: ReactNode[] = [];
+  let lastIndex = 0;
+  for (const match of value.matchAll(COMPOSER_FILE_MENTION_RE)) {
+    const index = match.index ?? 0;
+    if (index > lastIndex) {
+      nodes.push(value.slice(lastIndex, index));
+    }
+    nodes.push(
+      <span
+        key={`mention-${index}`}
+        className="rounded-sm bg-sky-500/15 text-sky-700 dark:text-sky-300"
+      >
+        {match[0]}
+      </span>,
+    );
+    lastIndex = index + match[0].length;
+  }
+  if (lastIndex < value.length) {
+    nodes.push(value.slice(lastIndex));
+  }
+  if (value.endsWith("\n")) {
+    nodes.push(<br key="trailing-line" />);
+  }
+  return nodes;
 }
 
 export function ChatScreen() {
@@ -113,6 +144,7 @@ export function ChatScreen() {
   const stickToBottomRef = useRef(true);
   const virtuosoHandleRef = useRef<VirtuosoHandle | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const composerMentionMirrorRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const skillMenuRef = useRef<HTMLDivElement>(null);
   const skillMenuTriggerRef = useRef<HTMLButtonElement>(null);
@@ -192,6 +224,23 @@ export function ChatScreen() {
   const [slashOpen, setSlashOpen] = useState(false);
   const [slashQuery, setSlashQuery] = useState("");
   const [slashIndex, setSlashIndex] = useState(0);
+  const [fileMentionOpen, setFileMentionOpen] = useState(false);
+  const [fileMentionQuery, setFileMentionQuery] = useState("");
+  const [fileMentionIndex, setFileMentionIndex] = useState(0);
+  const [fileMentionFiles, setFileMentionFiles] = useState<WorkspaceFile[]>([]);
+  const [fileMentionLoading, setFileMentionLoading] = useState(false);
+
+  const syncComposerMentionMirror = useCallback((e: UIEvent<HTMLTextAreaElement>) => {
+    if (!composerMentionMirrorRef.current) return;
+    composerMentionMirrorRef.current.scrollTop = e.currentTarget.scrollTop;
+    composerMentionMirrorRef.current.scrollLeft = e.currentTarget.scrollLeft;
+  }, []);
+
+  const closeFileMention = useCallback(() => {
+    setFileMentionOpen(false);
+    setFileMentionQuery("");
+    setFileMentionIndex(0);
+  }, []);
 
   const closeSkillMenu = useCallback(() => {
     setSkillMenuOpen(false);
@@ -200,13 +249,14 @@ export function ChatScreen() {
 
   const toggleSkillMenu = useCallback(() => {
     setSlashOpen(false);
+    closeFileMention();
     if (skillMenuOpen) {
       closeSkillMenu();
       return;
     }
     setSkillQuery("");
     setSkillMenuOpen(true);
-  }, [closeSkillMenu, skillMenuOpen]);
+  }, [closeFileMention, closeSkillMenu, skillMenuOpen]);
 
   useEffect(() => {
     if (!skillMenuOpen) return;
@@ -233,7 +283,8 @@ export function ChatScreen() {
     setAttachments([]);
     setSelectedSkills([]);
     closeSkillMenu();
-  }, [selectedAgent, sessionId, closeSkillMenu]);
+    closeFileMention();
+  }, [selectedAgent, sessionId, closeFileMention, closeSkillMenu]);
 
   const lastSessionRef = useRef(sessionId);
   useEffect(() => {
@@ -241,7 +292,8 @@ export function ChatScreen() {
     lastSessionRef.current = sessionId;
     setSelectedSkills([]);
     closeSkillMenu();
-  }, [sessionId, closeSkillMenu]);
+    closeFileMention();
+  }, [sessionId, closeFileMention, closeSkillMenu]);
 
   // Resolve project name for the hero title when the URL points at a
   // project's empty new-chat state. Cheap enough to do via listProjects
@@ -279,6 +331,13 @@ export function ChatScreen() {
     return { start: caret - match[2].length - 1, query: match[2] };
   };
 
+  const fileMentionContext = (value: string, caret: number): { start: number; query: string } | null => {
+    const before = value.slice(0, caret);
+    const match = /(^|\s)@([^\s@]*)$/.exec(before);
+    if (!match) return null;
+    return { start: caret - match[2].length - 1, query: match[2] };
+  };
+
   // Merged command + skill list for the slash menu. Commands first so
   // built-ins are easy to find; query matches both name and description.
   // Cap at 8 to keep the popover from outgrowing the composer.
@@ -296,6 +355,64 @@ export function ChatScreen() {
     return [...cmds, ...sks].slice(0, 8);
   }, [slashOpen, slashQuery, skills]);
 
+  const filteredFileMentionItems = useMemo((): FileMentionItem[] => {
+    if (!fileMentionOpen) return [];
+    const q = fileMentionQuery.toLowerCase().replace(/^\/?workspace\//, "").replace(/^\//, "");
+    return fileMentionFiles
+      .map((file) => {
+        const label = stripWorkspaceScopePrefix(file.path);
+        const name = label.split("/").pop() || label;
+        const labelLower = label.toLowerCase();
+        const nameLower = name.toLowerCase();
+        let score = 0;
+        if (q) {
+          if (nameLower.startsWith(q)) score = 1;
+          else if (labelLower.startsWith(q)) score = 2;
+          else if (nameLower.includes(q)) score = 3;
+          else if (labelLower.includes(q)) score = 4;
+          else return null;
+        }
+        return { item: { file, label }, score };
+      })
+      .filter((entry): entry is { item: FileMentionItem; score: number } => !!entry)
+      .sort((a, b) => a.score - b.score || a.item.label.localeCompare(b.item.label))
+      .slice(0, 8)
+      .map((entry) => entry.item);
+  }, [fileMentionFiles, fileMentionOpen, fileMentionQuery]);
+
+  useEffect(() => {
+    if (!fileMentionOpen || !selectedAgent || (!sessionId && !urlProjectId)) return;
+    let cancelled = false;
+    setFileMentionLoading(true);
+    const promise = !urlSessionId && urlProjectId
+      ? listAgentFiles(selectedAgent, undefined, urlProjectId)
+      : listAgentFiles(selectedAgent, sessionId);
+    promise
+      .then((list) => {
+        if (cancelled) return;
+        const cleaned = list
+          .filter((f) => {
+            const rel = stripWorkspaceScopePrefix(f.path);
+            return !!rel && shouldSurfaceWorkspaceFile(f.path);
+          })
+          .sort((a, b) => (b.modTime || 0) - (a.modTime || 0));
+        setFileMentionFiles(cleaned);
+      })
+      .catch(() => {
+        if (!cancelled) setFileMentionFiles([]);
+      })
+      .finally(() => {
+        if (!cancelled) setFileMentionLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fileMentionOpen, selectedAgent, sessionId, urlProjectId, urlSessionId]);
+
+  useEffect(() => {
+    setFileMentionIndex((i) => Math.min(i, Math.max(filteredFileMentionItems.length - 1, 0)));
+  }, [filteredFileMentionItems.length]);
+
   const selectItem = useCallback(
     (item: SlashItem) => {
       const el = textareaRef.current;
@@ -311,6 +428,7 @@ export function ChatScreen() {
       setSlashOpen(false);
       setSlashQuery("");
       setSlashIndex(0);
+      closeFileMention();
       closeSkillMenu();
       requestAnimationFrame(() => {
         const pos = before.length + insert.length;
@@ -318,7 +436,29 @@ export function ChatScreen() {
         el.setSelectionRange(pos, pos);
       });
     },
-    [input, closeSkillMenu],
+    [input, closeFileMention, closeSkillMenu],
+  );
+
+  const selectFileMention = useCallback(
+    (item: FileMentionItem) => {
+      const el = textareaRef.current;
+      if (!el) return;
+      const caret = el.selectionStart ?? input.length;
+      const ctx = fileMentionContext(input, caret);
+      if (!ctx) return;
+      const before = input.slice(0, ctx.start);
+      const after = input.slice(caret);
+      const insert = `@/workspace/${item.label} `;
+      const next = before + insert + after;
+      setInput(next);
+      closeFileMention();
+      requestAnimationFrame(() => {
+        const pos = before.length + insert.length;
+        el.focus();
+        el.setSelectionRange(pos, pos);
+      });
+    },
+    [closeFileMention, input],
   );
 
   const toggleSelectedSkill = useCallback((skill: SkillInfo) => {
@@ -349,6 +489,7 @@ export function ChatScreen() {
 
   const openSkillSettings = useCallback(() => {
     closeSkillMenu();
+    closeFileMention();
     setSlashOpen(false);
     setSlashQuery("");
     setSlashIndex(0);
@@ -356,7 +497,7 @@ export function ChatScreen() {
       ? `/agents/${encodeURIComponent(selectedAgent)}/skills/`
       : "/skills/";
     router.push(appPath(href));
-  }, [closeSkillMenu, router, selectedAgent]);
+  }, [closeFileMention, closeSkillMenu, router, selectedAgent]);
 
   const headerSlot = useMemo(
     () => (
@@ -520,6 +661,7 @@ export function ChatScreen() {
       setInput("");
       setSelectedSkills([]);
       closeSkillMenu();
+      closeFileMention();
     }
     chatSessionStore.patchSession(sid, { todoVisible: false });
     // Sending always means "I want to see what happens next" — re-pin
@@ -994,7 +1136,7 @@ export function ChatScreen() {
         textareaRef.current?.focus();
       }
     }
-  }, [input, attachments, selectedAgent, sessionId, sending, pathname, urlProjectId, applySteerEvent, selectedSkills, isReadOnlyView, isHydratingExistingSession, historyError, closeSkillMenu]);
+  }, [input, attachments, selectedAgent, sessionId, sending, pathname, urlProjectId, applySteerEvent, selectedSkills, isReadOnlyView, isHydratingExistingSession, historyError, closeFileMention, closeSkillMenu]);
 
   const handleStop = useCallback(() => {
     chatSessionStore.getInternal(sessionId).abort?.abort();
@@ -1087,6 +1229,29 @@ export function ChatScreen() {
 
     // Slash menu keyboard handling takes precedence when open: arrows move
     // the selection, Enter confirms, Escape closes without sending.
+    if (fileMentionOpen) {
+      if (e.key === "ArrowDown" && filteredFileMentionItems.length > 0) {
+        e.preventDefault();
+        setFileMentionIndex((i) => (i + 1) % filteredFileMentionItems.length);
+        return;
+      }
+      if (e.key === "ArrowUp" && filteredFileMentionItems.length > 0) {
+        e.preventDefault();
+        setFileMentionIndex((i) => (i - 1 + filteredFileMentionItems.length) % filteredFileMentionItems.length);
+        return;
+      }
+      if ((e.key === "Enter" || e.key === "Tab") && filteredFileMentionItems.length > 0) {
+        e.preventDefault();
+        selectFileMention(filteredFileMentionItems[fileMentionIndex]);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeFileMention();
+        return;
+      }
+    }
+
     if (slashOpen && filteredItems.length > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -1130,11 +1295,22 @@ export function ChatScreen() {
     const ctx = slashContext(next, caret);
     if (ctx) {
       closeSkillMenu();
+      closeFileMention();
       setSlashOpen(true);
       setSlashQuery(ctx.query);
       setSlashIndex(0);
+      return;
+    }
+    const fileCtx = fileMentionContext(next, caret);
+    if (fileCtx) {
+      closeSkillMenu();
+      setSlashOpen(false);
+      setFileMentionOpen(true);
+      setFileMentionQuery(fileCtx.query);
+      setFileMentionIndex(0);
     } else {
       setSlashOpen(false);
+      closeFileMention();
     }
   };
 
@@ -1312,6 +1488,16 @@ export function ChatScreen() {
                 onManageSkills={selectedAgent ? openSkillSettings : undefined}
               />
             )}
+            {fileMentionOpen && !skillMenuOpen && (
+              <FileMentionMenu
+                items={filteredFileMentionItems}
+                activeIndex={fileMentionIndex}
+                loading={fileMentionLoading}
+                query={fileMentionQuery}
+                onHover={setFileMentionIndex}
+                onSelect={selectFileMention}
+              />
+            )}
             <div
               className={
                 "border border-[#dadce0] bg-background shadow-[0_2px_12px_rgba(60,64,67,0.14)] focus-within:border-[#c7d2fe] focus-within:shadow-[0_3px_18px_rgba(60,64,67,0.18)] transition-[border-color,box-shadow] dark:border-border dark:bg-card " +
@@ -1382,27 +1568,40 @@ export function ChatScreen() {
                   composer doesn't dominate the chat. */}
               {isEmpty ? (
                 <>
-                  <textarea
-                    ref={textareaRef}
-                    value={input}
-                    onChange={handleInputChange}
-                    onKeyDown={handleKeyDown}
-                    onPaste={handlePaste}
-                    onBlur={() => setTimeout(() => setSlashOpen(false), 120)}
-                    placeholder={
-                      isActAsView
-                        ? "Read-only — viewing another user's chat"
-                        : isReadOnlyChannel
-                          ? `Read-only — reply from ${channelLabel(currentChannel)}`
-                          : selectedAgent
-                            ? t("chat.composerPlaceholder", { agent: agentName || selectedAgent })
-                            : "Select an agent first"
-                    }
-                    disabled={composerDisabled}
-                    rows={3}
-                    className="block w-full resize-none bg-transparent text-base placeholder:text-muted-foreground/50 outline-none disabled:opacity-50"
-                    style={{ maxHeight: 240, minHeight: 72 }}
-                  />
+                  <div className="relative w-full">
+                    <div
+                      ref={composerMentionMirrorRef}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-base leading-6 text-foreground"
+                    >
+                      {renderComposerMentionText(input)}
+                    </div>
+                    <textarea
+                      ref={textareaRef}
+                      value={input}
+                      onChange={handleInputChange}
+                      onKeyDown={handleKeyDown}
+                      onPaste={handlePaste}
+                      onScroll={syncComposerMentionMirror}
+                      onBlur={() => setTimeout(() => {
+                        setSlashOpen(false);
+                        closeFileMention();
+                      }, 120)}
+                      placeholder={
+                        isActAsView
+                          ? "Read-only — viewing another user's chat"
+                          : isReadOnlyChannel
+                            ? `Read-only — reply from ${channelLabel(currentChannel)}`
+                            : selectedAgent
+                              ? t("chat.composerPlaceholder", { agent: agentName || selectedAgent })
+                              : "Select an agent first"
+                      }
+                      disabled={composerDisabled}
+                      rows={3}
+                      className="relative block w-full resize-none bg-transparent text-base leading-6 text-transparent caret-foreground placeholder:text-muted-foreground/50 outline-none selection:bg-primary/20 disabled:opacity-50"
+                      style={{ maxHeight: 240, minHeight: 72 }}
+                    />
+                  </div>
                   <div className="mt-2 flex items-center justify-between">
                     <div className="flex items-center gap-2 min-w-0">
                       <button
@@ -1471,27 +1670,40 @@ export function ChatScreen() {
                   >
                     <Plus className="h-5 w-5" />
                   </button>
-                  <textarea
-                    ref={textareaRef}
-                    value={input}
-                    onChange={handleInputChange}
-                    onKeyDown={handleKeyDown}
-                    onPaste={handlePaste}
-                    onBlur={() => setTimeout(() => setSlashOpen(false), 120)}
-                    placeholder={
-                      isActAsView
-                        ? "Read-only — viewing another user's chat"
-                        : isReadOnlyChannel
-                          ? `Read-only — reply from ${channelLabel(currentChannel)}`
-                          : selectedAgent
-                            ? t("chat.composerPlaceholder", { agent: agentName || selectedAgent })
-                            : "Select an agent first"
-                    }
-                    disabled={composerDisabled}
-                    rows={1}
-                    className="flex-1 resize-none bg-transparent text-base leading-10 placeholder:text-muted-foreground/50 outline-none disabled:opacity-50"
-                    style={{ maxHeight: 200, minHeight: 40 }}
-                  />
+                  <div className="relative min-w-0 flex-1">
+                    <div
+                      ref={composerMentionMirrorRef}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words py-2 text-base leading-6 text-foreground"
+                    >
+                      {renderComposerMentionText(input)}
+                    </div>
+                    <textarea
+                      ref={textareaRef}
+                      value={input}
+                      onChange={handleInputChange}
+                      onKeyDown={handleKeyDown}
+                      onPaste={handlePaste}
+                      onScroll={syncComposerMentionMirror}
+                      onBlur={() => setTimeout(() => {
+                        setSlashOpen(false);
+                        closeFileMention();
+                      }, 120)}
+                      placeholder={
+                        isActAsView
+                          ? "Read-only — viewing another user's chat"
+                          : isReadOnlyChannel
+                            ? `Read-only — reply from ${channelLabel(currentChannel)}`
+                            : selectedAgent
+                              ? t("chat.composerPlaceholder", { agent: agentName || selectedAgent })
+                              : "Select an agent first"
+                      }
+                      disabled={composerDisabled}
+                      rows={1}
+                      className="relative w-full resize-none bg-transparent py-2 text-base leading-6 text-transparent caret-foreground placeholder:text-muted-foreground/50 outline-none selection:bg-primary/20 disabled:opacity-50"
+                      style={{ maxHeight: 200, minHeight: 40 }}
+                    />
+                  </div>
                   {sending ? (
                     <Button
                       onClick={handleStop}
@@ -1513,6 +1725,11 @@ export function ChatScreen() {
                     </Button>
                   )}
                 </div>
+              )}
+              {!composerDisabled && (
+                <p className="mt-2 text-center text-[11px] text-muted-foreground/60">
+                  {t("chat.composerHint")}
+                </p>
               )}
             </div>
           </div>
