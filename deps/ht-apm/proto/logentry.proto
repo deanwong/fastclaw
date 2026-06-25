@@ -1,0 +1,59 @@
+syntax = "proto2";
+
+package apm;
+
+option go_package = "./";
+option optimize_for = SPEED;
+
+
+//日志级别
+enum LogLevel {
+  DEBUG = 1;
+  INFO = 2;
+  WARN = 3;
+  ERROR = 4;
+  FATAL = 5;
+  TRACE = 6;
+  NOTICE = 7;
+  EMERG = 8;
+}
+
+message Entry {
+
+  required string sysno = 1;
+  //主机地址
+  required string host = 2;
+  //打印时间毫秒数
+  required int64 logTime = 3;
+
+  //默认info
+  required LogLevel logLevel = 4 [default = INFO];
+
+  required string classPackage = 5;
+
+  required string logContent = 6;
+
+  optional string threadNo = 7;
+
+  optional string methodName = 8;
+
+  optional string lineNumber = 9;
+
+  optional string traceId = 10;
+
+  //一条调用链中的一次调用标识
+  optional string chainId = 11;
+
+  //日志文件路径
+  optional string pathName = 12;
+
+  repeated TagInfo tagInfo = 13;
+
+}
+
+// 扩展信息
+message TagInfo
+{
+  required string tagKey = 1;
+  required string tagValue = 2;
+}
