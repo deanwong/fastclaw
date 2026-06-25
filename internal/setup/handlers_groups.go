@@ -78,7 +78,7 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	if err := s.saveGroupMembers(r, g.ID, uid, req.Members); err != nil {
+	if err := s.saveGroupMembers(r, g.ID, req.Members); err != nil {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
@@ -114,7 +114,7 @@ func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Members != nil {
-		if err := s.saveGroupMembers(r, g.ID, g.UserID, req.Members); err != nil {
+		if err := s.saveGroupMembers(r, g.ID, req.Members); err != nil {
 			jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -248,7 +248,7 @@ func (s *Server) requireGroupOwner(w http.ResponseWriter, r *http.Request, group
 	return g, true
 }
 
-func (s *Server) saveGroupMembers(r *http.Request, groupID, ownerUserID string, userIDs []string) error {
+func (s *Server) saveGroupMembers(r *http.Request, groupID string, userIDs []string) error {
 	seen := map[string]bool{}
 	members := make([]store.GroupMemberRecord, 0, len(userIDs))
 	for _, id := range userIDs {
@@ -265,13 +265,6 @@ func (s *Server) saveGroupMembers(r *http.Request, groupID, ownerUserID string, 
 			GroupID: groupID,
 			UserID:  id,
 			Role:    "member",
-		})
-	}
-	if !seen[ownerUserID] {
-		members = append(members, store.GroupMemberRecord{
-			GroupID: groupID,
-			UserID:  ownerUserID,
-			Role:    "owner",
 		})
 	}
 	return s.dataStore.SetGroupMembers(r.Context(), groupID, members)

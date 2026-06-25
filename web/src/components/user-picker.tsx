@@ -23,6 +23,16 @@ interface UserPickerProps {
   maxVisibleSelected?: number;
 }
 
+function formatUserLabel(user: UserSummary | undefined, fallbackId?: string) {
+  if (!user) return fallbackId || "";
+  const username = user.username.trim();
+  const displayName = user.displayName?.trim();
+  if (displayName && username) {
+    return `${displayName}(${username})`;
+  }
+  return displayName || username || fallbackId || "";
+}
+
 export function UserPicker({
   selectedIds,
   selectedUsersById = {},
@@ -70,12 +80,7 @@ export function UserPicker({
                 onClick={() => onAddUser(user)}
               >
                 <span className="min-w-0">
-                  <span className="block truncate">
-                    {user.displayName || user.username}
-                  </span>
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {user.id}
-                  </span>
+                  <span className="block truncate">{formatUserLabel(user)}</span>
                 </span>
                 <span className="truncate text-xs text-muted-foreground">
                   {selected ? selectedLabel : user.email}
@@ -103,10 +108,7 @@ export function UserPicker({
                     className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-1 text-xs"
                   >
                     <span className="max-w-[220px] truncate">
-                      {user?.displayName || user?.username || userId}
-                    </span>
-                    <span className="font-mono text-muted-foreground">
-                      {userId}
+                      {formatUserLabel(user, userId)}
                     </span>
                     <Button
                       type="button"

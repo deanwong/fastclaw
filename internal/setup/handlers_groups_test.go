@@ -183,3 +183,38 @@ func TestOwnerCanManageGroupsAndACL(t *testing.T) {
 		t.Fatal("group member should have ACL access")
 	}
 }
+
+func TestCreateGroupDoesNotAutoAddOwner(t *testing.T) {
+	ctx := context.Background()
+	s, resolver, _, owner := newAuthTestServer(t, ctx)
+	member := createAuthTestUser(t, ctx, s.accounts, "group-member-only", "user")
+
+	body := `{"name":"Readers","members":["` + member.ID + `"]}`
+	req := authTestJSONRequest(t, ctx, resolver, http.MethodPost, "/api/groups", owner.ID, body)
+	rr := httptest.NewRecorder()
+	s.authMiddleware(s.handleCreateGroup)(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rr.Code, http.StatusOK)
+	}
+
+	var resp struct {
+		Group store.GroupRecord `json:"group"`
+	}
+	if err := json.NewDecoder(bytes.NewReader(rr.Body.Bytes())).Decode(&resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+
+	members, err := s.dataStore.ListGroupMembers(ctx, resp.Group.ID)
+	if err != nil {
+		t.Fatalf("ListGroupMembers: %v", err)
+	}
+	if len(members) != 1 {
+		t.Fatalf("members len = %d, want 1", len(members))
+	}
+	if members[0].UserID != member.ID {
+		t.Fatalf("member userID = %q, want %q", members[0].UserID, member.ID)
+	}
+	if members[0].Role != "member" {
+		t.Fatalf("member role = %q, want member", members[0].Role)
+	}
+}
