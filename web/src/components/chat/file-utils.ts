@@ -67,7 +67,7 @@ export function zipUrl(agentId: string, sessionId: string, projectId?: string): 
 }
 
 export function producedFileURL(agentId: string, file: ProducedFile, download: boolean, scope?: FileScope): string | null {
-  if (file.id) return fileUrl(agentId, file.id, download);
+  if (file.id) return fileUrl(agentId, file.id, download, scope);
   if (file.path) return fileUrl(agentId, file.path, download, scope);
   return null;
 }
