@@ -383,6 +383,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
             project CRUD is read-write for whoever opened the agent, but
             agent configuration (skills, channels, models) stays the
             owner's. */}
+        {/* NavProjectsList temporarily hidden
         {activeAgentId && (
           <NavProjectsList
             agentId={activeAgentId}
@@ -391,6 +392,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
             onChanged={broadcastSessionsChanged}
           />
         )}
+        */}
         <NavSessions agentId={activeAgentId} sessions={sessions} />
       </SidebarContent>
       <SidebarFooter>
