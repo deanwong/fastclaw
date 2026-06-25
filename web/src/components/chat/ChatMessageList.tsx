@@ -147,6 +147,7 @@ export interface ChatMessageListProps {
   pendingPlanId: string | null;
   copiedId: string | null;
   sending: boolean;
+  streamingMsgId: string | null;
   fileScope: FileScope;
   formatTime: (ts: number) => string;
   heroTitle: string;
@@ -178,6 +179,7 @@ export const ChatMessageList = memo(function ChatMessageList({
   pendingPlanId,
   copiedId,
   sending,
+  streamingMsgId,
   fileScope,
   formatTime,
   heroTitle,
@@ -393,6 +395,7 @@ export const ChatMessageList = memo(function ChatMessageList({
               pendingPlanId={pendingPlanId}
               copiedId={copiedId}
               sending={sending}
+              streamingMsgId={streamingMsgId}
               attachedImages={[]}
               surfacedSrcs={surfacedSrcs}
               fileScope={fileScope}
@@ -419,6 +422,7 @@ export const ChatMessageList = memo(function ChatMessageList({
             pendingPlanId={pendingPlanId}
             copiedId={copiedId}
             sending={sending}
+            streamingMsgId={streamingMsgId}
             attachedImages={item.attachedImages}
             surfacedSrcs={surfacedSrcs}
             fileScope={fileScope}

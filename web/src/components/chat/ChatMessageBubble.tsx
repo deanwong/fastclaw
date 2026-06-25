@@ -33,6 +33,7 @@ export interface ChatMessageBubbleProps {
   pendingPlanId: string | null;
   copiedId: string | null;
   sending: boolean;
+  streamingMsgId: string | null;
   /** Images from preceding tool-group rounds that "float up" to this bubble */
   attachedImages: AttachedImage[];
   /**
@@ -60,6 +61,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   pendingPlanId,
   copiedId,
   sending,
+  streamingMsgId,
   attachedImages,
   surfacedSrcs,
   fileScope,
@@ -74,6 +76,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
 }: ChatMessageBubbleProps) {
   const { t } = useLocale();
   const isPlan = msg.id === pendingPlanId;
+  const isStreaming = !!streamingMsgId && (msg.id === streamingMsgId || msg.id.startsWith(`${streamingMsgId}-split-`));
 
   return (
     <div className="flex w-full justify-center px-4 py-2.5 min-w-0">
@@ -278,11 +281,12 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
         )}
 
         {/* Timestamp + action buttons (show on hover) */}
-        <div
-          className={`mt-1 flex min-h-5 items-center gap-1 ${
-            msg.role === "user" ? "justify-end" : "justify-start"
-          }`}
-        >
+        {!isStreaming && (
+          <div
+            className={`mt-1 flex min-h-5 items-center gap-1 ${
+              msg.role === "user" ? "justify-end" : "justify-start"
+            }`}
+          >
           {msg.role === "user" ? (
             <>
               {msg.timestamp > 0 && (
@@ -338,6 +342,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
             </>
           )}
         </div>
+        )}
           </div>
         </div>
       </div>
