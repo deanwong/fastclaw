@@ -607,7 +607,9 @@ func (g *Gateway) Run(ctx context.Context) error {
 		g.pluginMgr.StopAll()
 	}
 	if g.sandboxPool != nil {
+		logx.Info(runCtx, "gateway closing sandbox pool", "backend", g.sandboxPool.Backend())
 		g.sandboxPool.CloseAll()
+		logx.Info(runCtx, "gateway sandbox pool closed", "backend", g.sandboxPool.Backend())
 	}
 	// Flush remaining spans to the observability backend.
 	if g.tracer != nil && g.tracer.Enabled() {

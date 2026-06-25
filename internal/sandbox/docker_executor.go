@@ -450,10 +450,12 @@ func (p *DockerExecutorPool) Release(agentID, projectID, sessionID string) error
 func (p *DockerExecutorPool) CloseAll() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	slog.Info("docker executor pool close_all start", "live_executors", len(p.executors))
 	for k, ex := range p.executors {
 		_ = ex.Close()
 		delete(p.executors, k)
 	}
+	slog.Info("docker executor pool close_all complete", "closed_executors", len(p.executors))
 }
 
 // Ensure interfaces are satisfied.

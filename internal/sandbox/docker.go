@@ -503,11 +503,31 @@ func (s *DockerSandbox) Close() error {
 	defer s.mu.Unlock()
 
 	if s.containerID == "" {
+		logx.Debug(context.Background(), "docker sandbox close skipped: empty container id")
 		return nil
 	}
 
-	cmd := exec.Command("docker", "rm", "-f", s.containerID)
-	cmd.CombinedOutput() // best effort
+	containerID := s.containerID
+	logx.Info(context.Background(), "docker sandbox close requested",
+		"container_id", containerID,
+		"image", s.image,
+		"workspace", s.workspace,
+		"workdir", s.workdir,
+	)
+	cmd := exec.Command("docker", "rm", "-f", containerID)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		logx.Warn(context.Background(), "docker sandbox close failed",
+			"container_id", containerID,
+			"error", err,
+			"output", strings.TrimSpace(string(out)),
+		)
+	} else {
+		logx.Info(context.Background(), "docker sandbox close complete",
+			"container_id", containerID,
+			"output", strings.TrimSpace(string(out)),
+		)
+	}
 	s.containerID = ""
 	return nil
 }

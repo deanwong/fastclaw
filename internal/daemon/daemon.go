@@ -258,30 +258,34 @@ func Stop() error {
 	if err := signalProcess(proc, "TERM"); err != nil {
 		return fmt.Errorf("signal process %d: %w", pid, err)
 	}
+	fmt.Printf("Sent SIGTERM to daemon (PID %d)\n", pid)
 
-	deadline := time.Now().Add(stopTimeout())
+	timeout := stopTimeout()
+	started := time.Now()
+	deadline := started.Add(timeout)
 	for time.Now().Before(deadline) {
 		if !isProcessAlive(pid) {
 			os.Remove(pidFile)
-			fmt.Printf("Daemon stopped (PID %d)\n", pid)
+			fmt.Printf("Daemon stopped gracefully (PID %d, elapsed %s)\n", pid, time.Since(started).Round(time.Millisecond))
 			return nil
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 
 	// Force kill
+	fmt.Printf("Daemon PID %d did not exit within %s, sending SIGKILL\n", pid, timeout)
 	if err := signalProcess(proc, "KILL"); err != nil {
 		// Might have already died
 		if !isProcessAlive(pid) {
 			os.Remove(pidFile)
-			fmt.Printf("Daemon stopped (PID %d)\n", pid)
+			fmt.Printf("Daemon stopped during kill escalation (PID %d, elapsed %s)\n", pid, time.Since(started).Round(time.Millisecond))
 			return nil
 		}
 		return fmt.Errorf("kill process %d: %w", pid, err)
 	}
 
 	os.Remove(pidFile)
-	fmt.Printf("Daemon killed (PID %d)\n", pid)
+	fmt.Printf("Daemon killed (PID %d, elapsed %s)\n", pid, time.Since(started).Round(time.Millisecond))
 	return nil
 }
 

@@ -441,6 +441,11 @@ func (p *LifecyclePool) CloseAll() {
 		scopes = append(scopes, sc)
 	}
 	p.mu.Unlock()
+	slog.Info("sandbox lifecycle close_all start",
+		"backend", p.inner.Backend(),
+		"tracked_scopes", len(scopes),
+		"idle_ttl", p.idleTTL,
+	)
 	for _, sc := range scopes {
 		p.flushIfSupported(sc)
 	}
@@ -450,6 +455,10 @@ func (p *LifecyclePool) CloseAll() {
 	p.hydratedAt = make(map[string]time.Time)
 	p.scopes = make(map[string]sandboxScope)
 	p.mu.Unlock()
+	slog.Info("sandbox lifecycle close_all complete",
+		"backend", p.inner.Backend(),
+		"closed_scopes", len(scopes),
+	)
 }
 
 // getInner fetches the underlying Executor, creating on first call. Separate
