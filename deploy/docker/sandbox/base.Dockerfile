@@ -33,7 +33,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     zip \
     less \
     vim-tiny \
-    tmux \
     procps \
     openssh-client \
     xz-utils \
