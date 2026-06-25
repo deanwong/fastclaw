@@ -107,22 +107,24 @@ func TestBindSessionContinuesWhenHTSkillTokenUnavailable(t *testing.T) {
 func TestSandboxProvisionEnvFetchesTokensConcurrently(t *testing.T) {
 	started := make(chan string, 2)
 	release := make(chan struct{})
+	unitClient := &fakeTokenClient{
+		name:    "unit",
+		envKey:  "UNIT_TOKEN",
+		token:   "unit-token",
+		started: started,
+		release: release,
+	}
+	htClient := &fakeTokenClient{
+		name:    "htskill",
+		envKey:  "HTSKILL_TOKEN",
+		token:   "htskill-token",
+		started: started,
+		release: release,
+	}
 	ag := &Agent{
-		name: "agent-1",
-		unitTokenClient: &fakeTokenClient{
-			name:    "unit",
-			envKey:  "UNIT_TOKEN",
-			token:   "unit-token",
-			started: started,
-			release: release,
-		},
-		htSkillTokenClient: &fakeTokenClient{
-			name:    "htskill",
-			envKey:  "HTSKILL_TOKEN",
-			token:   "htskill-token",
-			started: started,
-			release: release,
-		},
+		name:               "agent-1",
+		unitTokenClient:    unitClient,
+		htSkillTokenClient: htClient,
 		enterpriseIdentityResolver: func(context.Context, string) (tools.EnterpriseIdentityContext, error) {
 			return tools.EnterpriseIdentityContext{
 				Found:      true,
@@ -138,21 +140,29 @@ func TestSandboxProvisionEnvFetchesTokensConcurrently(t *testing.T) {
 		done <- ag.withSandboxProvisionEnv(baseCtx, "s-123")
 	}()
 
+	ctx := <-done
+	select {
+	case <-started:
+		t.Fatal("token request started before sandbox provision env was resolved")
+	default:
+	}
+
+	resolved := sandbox.ProvisionEnvFromContext(ctx)
 	waitStarted(t, started)
 	waitStarted(t, started)
 	close(release)
 
-	select {
-	case ctx := <-done:
-		env := sandbox.ProvisionEnvFromContext(ctx)
-		if got := env["UNIT_TOKEN"]; got != "unit-token" {
-			t.Fatalf("UNIT_TOKEN = %q", got)
-		}
-		if got := env["HTSKILL_TOKEN"]; got != "htskill-token" {
-			t.Fatalf("HTSKILL_TOKEN = %q", got)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("withSandboxProvisionEnv did not finish")
+	if got := resolved["UNIT_TOKEN"]; got != "unit-token" {
+		t.Fatalf("UNIT_TOKEN = %q", got)
+	}
+	if got := resolved["HTSKILL_TOKEN"]; got != "htskill-token" {
+		t.Fatalf("HTSKILL_TOKEN = %q", got)
+	}
+	if got := unitClient.calls.Load(); got != 1 {
+		t.Fatalf("unit token calls = %d, want 1", got)
+	}
+	if got := htClient.calls.Load(); got != 1 {
+		t.Fatalf("htskill token calls = %d, want 1", got)
 	}
 }
 
@@ -184,6 +194,46 @@ func TestSandboxProvisionEnvKeepsSuccessfulTokenWhenPeerFails(t *testing.T) {
 	}
 	if _, ok := env["HTSKILL_TOKEN"]; ok {
 		t.Fatal("unexpected HTSKILL_TOKEN after token error")
+	}
+}
+
+func TestBindSessionDoesNotFetchSandboxTokensWhenExecutorIsReused(t *testing.T) {
+	client := &fakeTokenClient{
+		envKey: "UNIT_TOKEN",
+		token:  "unit-token",
+	}
+	pool := &fakeExecutorPool{executor: &fakeExecutor{}}
+	ag := &Agent{
+		name:            "agent-1",
+		agentID:         "agent-1",
+		workspacePath:   t.TempDir(),
+		workspaceStore:  &sessionScopeStore{},
+		sandboxPool:     pool,
+		registry:        tools.NewRegistry("", ""),
+		unitTokenClient: client,
+		enterpriseIdentityResolver: func(context.Context, string) (tools.EnterpriseIdentityContext, error) {
+			return tools.EnterpriseIdentityContext{
+				Found:      true,
+				Provider:   "corp_gateway",
+				ExternalID: "W001",
+			}, nil
+		},
+	}
+
+	ts := ag.bindSession(context.Background(), &tools.TurnState{
+		ChatterUserID: "u-001",
+	}, "web", "chat-1", "s-123", "")
+	if ts.Executor == nil {
+		t.Fatal("expected sandbox executor to be bound")
+	}
+	if got := client.calls.Load(); got != 0 {
+		t.Fatalf("token calls after bindSession = %d, want 0", got)
+	}
+	if _, err := ts.Executor.Exec(context.Background(), "echo hi", time.Second); err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	if got := client.calls.Load(); got != 0 {
+		t.Fatalf("token calls after reused executor exec = %d, want 0", got)
 	}
 }
 

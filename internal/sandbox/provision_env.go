@@ -6,6 +6,9 @@ import (
 )
 
 type provisionEnvKey struct{}
+type provisionEnvResolverKey struct{}
+
+type ProvisionEnvResolver func(context.Context) map[string]string
 
 var hostProvisionEnvKeys = []string{
 	"AGENTOS_ENV",
@@ -48,6 +51,17 @@ func ProvisionEnvFromContext(ctx context.Context) map[string]string {
 		return nil
 	}
 	out := hostProvisionEnv()
+	for _, resolve := range provisionEnvResolvers(ctx) {
+		for k, v := range resolve(ctx) {
+			if k == "" || v == "" {
+				continue
+			}
+			if out == nil {
+				out = make(map[string]string)
+			}
+			out[k] = v
+		}
+	}
 	for k, v := range provisionEnvValue(ctx) {
 		if out == nil {
 			out = make(map[string]string)
@@ -73,6 +87,30 @@ func hostProvisionEnv() map[string]string {
 func provisionEnvValue(ctx context.Context) map[string]string {
 	env, _ := ctx.Value(provisionEnvKey{}).(map[string]string)
 	return cloneEnv(env)
+}
+
+// WithProvisionEnvResolver registers a lazy resolver that is called only when
+// a fresh sandbox actually needs provision-time env.
+func WithProvisionEnvResolver(ctx context.Context, resolve ProvisionEnvResolver) context.Context {
+	if ctx == nil || resolve == nil {
+		return ctx
+	}
+	resolvers := provisionEnvResolvers(ctx)
+	resolvers = append(resolvers, resolve)
+	return context.WithValue(ctx, provisionEnvResolverKey{}, resolvers)
+}
+
+func provisionEnvResolvers(ctx context.Context) []ProvisionEnvResolver {
+	if ctx == nil {
+		return nil
+	}
+	resolvers, _ := ctx.Value(provisionEnvResolverKey{}).([]ProvisionEnvResolver)
+	if len(resolvers) == 0 {
+		return nil
+	}
+	out := make([]ProvisionEnvResolver, len(resolvers))
+	copy(out, resolvers)
+	return out
 }
 
 func cloneEnv(env map[string]string) map[string]string {

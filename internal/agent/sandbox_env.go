@@ -10,20 +10,29 @@ import (
 )
 
 func (a *Agent) withSandboxProvisionEnv(ctx context.Context, workspaceSessionID string) context.Context {
+	if len(a.sandboxTokenRequests()) == 0 {
+		return ctx
+	}
+	return sandbox.WithProvisionEnvResolver(ctx, func(resolveCtx context.Context) map[string]string {
+		return a.resolveSandboxProvisionEnv(resolveCtx, workspaceSessionID)
+	})
+}
+
+func (a *Agent) resolveSandboxProvisionEnv(ctx context.Context, workspaceSessionID string) map[string]string {
 	requests := a.sandboxTokenRequests()
 	if len(requests) == 0 {
-		return ctx
+		return nil
 	}
 	identity, err := tools.EnsureChatterEnterpriseIdentity(ctx, a.enterpriseIdentityResolver)
 	if err != nil {
 		logx.Error(ctx, "sandbox token identity unavailable; continuing without injected sandbox tokens",
 			"agent", a.name, "session", workspaceSessionID, "error", err)
-		return ctx
+		return nil
 	}
 	if !identity.Found {
 		logx.Info(ctx, "skip sandbox token injection: enterprise workcode not found",
 			"agent", a.name, "session", workspaceSessionID)
-		return ctx
+		return nil
 	}
 
 	results := make([]sandboxTokenResult, len(requests))
@@ -67,9 +76,9 @@ func (a *Agent) withSandboxProvisionEnv(ctx context.Context, workspaceSessionID 
 		env[result.envKey] = result.token
 	}
 	if len(env) == 0 {
-		return ctx
+		return nil
 	}
-	return sandbox.WithProvisionEnv(ctx, env)
+	return env
 }
 
 type sandboxTokenClient interface {

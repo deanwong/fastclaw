@@ -181,13 +181,13 @@ func TestLoadEnvAppliesWorkspaceStoreConfig(t *testing.T) {
 }
 
 func TestPluginsDirReadsEnv(t *testing.T) {
-	t.Setenv("FASTCLAW_PLUGINS_DIR", "/tmp/fastclaw-custom/plugins")
+	t.Setenv("FASTCLAW_PLUGINS_DIR", "/tmp/crew-custom/plugins")
 
 	dir, err := PluginsDir()
 	if err != nil {
 		t.Fatalf("PluginsDir: %v", err)
 	}
-	if dir != "/tmp/fastclaw-custom/plugins" {
+	if dir != "/tmp/crew-custom/plugins" {
 		t.Fatalf("PluginsDir = %q", dir)
 	}
 
@@ -195,7 +195,7 @@ func TestPluginsDirReadsEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ToolsDir: %v", err)
 	}
-	if toolsDir != "/tmp/fastclaw-custom/tools" {
+	if toolsDir != "/tmp/crew-custom/tools" {
 		t.Fatalf("ToolsDir = %q", toolsDir)
 	}
 }

@@ -63,3 +63,26 @@ func TestWithProvisionEnvMergesAndOverrides(t *testing.T) {
 		t.Fatalf("empty env should be skipped: %#v", got)
 	}
 }
+
+func TestProvisionEnvFromContextResolvesLazyEnv(t *testing.T) {
+	clearHostProvisionEnv(t)
+	var calls int
+	ctx := WithProvisionEnvResolver(context.Background(), func(context.Context) map[string]string {
+		calls++
+		return map[string]string{
+			"AGENTOS_UNIT_TOKEN": "jwt-token",
+		}
+	})
+
+	if calls != 0 {
+		t.Fatalf("resolver called eagerly: %d", calls)
+	}
+
+	got := ProvisionEnvFromContext(ctx)
+	if calls != 1 {
+		t.Fatalf("resolver calls = %d, want 1", calls)
+	}
+	if got["AGENTOS_UNIT_TOKEN"] != "jwt-token" {
+		t.Fatalf("AGENTOS_UNIT_TOKEN = %q, want jwt-token", got["AGENTOS_UNIT_TOKEN"])
+	}
+}

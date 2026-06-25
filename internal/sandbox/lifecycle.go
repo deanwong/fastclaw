@@ -65,11 +65,12 @@ type LifecyclePool struct {
 // can call back into ExecutorPool.Get/Release with the right scope
 // without re-parsing.
 type sandboxScope struct {
-	agentID        string
-	projectID      string
-	sessionID      string
-	disabledSkills map[string]bool
-	provisionEnv   map[string]string
+	agentID               string
+	projectID             string
+	sessionID             string
+	disabledSkills        map[string]bool
+	provisionEnv          map[string]string
+	provisionEnvResolvers []ProvisionEnvResolver
 }
 
 // NewLifecyclePool wraps inner with idle tracking. idleTTL=0 disables
@@ -392,11 +393,12 @@ func (p *LifecyclePool) cleanupRuntimeOnlyCatalogPaths(ctx context.Context, sc s
 // Contract matches ExecutorPool.Get so LifecyclePool is a drop-in wrapper.
 func (p *LifecyclePool) Get(ctx context.Context, agentID, projectID, sessionID string) (Executor, error) {
 	return &lazyExecutor{pool: p, scope: sandboxScope{
-		agentID:        agentID,
-		projectID:      projectID,
-		sessionID:      sessionID,
-		disabledSkills: cloneDisabledSkills(disabledSkillsFromContext(ctx)),
-		provisionEnv:   ProvisionEnvFromContext(ctx),
+		agentID:               agentID,
+		projectID:             projectID,
+		sessionID:             sessionID,
+		disabledSkills:        cloneDisabledSkills(disabledSkillsFromContext(ctx)),
+		provisionEnv:          cloneEnv(provisionEnvValue(ctx)),
+		provisionEnvResolvers: provisionEnvResolvers(ctx),
 	}}, nil
 }
 
@@ -465,6 +467,9 @@ func (p *LifecyclePool) getInner(ctx context.Context, sc sandboxScope) (Executor
 
 	ctx = WithDisabledSkills(ctx, sc.disabledSkills)
 	ctx = WithProvisionEnv(ctx, sc.provisionEnv)
+	for _, resolve := range sc.provisionEnvResolvers {
+		ctx = WithProvisionEnvResolver(ctx, resolve)
+	}
 	ex, err := p.inner.Get(ctx, sc.agentID, sc.projectID, sc.sessionID)
 	if err != nil {
 		return nil, err
