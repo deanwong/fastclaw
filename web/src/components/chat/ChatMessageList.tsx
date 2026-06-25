@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useMemo, useCallback, useRef, type RefObject } from "react";
+import { memo, useEffect, useMemo, useCallback, useRef, useState, type RefObject } from "react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { splitDataImages } from "@/components/chat/image-utils";
 import { splitOnMarker, SPLIT_MARKER } from "@/components/chat/utils";
@@ -198,6 +198,22 @@ export const ChatMessageList = memo(function ChatMessageList({
   const lastSessionIdRef = useRef(sessionId);
   const pendingScrollCleanupRef = useRef<(() => void) | null>(null);
 
+  // ── Initialization visibility ─────────────────────────────────────────
+  // When an existing session's history loads (multiple messages), Virtuoso
+  // needs a render pass to measure item heights before it can jump to the
+  // bottom.  That pass is briefly visible as a "top → bottom" flash.
+  // Fix: render Virtuoso with visibility:hidden until atBottomStateChange
+  // reports true, then reveal atomically.  While hidden a spinner is shown.
+  //
+  // Single-message new chats and active streams are revealed immediately
+  // (no flash risk there).  A 700 ms fallback ensures the list always
+  // appears even if atBottomStateChange never fires (e.g. short histories
+  // that don't overflow the viewport may not scroll at all).
+  const [listVisible, setListVisible] = useState(false);
+  const initSessionRef = useRef<string | null>(null);
+  const initPendingRef = useRef(false);
+  const initTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   // Expose the Virtuoso handle to the parent so it can scroll-to-bottom
   // imperatively (e.g. on new-chat, keyboard shortcut).
   const handleRef = useCallback(
@@ -255,8 +271,39 @@ export const ChatMessageList = memo(function ChatMessageList({
   );
 
   useEffect(() => {
-    return () => pendingScrollCleanupRef.current?.();
+    return () => {
+      if (initTimeoutRef.current) clearTimeout(initTimeoutRef.current);
+      pendingScrollCleanupRef.current?.();
+    };
   }, []);
+
+  // Gate the list on initial scroll-to-bottom for history loads.
+  useEffect(() => {
+    // Already initialised for this session — nothing to do.
+    if (initSessionRef.current === sessionId) return;
+    // Not ready to decide yet.
+    if (isLoading || error || isEmpty || allItems.length === 0) return;
+
+    initSessionRef.current = sessionId;
+
+    if (allItems.length === 1 || sending) {
+      // New single-message chat or actively streaming: reveal immediately.
+      initPendingRef.current = false;
+      setListVisible(true);
+      return;
+    }
+
+    // Multi-message history load: hide until Virtuoso reaches the bottom.
+    initPendingRef.current = true;
+    setListVisible(false);
+
+    if (initTimeoutRef.current) clearTimeout(initTimeoutRef.current);
+    initTimeoutRef.current = setTimeout(() => {
+      initPendingRef.current = false;
+      setListVisible(true);
+      initTimeoutRef.current = null;
+    }, 700);
+  }, [sessionId, allItems.length, isLoading, error, isEmpty, sending]);
 
   useEffect(() => {
     if (isLoading || error || isEmpty || allItems.length === 0) return;
@@ -430,6 +477,14 @@ export const ChatMessageList = memo(function ChatMessageList({
   }
 
   return (
+    <div className="relative h-full">
+      {/* Spinner shown while Virtuoso positions itself at the bottom */}
+      {!listVisible && (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+          <DotSpinner className="h-10 w-10 text-muted-foreground/50" />
+        </div>
+      )}
+      <div style={{ height: "100%", visibility: listVisible ? "visible" : "hidden" }}>
     <Virtuoso
       ref={handleRef}
       data={allItems}
@@ -454,6 +509,15 @@ export const ChatMessageList = memo(function ChatMessageList({
       atBottomThreshold={300}
       atBottomStateChange={(atBottom) => {
         stickToBottomRef.current = atBottom;
+        // First time at the bottom after a history load: reveal the list.
+        if (atBottom && initPendingRef.current) {
+          initPendingRef.current = false;
+          if (initTimeoutRef.current) {
+            clearTimeout(initTimeoutRef.current);
+            initTimeoutRef.current = null;
+          }
+          setListVisible(true);
+        }
       }}
       /**
        * Header: indicate the top of the conversation.
@@ -504,5 +568,7 @@ export const ChatMessageList = memo(function ChatMessageList({
       // Start at bottom on initial mount (history already loaded).
       initialTopMostItemIndex={{ index: "LAST" }}
     />
+      </div>
+    </div>
   );
 });
