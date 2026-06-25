@@ -214,6 +214,8 @@ export const ChatMessageList = memo(function ChatMessageList({
   const initPendingRef = useRef(false);
   const initTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+
+
   // Expose the Virtuoso handle to the parent so it can scroll-to-bottom
   // imperatively (e.g. on new-chat, keyboard shortcut).
   const handleRef = useCallback(
@@ -235,6 +237,14 @@ export const ChatMessageList = memo(function ChatMessageList({
 
   // Sending indicator appended after the last real item
   const allItems = useMemo<RenderItem[]>(() => items, [items]);
+
+  // Synchronously hide the list if we are about to render a new session's
+  // history for the first time. This prevents the list from flashing visibly
+  // for 1 frame before the useEffect below runs to hide it.
+  const needsInitHide = !isLoading && !error && !isEmpty && allItems.length > 1 && !sending && initSessionRef.current !== sessionId;
+  if (needsInitHide && listVisible) {
+    setListVisible(false);
+  }
 
   const scrollToBottomNow = useCallback(() => {
     virtuosoRef.current?.scrollToIndex({
