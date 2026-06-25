@@ -484,10 +484,11 @@ export const ChatMessageList = memo(function ChatMessageList({
           <DotSpinner className="h-10 w-10 text-muted-foreground/50" />
         </div>
       )}
-      <div style={{ height: "100%", visibility: listVisible ? "visible" : "hidden" }}>
+      <div style={{ height: "100%", opacity: listVisible ? 1 : 0, pointerEvents: listVisible ? "auto" : "none", transition: "opacity 0.15s ease-out" }}>
     <Virtuoso
       ref={handleRef}
       data={allItems}
+      computeItemKey={(index, item) => item.key}
       itemContent={itemContent}
       /**
        * followOutput: keep the list pinned to the bottom while new items
@@ -564,9 +565,10 @@ export const ChatMessageList = memo(function ChatMessageList({
       }}
       style={{ height: "100%" }}
       // Padding is handled inside each bubble (px-4).
-      increaseViewportBy={{ top: 600, bottom: 600 }}
+      increaseViewportBy={{ top: 800, bottom: 800 }}
+      defaultItemHeight={80}
       // Start at bottom on initial mount (history already loaded).
-      initialTopMostItemIndex={{ index: "LAST" }}
+      initialTopMostItemIndex={{ index: "LAST", align: "end" }}
     />
       </div>
     </div>
