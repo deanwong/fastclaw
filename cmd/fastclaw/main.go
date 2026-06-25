@@ -15,6 +15,7 @@ import (
 
 	"github.com/fastclaw-ai/fastclaw/internal/agent"
 	"github.com/fastclaw-ai/fastclaw/internal/api"
+	"github.com/fastclaw-ai/fastclaw/internal/apmlog"
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
 	"github.com/fastclaw-ai/fastclaw/internal/daemon"
@@ -139,10 +140,20 @@ func gatewayCmd() *cobra.Command {
 func runGateway(port int) error {
 	env := config.LoadEnv()
 	level, ok := parseLogLevel(env.Log.Level)
-	logHandler := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
+	baseLogHandler := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
 		Level: level,
 	})
-	slog.SetDefault(slog.New(observability.NewLogContextHandler(logHandler)))
+	apmLogger, flushAPM, apmErr := apmlog.NewLoggerFromEnv(level)
+	defer flushAPM()
+	logHandler := observability.NewLogContextHandler(
+		apmlog.NewHandler(baseLogHandler, apmLogger),
+	)
+	slog.SetDefault(slog.New(logHandler))
+	if apmErr != nil {
+		slog.Warn("ht-apm logger disabled", "error", apmErr)
+	} else if apmLogger != nil {
+		slog.Info("ht-apm logger enabled")
+	}
 	if env.Log.Level != "" && !ok {
 		slog.Warn("invalid FASTCLAW_LOG_LEVEL; falling back to info",
 			"value", env.Log.Level)
