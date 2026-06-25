@@ -81,7 +81,7 @@ export default function RootPage() {
       <div className="flex min-h-screen items-center justify-center bg-background">
         <div className="w-full max-w-sm space-y-6 p-6">
           <div className="flex flex-col items-center gap-3">
-            <img src={appPath("/logo.png")} alt="TalentsView" className="h-12 w-12" />
+            <img src={appPath("/logo.png")} alt="TalentsCrew" className="h-12 w-12" />
             <h1 className="text-xl font-bold">FastClaw</h1>
             <p className="text-sm text-muted-foreground">{t("auth.signinContinueSubtitle")}</p>
           </div>
