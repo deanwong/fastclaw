@@ -51,7 +51,7 @@ type DockerSandbox struct {
 	mu                sync.Mutex
 }
 
-const defaultSandboxHome = "/tmp/gru-home"
+const defaultSandboxHome = "/tmp/crew-home"
 
 type dockerRunUser struct {
 	uid    int
