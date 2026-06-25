@@ -16,6 +16,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/agent"
 	"github.com/fastclaw-ai/fastclaw/internal/api"
 	"github.com/fastclaw-ai/fastclaw/internal/apmlog"
+	"github.com/fastclaw-ai/fastclaw/internal/apmtrace"
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
 	"github.com/fastclaw-ai/fastclaw/internal/daemon"
@@ -213,6 +214,31 @@ func runGateway(port int) error {
 	webSrv.SetAuth(authResolver)
 	webSrv.SetWebChannel(gw.WebChannel())
 	webSrv.SetShutdownState(shutdownState)
+	if apmLogger != nil {
+		if !env.APM.HTTPTraceEnabled {
+			slog.Info("ht-apm http tracing disabled by env",
+				"var", "FASTCLAW_APM_HTTP_TRACE_ENABLED")
+		} else {
+			traceSkipPaths := apmtrace.SkipPathsWithBasePath(env.Gateway.BasePath, []string{
+				"/health",
+				"/healthz",
+				"/livez",
+				"/metrics",
+				"/readyz",
+				"/api/chat/stream",
+				"/api/chat/subscribe",
+				"/v1/chat/completions",
+				"/ws",
+			})
+			traceMiddleware, traceErr := apmtrace.NewHTTPMiddleware("fastclaw-http", traceSkipPaths)
+			if traceErr != nil {
+				slog.Warn("ht-apm http tracing disabled", "error", traceErr)
+			} else {
+				webSrv.UseHTTPMiddleware(traceMiddleware)
+				slog.Info("ht-apm http tracing enabled")
+			}
+		}
+	}
 	// Share the chat-event hub so bus-fired web turns (cron / goal
 	// continuation / heartbeat / sub-agent) stream through the same
 	// SSE pipeline a user-typed turn uses. Must be wired before

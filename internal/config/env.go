@@ -27,6 +27,7 @@ type EnvConfig struct {
 	LLM            EnvLLM
 	Log            EnvLog
 	Observability  EnvObservability
+	APM            EnvAPM
 }
 
 type EnvGateway struct {
@@ -79,6 +80,18 @@ type EnvLLM struct {
 
 type EnvLog struct {
 	Level string // FASTCLAW_LOG_LEVEL — "debug" / "info" / "warn" / "error"
+}
+
+// EnvAPM holds switches for the ht-apm integration. ht-apm itself activates
+// when HTAPM_APOLLO_ENV / HTAPM_SYSNO are set (read by the ht-apm SDK), so
+// these flags only choose which adapters FastClaw installs on top.
+type EnvAPM struct {
+	// HTTPTraceEnabled controls whether the inbound HTTP middleware is
+	// installed. Off by default: starting a span per request rewrites
+	// request.Context and adds a small per-request allocation cost, and
+	// SSE / WS routes need careful skip-listing to avoid breaking
+	// streaming. Set FASTCLAW_APM_HTTP_TRACE_ENABLED=true to opt in.
+	HTTPTraceEnabled bool
 }
 
 // EnvObservability holds Langfuse / OTel observability bootstrap settings.
@@ -225,6 +238,10 @@ func LoadEnv() *EnvConfig {
 
 	if v := os.Getenv("FASTCLAW_LOG_LEVEL"); v != "" {
 		cfg.Log.Level = v
+	}
+
+	if v := os.Getenv("FASTCLAW_APM_HTTP_TRACE_ENABLED"); v != "" {
+		cfg.APM.HTTPTraceEnabled = v == "true" || v == "1"
 	}
 
 	// Observability / Langfuse

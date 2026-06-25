@@ -88,6 +88,7 @@ type Server struct {
 	startedAt  time.Time
 	workspace  *workspace.WorkspaceRuntime
 	shutdown   *shutdown.State
+	middleware []func(http.Handler) http.Handler
 }
 
 // NewServer creates a setup wizard server on the given port.
@@ -182,6 +183,12 @@ func (s *Server) SetWebChannel(wc *channels.WebChannel) {
 
 func (s *Server) SetShutdownState(st *shutdown.State) {
 	s.shutdown = st
+}
+
+func (s *Server) UseHTTPMiddleware(middleware func(http.Handler) http.Handler) {
+	if middleware != nil {
+		s.middleware = append(s.middleware, middleware)
+	}
 }
 
 // chatEventHub returns the lazy-initialized hub. Centralized so every
@@ -466,6 +473,9 @@ func (s *Server) Run(ctx context.Context) error {
 			http.Redirect(w, r, s.basePath+"/", http.StatusMovedPermanently)
 		})
 		handler = outer
+	}
+	for i := len(s.middleware) - 1; i >= 0; i-- {
+		handler = s.middleware[i](handler)
 	}
 	srv := &http.Server{Addr: addr, Handler: s.rejectNewWorkWhenDraining(handler)}
 
