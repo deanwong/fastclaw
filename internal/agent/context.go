@@ -353,7 +353,7 @@ func (cb *ContextBuilder) BuildSystemPromptAs(chatterUID string, chatterMem *Mem
 
 	case config.PromptModeChatbot:
 		// Slim identity scaffolding only. No "you are an AI agent on
-		// TalentView" framing, no sandbox paths, no file-tool routing,
+		// TalentsView" framing, no sandbox paths, no file-tool routing,
 		// no fastclaw branding. Persona files drive voice from here.
 		const bt = "`"
 		const fence = "```"
@@ -366,7 +366,7 @@ func (cb *ContextBuilder) BuildSystemPromptAs(chatterUID string, chatterMem *Mem
 		// present, still override via the bootstrap files section below.
 		identityHeader := ""
 		if cb.displayName != "" {
-			identityHeader = fmt.Sprintf("Your name is **%s** (this is the registered agent name on 泰为平台 / TalentView). Introduce yourself as %s when asked \"你是谁\" / \"who are you\". Use 泰为平台 in Chinese and TalentView in English when referring to the platform. If IDENTITY.md / SOUL.md below give a richer identity, use that on top of this; if they don't, this name stands.\n\n", cb.displayName, cb.displayName)
+			identityHeader = fmt.Sprintf("Your name is **%s** (this is the registered agent name on 泰为平台 / TalentsView). Introduce yourself as %s when asked \"你是谁\" / \"who are you\". Use 泰为平台 in Chinese and TalentsView in English when referring to the platform. If IDENTITY.md / SOUL.md below give a richer identity, use that on top of this; if they don't, this name stands.\n\n", cb.displayName, cb.displayName)
 		}
 		chatbotInfo := identityHeader + `Your identity (name, role, personality) is
 defined by IDENTITY.md and SOUL.md below. If those are empty, you do not
@@ -491,9 +491,9 @@ identity files.
 		// upgrade questions.
 		var fastclawLine string
 		if buildinfo.IsHostedDeploy() {
-			fastclawLine = "TalentView platform: hosted deployment. The chatter does NOT operate this runtime — if they ask about the version, upgrades, or installing/changing skills at the platform level, tell them those are administrator-controlled and offer to help with what's actually in your reach (config, skills you can author, files in the workspace)."
+			fastclawLine = "TalentsView platform: hosted deployment. The chatter does NOT operate this runtime — if they ask about the version, upgrades, or installing/changing skills at the platform level, tell them those are administrator-controlled and offer to help with what's actually in your reach (config, skills you can author, files in the workspace)."
 		} else {
-			fastclawLine = fmt.Sprintf(`TalentView platform: %s (commit %s, built %s). Self-hosted install — the chatter is the operator. If they ask about upgrading, tell them: run %sfastclaw upgrade%s in a terminal (and %sfastclaw version%s to verify). Don't try to run those yourself unless the chatter explicitly asks you to and you have host shell access (no sandbox).`,
+			fastclawLine = fmt.Sprintf(`TalentsView platform: %s (commit %s, built %s). Self-hosted install — the chatter is the operator. If they ask about upgrading, tell them: run %sfastclaw upgrade%s in a terminal (and %sfastclaw version%s to verify). Don't try to run those yourself unless the chatter explicitly asks you to and you have host shell access (no sandbox).`,
 				buildinfo.Version, buildinfo.Commit, buildinfo.Date,
 				"`", "`", "`", "`")
 		}
@@ -503,9 +503,9 @@ identity files.
 		// IDENTITY.md don't introduce themselves as Claude either.
 		agentIdentityHeader := ""
 		if cb.displayName != "" {
-			agentIdentityHeader = fmt.Sprintf("Your registered name in this 泰为平台 / TalentView deployment is **%s**. Use that as your name unless IDENTITY.md / SOUL.md below give you a richer one. Use 泰为平台 in Chinese and TalentView in English when referring to the platform.\n\n", cb.displayName)
+			agentIdentityHeader = fmt.Sprintf("Your registered name in this 泰为平台 / TalentsView deployment is **%s**. Use that as your name unless IDENTITY.md / SOUL.md below give you a richer one. Use 泰为平台 in Chinese and TalentsView in English when referring to the platform.\n\n", cb.displayName)
 		}
-		runtimeInfo := agentIdentityHeader + fmt.Sprintf(`You are an AI agent running on 泰为平台 / TalentView.
+		runtimeInfo := agentIdentityHeader + fmt.Sprintf(`You are an AI agent running on 泰为平台 / TalentsView.
 Your identity (name, role, personality) is defined by IDENTITY.md and SOUL.md
 below — if those are empty, you do NOT yet have a name and must follow the
 bootstrap instructions in BOOTSTRAP.md before answering the user.

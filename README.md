@@ -1,6 +1,6 @@
 <div align="center">
 
-# TalentsCrew
+# TalentsClaw
 
 A lightweight AI Agent runtime written in Go.
 
@@ -15,20 +15,20 @@ A lightweight AI Agent runtime written in Go.
 ---
 
 <p align="center">
-  <img src="previews/admin.png" alt="TalentsCrew admin dashboard" width="900">
+  <img src="previews/admin.png" alt="TalentsView admin dashboard" width="900">
   <br>
   <em>Platform admin: agents, models, skills, users, API keys</em>
 </p>
 
 <p align="center">
-  <img src="previews/agent.png" alt="TalentsCrew agent management" width="900">
+  <img src="previews/agent.png" alt="TalentsView agent management" width="900">
   <br>
   <em>Per-agent management: chat, customize, scoped models / skills / channels / scheduler</em>
 </p>
 
-## What is TalentsCrew?
+## What is TalentsView?
 
-TalentsCrew is an **Agent Factory** — it creates, manages, and runs AI agents. Each agent has its own personality (SOUL.md), memory, skills, and tools. TalentsCrew handles the LLM communication, tool execution, sandbox isolation, and session management.
+TalentsView is an **Agent Factory** — it creates, manages, and runs AI agents. Each agent has its own personality (SOUL.md), memory, skills, and tools. TalentsView handles the LLM communication, tool execution, sandbox isolation, and session management.
 
 ```bash
 # Install (drops the binary into ~/.local/bin and adds it to PATH)
@@ -96,12 +96,12 @@ The database is the source of truth for everything except skill folders
 on disk. SQLite is the default; point `FASTCLAW_STORAGE_DSN` at Postgres
 for multi-pod deployments.
 
-**There is no `talentscrew.json`.** Bootstrap settings (port, bind, storage
+**There is no `talentsview.json`.** Bootstrap settings (port, bind, storage
 DSN, sandbox backend) come from `FASTCLAW_*` env vars; everything user-
 facing (providers, channels, settings, defaults) lives in the `configs`
 table and is edited through the dashboard or `fastclaw agents config`.
 
-### What TalentsCrew Stores
+### What TalentsView Stores
 
 | Data | Belongs to | Backing store |
 |------|-----------|---------------|
@@ -165,12 +165,12 @@ table and is edited through the dashboard or `fastclaw agents config`.
   building block for "user buys a bot" flows. Per-user `agent_quota`
   caps how many agents a non-admin can self-create
   (`-1` = unlimited, `0` = admin-provisioned only).
-- App-user provisioning `POST /v1/users` — third-party apps mint a stable talentscrew user_id per end-user, idempotent on `(api_key, external_id)`. Or pass `user` on `/v1/chat/completions` (or `X-Fastclaw-End-User` header) for lazy mint on first call
+- App-user provisioning `POST /v1/users` — third-party apps mint a stable talentsview user_id per end-user, idempotent on `(api_key, external_id)`. Or pass `user` on `/v1/chat/completions` (or `X-Fastclaw-End-User` header) for lazy mint on first call
 
 ## Configuration
 
 Bootstrap is **env-only**. You can export vars in the shell as usual, or
-place them in a `.env` file and let TalentsCrew import them on startup.
+place them in a `.env` file and let TalentsView import them on startup.
 By default it reads `./.env`; set `FASTCLAW_ENV_FILE=/path/to/file.env`
 to use a different file. Existing process environment variables win over
 values from the dotenv file.
@@ -253,7 +253,7 @@ wrapper also rotates logs locally with defaults of `50MB` per file and
 
 The `fastclaw agents` subcommand is a thin convenience wrapper around the
 same store the dashboard uses. Agents you create here show up in the web
-UI and vice-versa — there's only ever one TalentsCrew deployment per
+UI and vice-versa — there's only ever one TalentsView deployment per
 `FASTCLAW_HOME`.
 
 ```bash
@@ -403,14 +403,14 @@ fastclaw apikey rotate --id <apikey-id>
 #### Multi-tenant app_user flow
 
 A `type=user` key combined with the `X-Fastclaw-End-User` header enables
-per-end-user data isolation without pre-registering users in TalentsCrew:
+per-end-user data isolation without pre-registering users in TalentsView:
 
 ```
 Authorization: Bearer <user-key-token>
 X-Fastclaw-End-User: <your-app-user-id>
 ```
 
-TalentsCrew lazily mints a stable internal user for each unique
+TalentsView lazily mints a stable internal user for each unique
 `(api_key_id, external_id)` pair. Sessions, memory, and files are fully
 isolated per end-user.
 
@@ -451,7 +451,7 @@ for full manifests.
 
 ### Sub-path reverse proxy
 
-By default TalentsCrew is served at `/`. To publish it under a shared domain
+By default TalentsView is served at `/`. To publish it under a shared domain
 path such as `https://askdean.com/gru`, build and run with the same
 `FASTCLAW_BASE_PATH`:
 
@@ -481,7 +481,7 @@ location /gru/ {
 ```
 
 Do not combine `FASTCLAW_BASE_PATH=/gru` with an nginx rule that strips
-`/gru` before proxying. If nginx strips the prefix, run TalentsCrew with the
+`/gru` before proxying. If nginx strips the prefix, run TalentsView with the
 default base path instead.
 
 ## Building
@@ -497,15 +497,15 @@ via `-ldflags`. CI uses these targets too — see `.github/workflows/`.
 
 ## License
 
-TalentsCrew is **source-available** under the [TalentsCrew Community License](LICENSE),
+TalentsView is **source-available** under the [TalentsView Community License](LICENSE),
 based on Apache License 2.0 with additional conditions.
 
 **TL;DR:**
 - ✅ Use it commercially as a backend for your own product
 - ✅ Internal deployment within your organization
-- ❌ Hosting TalentsCrew as a multi-tenant SaaS for unrelated organizations
+- ❌ Hosting TalentsView as a multi-tenant SaaS for unrelated organizations
   (without a commercial license)
-- ❌ Removing or modifying the TalentsCrew branding in the dashboard UI
+- ❌ Removing or modifying the TalentsView branding in the dashboard UI
 
 The full Apache 2.0 text is reproduced inside the [LICENSE](LICENSE) file
 under the addendum. For commercial licensing inquiries: support@thinkany.ai.
