@@ -1,6 +1,6 @@
 export const en = {
   common: {
-    brandName: "TalentsCrew",
+    brandName: "TalentsView",
     save: "Save",
     saving: "Saving...",
     saved: "Saved",
