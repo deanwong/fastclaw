@@ -1,6 +1,6 @@
 <div align="center">
 
-# FastClaw
+# TalentsCrew
 
 A lightweight AI Agent runtime written in Go.
 
@@ -15,20 +15,20 @@ A lightweight AI Agent runtime written in Go.
 ---
 
 <p align="center">
-  <img src="previews/admin.png" alt="FastClaw admin dashboard" width="900">
+  <img src="previews/admin.png" alt="TalentsCrew admin dashboard" width="900">
   <br>
   <em>Platform admin: agents, models, skills, users, API keys</em>
 </p>
 
 <p align="center">
-  <img src="previews/agent.png" alt="FastClaw agent management" width="900">
+  <img src="previews/agent.png" alt="TalentsCrew agent management" width="900">
   <br>
   <em>Per-agent management: chat, customize, scoped models / skills / channels / scheduler</em>
 </p>
 
-## What is FastClaw?
+## What is TalentsCrew?
 
-FastClaw is an **Agent Factory** — it creates, manages, and runs AI agents. Each agent has its own personality (SOUL.md), memory, skills, and tools. FastClaw handles the LLM communication, tool execution, sandbox isolation, and session management.
+TalentsCrew is an **Agent Factory** — it creates, manages, and runs AI agents. Each agent has its own personality (SOUL.md), memory, skills, and tools. TalentsCrew handles the LLM communication, tool execution, sandbox isolation, and session management.
 
 ```bash
 # Install (drops the binary into ~/.local/bin and adds it to PATH)
@@ -96,12 +96,12 @@ The database is the source of truth for everything except skill folders
 on disk. SQLite is the default; point `FASTCLAW_STORAGE_DSN` at Postgres
 for multi-pod deployments.
 
-**There is no `fastclaw.json`.** Bootstrap settings (port, bind, storage
+**There is no `talentscrew.json`.** Bootstrap settings (port, bind, storage
 DSN, sandbox backend) come from `FASTCLAW_*` env vars; everything user-
 facing (providers, channels, settings, defaults) lives in the `configs`
 table and is edited through the dashboard or `fastclaw agents config`.
 
-### What FastClaw Stores
+### What TalentsCrew Stores
 
 | Data | Belongs to | Backing store |
 |------|-----------|---------------|
@@ -115,19 +115,19 @@ table and is edited through the dashboard or `fastclaw agents config`.
 ## Features
 
 ### LLM Providers
-- OpenAI, Anthropic, Ollama, OpenRouter, Groq, DeepSeek, Mistral, and any OpenAI-compatible API
-- Built-in company MaaS provider uses `FASTCLAW_MAAS_PROVIDER_KEY`, `FASTCLAW_MAAS_PROVIDER_LABEL`, and `FASTCLAW_MAAS_API_BASE`; users only enter key + model
+- OpenAI, Anthropic, Ollama, OpenRouter, DeepSeek, and any OpenAI-compatible API
+- Built-in TalentsView MaaS provider: set `FASTCLAW_MAAS_PROVIDER_KEY`, `FASTCLAW_MAAS_PROVIDER_LABEL`, and `FASTCLAW_MAAS_API_BASE`; users only enter key + model
 - Per-agent provider + model override (agent-scope shadows system by name)
 - Prompt cache support (RawAssistant preservation)
 
 ### Channels
-- Per-agent Telegram / Discord / Slack bot bindings — end-users chat with the agent on their platform
-- Tokens validated before save (Telegram `getMe`, Discord `/users/@me`, Slack `auth.test`)
+- Per-agent **Telegram**, **Discord**, **Slack**, **Feishu/Lark**, **WeCom** (企业微信), **WeChat** (微信), and **LINE** bot bindings — end-users chat with the agent on their platform
+- Tokens validated before save (Telegram `getMe`, Discord `/users/@me`, Slack `auth.test`, Feishu bot-info, etc.)
 - Sessions are isolated per channel + chatID, so a user's Telegram thread and Discord thread stay separate
 
 ### Tools & Sandbox
 - Built-in: exec, read_file, write_file, list_dir, web_fetch, web_search, memory_search
-- E2B cloud sandbox or Docker sandbox — automatic skill + workspace hydrate, post-exec sync (sandbox-side files mirrored back to the durable store after every tool call)
+- **Docker**, **E2B**, or **Boxlite** sandbox — automatic skill + workspace hydrate, post-exec sync (sandbox-side files mirrored back to the durable store after every tool call)
 - MCP server support
 - Plugin system (JSON-RPC subprocess)
 
@@ -140,6 +140,12 @@ table and is edited through the dashboard or `fastclaw agents config`.
 - MEMORY.md — long-term facts, auto-updated by heartbeat
 - Session-based context with full history preservation
 - Thinking/reasoning content preserved for memory extraction
+
+### Observability
+- OpenTelemetry-based runtime tracing, disabled by default
+- **Langfuse** backend: set `FASTCLAW_LANGFUSE_BASE_URL`, `FASTCLAW_LANGFUSE_PUBLIC_KEY`, `FASTCLAW_LANGFUSE_SECRET_KEY` (or the `LANGFUSE_*` aliases)
+- Generic **OTLP/HTTP** backend: set `FASTCLAW_OBSERVABILITY_OTLP_ENDPOINT` for Grafana Tempo, Jaeger, etc.
+- Configurable capture scope (user inputs, tool args, tool results, thinking) and redaction modes (`strict` / `balanced` / `off`)
 
 ### API
 - OpenAI-compatible `/v1/chat/completions` (streaming)
@@ -159,12 +165,12 @@ table and is edited through the dashboard or `fastclaw agents config`.
   building block for "user buys a bot" flows. Per-user `agent_quota`
   caps how many agents a non-admin can self-create
   (`-1` = unlimited, `0` = admin-provisioned only).
-- App-user provisioning `POST /v1/users` — third-party apps mint a stable fastclaw user_id per end-user, idempotent on `(api_key, external_id)`. Or pass `user` on `/v1/chat/completions` (or `X-Fastclaw-End-User` header) for lazy mint on first call
+- App-user provisioning `POST /v1/users` — third-party apps mint a stable talentscrew user_id per end-user, idempotent on `(api_key, external_id)`. Or pass `user` on `/v1/chat/completions` (or `X-Fastclaw-End-User` header) for lazy mint on first call
 
 ## Configuration
 
 Bootstrap is **env-only**. You can export vars in the shell as usual, or
-place them in a `.env` file and let FastClaw import them on startup.
+place them in a `.env` file and let TalentsCrew import them on startup.
 By default it reads `./.env`; set `FASTCLAW_ENV_FILE=/path/to/file.env`
 to use a different file. Existing process environment variables win over
 values from the dotenv file.
@@ -178,16 +184,37 @@ through the dashboard or `fastclaw agents config`.
 | `FASTCLAW_HOME` | `~/.fastclaw` | Where the SQLite DB and skill folders live. |
 | `FASTCLAW_PORT` | `18953` | Gateway HTTP port. |
 | `FASTCLAW_BIND` | `loopback` | `loopback` (127.0.0.1) or `all` (0.0.0.0). |
-| `FASTCLAW_BASE_PATH` | `/` | URL prefix for sub-path deployments, e.g. `/gru`. The same value must be set when building the web bundle and when running the gateway. |
+| `FASTCLAW_BASE_PATH` | `/` | URL prefix for sub-path deployments, e.g. `/gru`. Must be the same at build time and runtime. |
+| `FASTCLAW_DEPLOY` | unset | `self-hosted` or `hosted`; controls feature flags for hosting mode. |
+| `FASTCLAW_ALLOW_HOST_EXEC` | `0` | Set to `1` to allow agents to exec on the host without a sandbox. |
 | `FASTCLAW_STORAGE_TYPE` | `sqlite` | `sqlite` or `postgres`. |
 | `FASTCLAW_STORAGE_DSN` | empty | Postgres DSN, e.g. `postgres://u:p@host:5432/db?sslmode=disable`. Empty = sqlite at `$FASTCLAW_HOME/fastclaw.db`. |
-| `FASTCLAW_STORAGE_AUTO_MIGRATE` | `true` | Apply schema migrations on boot. In production you can set this to `false` and run `fastclaw migrate-db` during deployment. |
+| `FASTCLAW_STORAGE_AUTO_MIGRATE` | `true` | Apply schema migrations on boot. In production set to `false` and run `fastclaw migrate-db` during deployment. |
+| `FASTCLAW_WORKSPACE_STORE_TYPE` | `catalog` | `catalog` (SQL metadata + object store bytes) or `directfs` (local filesystem, single-node only). |
+| `FASTCLAW_WORKSPACE_STORE_ROOT` | unset | Root path for the `directfs` workspace backend. |
+| `FASTCLAW_WORKSPACE_RUNTIME_ROOT` | `$FASTCLAW_HOME/workspace-runtime` | Host directory mounted as Docker `/workspace`. Set to a stable host path in NAS-backed deployments. |
+| `FASTCLAW_NODE_ID` | hostname | Node identity for shared maintenance jobs (workspace GC, etc.). |
+| `FASTCLAW_MASTER_NODE_ID` | unset | Designate exactly one node as master for NAS-backed multi-node deployments. |
+| `FASTCLAW_RUNTIME_GC_ENABLED` | `false` | Enable Docker workspace-runtime garbage collection. |
 | `FASTCLAW_SANDBOX_ENABLED` | dashboard | Override the Settings → Runtime toggle. |
-| `FASTCLAW_SANDBOX_BACKEND` | dashboard | `docker` or `e2b`. |
-| `FASTCLAW_SANDBOX_IMAGE` | dashboard | Docker image (Docker backend) or template id (E2B). |
+| `FASTCLAW_SANDBOX_BACKEND` | dashboard | `docker`, `e2b`, or `boxlite`. |
+| `FASTCLAW_SANDBOX_IMAGE` | dashboard | Docker image (Docker/Boxlite backend) or E2B template id. |
+| `FASTCLAW_SANDBOX_BOXLITE_URL` | unset | Boxlite REST API base URL, e.g. `https://api.boxlite.ai/v1`. |
+| `FASTCLAW_SANDBOX_BOXLITE_CLIENT_ID` | `default` | Boxlite client identifier. |
+| `BOXLITE_API_KEY` | unset | Bearer token for the Boxlite API. |
 | `FASTCLAW_OBJECT_STORE_*` | unset | S3-compatible blob store for distributed deploys (multi-pod skill / file hydration). |
 | `FASTCLAW_SKILL_REGISTRY` | `skillhub` | `skillhub` uses the company SkillHub; `internet` uses skills.sh + ClawHub. |
-| `FASTCLAW_SKILLHUB_BASE_URL` | built-in default | Company SkillHub base URL used by skill search / install when `FASTCLAW_SKILL_REGISTRY=skillhub`. |
+| `FASTCLAW_SKILLHUB_BASE_URL` | built-in default | Company SkillHub base URL when `FASTCLAW_SKILL_REGISTRY=skillhub`. |
+| `FASTCLAW_ENTERPRISE_GATEWAY_SECRET_KEY` | unset | 32-byte AES-GCM key for the enterprise gateway `X-EIPGW-USERID` header. Overrides the DB setting. |
+| `FASTCLAW_ENTERPRISE_HR_SYNC_STRATEGY` | `hr_sync_v1` | `hr_sync_v1` (legacy) or `hr_sync_v2` for the HR directory sync source. |
+| `FASTCLAW_OBSERVABILITY_ENABLED` | `false` | Enable OpenTelemetry tracing. |
+| `FASTCLAW_OBSERVABILITY_EXPORTER` | unset | `langfuse_otlp_http` or `otlp_http`. |
+| `FASTCLAW_OBSERVABILITY_OTLP_ENDPOINT` | unset | Generic OTLP/HTTP trace endpoint (Grafana Tempo, Jaeger, …). |
+| `FASTCLAW_OBSERVABILITY_SAMPLE_RATIO` | `1.0` | Trace sampling ratio (0.0–1.0). |
+| `FASTCLAW_LANGFUSE_BASE_URL` | unset | Langfuse instance URL, e.g. `https://cloud.langfuse.com`. |
+| `FASTCLAW_LANGFUSE_PUBLIC_KEY` | unset | Langfuse public key (also accepted as `LANGFUSE_PUBLIC_KEY`). |
+| `FASTCLAW_LANGFUSE_SECRET_KEY` | unset | Langfuse secret key (also accepted as `LANGFUSE_SECRET_KEY`). |
+| `FASTCLAW_SEARXNG_ENDPOINT` | unset | SearXNG base URL for the `web_search` tool. |
 | `FASTCLAW_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error`. |
 
 Anything not on this list — providers, models, default model, skill
@@ -226,7 +253,7 @@ wrapper also rotates logs locally with defaults of `50MB` per file and
 
 The `fastclaw agents` subcommand is a thin convenience wrapper around the
 same store the dashboard uses. Agents you create here show up in the web
-UI and vice-versa — there's only ever one fastclaw deployment per
+UI and vice-versa — there's only ever one TalentsCrew deployment per
 `FASTCLAW_HOME`.
 
 ```bash
@@ -321,8 +348,8 @@ fastclaw agents config alpha set provider.openai.models '[]'        # explicit c
 fastclaw agents config alpha set provider.maas.apiKey sk-...
 ```
 
-Provider presets ship for `maas`, `openai`, `openrouter`, `anthropic`, `ollama`,
-`groq`, `deepseek`, `mistral` — `--api-key-env` populates `apiKey` from
+Provider presets ship for `maas` (TalentsView), `openai`, `openrouter`,
+`anthropic`, `deepseek`, `ollama` — `--api-key-env` populates `apiKey` from
 the named environment variable, the rest comes from the preset.
 
 #### Agent system files
@@ -376,14 +403,14 @@ fastclaw apikey rotate --id <apikey-id>
 #### Multi-tenant app_user flow
 
 A `type=user` key combined with the `X-Fastclaw-End-User` header enables
-per-end-user data isolation without pre-registering users in FastClaw:
+per-end-user data isolation without pre-registering users in TalentsCrew:
 
 ```
 Authorization: Bearer <user-key-token>
 X-Fastclaw-End-User: <your-app-user-id>
 ```
 
-FastClaw lazily mints a stable internal user for each unique
+TalentsCrew lazily mints a stable internal user for each unique
 `(api_key_id, external_id)` pair. Sessions, memory, and files are fully
 isolated per end-user.
 
@@ -424,7 +451,7 @@ for full manifests.
 
 ### Sub-path reverse proxy
 
-By default FastClaw is served at `/`. To publish it under a shared domain
+By default TalentsCrew is served at `/`. To publish it under a shared domain
 path such as `https://askdean.com/gru`, build and run with the same
 `FASTCLAW_BASE_PATH`:
 
@@ -454,7 +481,7 @@ location /gru/ {
 ```
 
 Do not combine `FASTCLAW_BASE_PATH=/gru` with an nginx rule that strips
-`/gru` before proxying. If nginx strips the prefix, run FastClaw with the
+`/gru` before proxying. If nginx strips the prefix, run TalentsCrew with the
 default base path instead.
 
 ## Building
@@ -470,15 +497,15 @@ via `-ldflags`. CI uses these targets too — see `.github/workflows/`.
 
 ## License
 
-FastClaw is **source-available** under the [FastClaw Community License](LICENSE),
+TalentsCrew is **source-available** under the [TalentsCrew Community License](LICENSE),
 based on Apache License 2.0 with additional conditions.
 
 **TL;DR:**
 - ✅ Use it commercially as a backend for your own product
 - ✅ Internal deployment within your organization
-- ❌ Hosting FastClaw as a multi-tenant SaaS for unrelated organizations
+- ❌ Hosting TalentsCrew as a multi-tenant SaaS for unrelated organizations
   (without a commercial license)
-- ❌ Removing or modifying the FastClaw branding in the dashboard UI
+- ❌ Removing or modifying the TalentsCrew branding in the dashboard UI
 
 The full Apache 2.0 text is reproduced inside the [LICENSE](LICENSE) file
 under the addendum. For commercial licensing inquiries: support@thinkany.ai.

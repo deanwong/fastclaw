@@ -1,6 +1,6 @@
 export const en = {
   common: {
-    brandName: "TalentsView",
+    brandName: "TalentsCrew",
     save: "Save",
     saving: "Saving...",
     saved: "Saved",
@@ -702,7 +702,8 @@ export const en = {
     removeAttachment: "Remove attachment",
     stopGenerating: "Stop generating",
     sendMessage: "Send message",
-    composerPlaceholder: "Message {agent} or type / for commands...",
+    composerPlaceholder: "Message {agent}, type @ to reference files, or / for commands...",
+    composerHint: "Type @ to reference a workspace file, Enter to send, Shift+Enter for a new line",
     imagePreview: "Image preview",
     closePreview: "Close preview",
     toggleWorkspace: "Toggle workspace",
