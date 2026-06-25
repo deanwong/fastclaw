@@ -181,15 +181,17 @@ type UnitTokenCfg struct {
 	PermissionSetID string `json:"permissionSetId,omitempty"`
 	ScenarioKey     string `json:"scenarioKey,omitempty"`
 	EnvKey          string `json:"envKey,omitempty"`
+	TimeoutSec      int    `json:"timeoutSec,omitempty"`
 }
 
 // HTSkillTokenCfg controls optional per-chatter token injection into fresh
 // sandbox environments for SkillHub runtime calls. Workcode is resolved from
 // the active chatter and sent as X-user-id by the caller.
 type HTSkillTokenCfg struct {
-	Enabled  bool   `json:"enabled,omitempty"`
-	ClientID string `json:"clientId,omitempty"`
-	EnvKey   string `json:"envKey,omitempty"`
+	Enabled    bool   `json:"enabled,omitempty"`
+	ClientID   string `json:"clientId,omitempty"`
+	EnvKey     string `json:"envKey,omitempty"`
+	TimeoutSec int    `json:"timeoutSec,omitempty"`
 }
 
 // SandboxCfg holds sandbox configuration for an agent.

@@ -17,6 +17,7 @@ import (
 )
 
 const DefaultUnitEnvKey = "AGENTOS_UNIT_TOKEN"
+const defaultTokenTimeout = 15 * time.Second
 
 type UnitClient struct {
 	cfg    config.UnitTokenCfg
@@ -46,9 +47,13 @@ func NewUnitClient(cfg config.UnitTokenCfg) (*UnitClient, error) {
 	if _, err := url.ParseRequestURI(cfg.Endpoint); err != nil {
 		return nil, fmt.Errorf("unit token endpoint: %w", err)
 	}
+	timeout := defaultTokenTimeout
+	if cfg.TimeoutSec > 0 {
+		timeout = time.Duration(cfg.TimeoutSec) * time.Second
+	}
 	return &UnitClient{
 		cfg:    cfg,
-		client: ghttp.New(ghttp.WithTimeout(15*time.Second), ghttp.WithMaxResponseBytes(1<<20)),
+		client: ghttp.New(ghttp.WithTimeout(timeout), ghttp.WithMaxResponseBytes(1<<20)),
 	}, nil
 }
 

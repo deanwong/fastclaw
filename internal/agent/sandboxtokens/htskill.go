@@ -36,9 +36,13 @@ func NewHTSkillClient(cfg config.HTSkillTokenCfg) (*HTSkillClient, error) {
 	if cfg.EnvKey == "" {
 		cfg.EnvKey = DefaultHTSkillEnvKey
 	}
+	timeout := defaultTokenTimeout
+	if cfg.TimeoutSec > 0 {
+		timeout = time.Duration(cfg.TimeoutSec) * time.Second
+	}
 	return &HTSkillClient{
 		cfg:    cfg,
-		client: ghttp.New(ghttp.WithTimeout(15*time.Second), ghttp.WithMaxResponseBytes(1<<20)),
+		client: ghttp.New(ghttp.WithTimeout(timeout), ghttp.WithMaxResponseBytes(1<<20)),
 	}, nil
 }
 

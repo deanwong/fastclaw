@@ -67,6 +67,7 @@ func TestLoadEnvAppliesSandboxUnitToken(t *testing.T) {
 	t.Setenv("FASTCLAW_SANDBOX_UNIT_TOKEN_PERMISSION_SET_ID", "153")
 	t.Setenv("FASTCLAW_SANDBOX_UNIT_TOKEN_SCENARIO_KEY", "sk-123abc")
 	t.Setenv("FASTCLAW_SANDBOX_UNIT_TOKEN_ENV_KEY", "AGENTOS_UNIT_TOKEN")
+	t.Setenv("FASTCLAW_SANDBOX_TOKEN_TIMEOUT_SEC", "20")
 
 	cfg := &Config{}
 	LoadEnv().ApplyToConfig(cfg)
@@ -88,6 +89,12 @@ func TestLoadEnvAppliesSandboxUnitToken(t *testing.T) {
 	}
 	if got := cfg.Sandbox.UnitToken.EnvKey; got != "AGENTOS_UNIT_TOKEN" {
 		t.Fatalf("envKey = %q", got)
+	}
+	if got := cfg.Sandbox.UnitToken.TimeoutSec; got != 20 {
+		t.Fatalf("timeoutSec = %d", got)
+	}
+	if got := cfg.Sandbox.HTSkillToken.TimeoutSec; got != 20 {
+		t.Fatalf("htskill timeoutSec = %d", got)
 	}
 }
 

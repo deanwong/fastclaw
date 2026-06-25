@@ -66,6 +66,7 @@ type EnvSandbox struct {
 	UnitTokenPermission  string // FASTCLAW_SANDBOX_UNIT_TOKEN_PERMISSION_SET_ID
 	UnitTokenScenarioKey string // FASTCLAW_SANDBOX_UNIT_TOKEN_SCENARIO_KEY
 	UnitTokenEnvKey      string // FASTCLAW_SANDBOX_UNIT_TOKEN_ENV_KEY
+	TokenTimeoutSec      int    // FASTCLAW_SANDBOX_TOKEN_TIMEOUT_SEC
 	HTSkillTokenEnabled  bool   // FASTCLAW_SANDBOX_HTSKILL_TOKEN_ENABLED
 	HTSkillTokenClientID string // FASTCLAW_SANDBOX_HTSKILL_CLIENT_ID
 }
@@ -212,6 +213,11 @@ func LoadEnv() *EnvConfig {
 	}
 	if v := os.Getenv("FASTCLAW_SANDBOX_UNIT_TOKEN_ENV_KEY"); v != "" {
 		cfg.Sandbox.UnitTokenEnvKey = v
+	}
+	if v := os.Getenv("FASTCLAW_SANDBOX_TOKEN_TIMEOUT_SEC"); v != "" {
+		if sec, err := strconv.Atoi(v); err == nil {
+			cfg.Sandbox.TokenTimeoutSec = sec
+		}
 	}
 	if v := os.Getenv("FASTCLAW_SANDBOX_HTSKILL_TOKEN_ENABLED"); v != "" {
 		cfg.Sandbox.HTSkillTokenEnabled = v == "true" || v == "1"
@@ -541,6 +547,10 @@ func (e *EnvConfig) ApplyToConfig(cfg *Config) {
 		}
 		if e.Sandbox.UnitTokenEnvKey != "" {
 			cfg.Sandbox.UnitToken.EnvKey = e.Sandbox.UnitTokenEnvKey
+		}
+		if e.Sandbox.TokenTimeoutSec > 0 {
+			cfg.Sandbox.UnitToken.TimeoutSec = e.Sandbox.TokenTimeoutSec
+			cfg.Sandbox.HTSkillToken.TimeoutSec = e.Sandbox.TokenTimeoutSec
 		}
 		if e.Sandbox.HTSkillTokenEnabled {
 			cfg.Sandbox.HTSkillToken.Enabled = true
