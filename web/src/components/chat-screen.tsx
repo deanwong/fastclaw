@@ -556,9 +556,11 @@ export function ChatScreen() {
     const composerText = (overrideText ?? input).trim();
     const text = composerText;
     const turnSelectedSkills = overrideText === undefined ? selectedSkills : [];
-    // Allow sending with attachments only (no text), but require at least one.
+    // New sessions require a text message to serve as the session title.
+    // Existing sessions may be sent with attachments only (no text).
+    const isNewSession = messages.length === 0;
     if (
-      (!text && attachments.length === 0) ||
+      (!text && (isNewSession || attachments.length === 0)) ||
       !selectedAgent ||
       isReadOnlyView ||
       isHydratingExistingSession ||
