@@ -200,6 +200,8 @@ export function ChatScreen() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [filesSheetOpen, setFilesSheetOpen] = useState(false);
   const [attachments, setAttachments] = useState<File[]>([]);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const dragCounterRef = useRef(0);
   const [skillMenuOpen, setSkillMenuOpen] = useState(false);
   const [skillQuery, setSkillQuery] = useState("");
   const [selectedSkills, setSelectedSkills] = useState<ComposerSkill[]>([]);
@@ -485,6 +487,37 @@ export function ChatScreen() {
   const openFilePicker = useCallback(() => {
     if (composerActionDisabled) return;
     fileInputRef.current?.click();
+  }, [composerActionDisabled]);
+
+  const handleDragEnter = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    if (composerActionDisabled) return;
+    // Only react to file drags.
+    if (!Array.from(e.dataTransfer.types).includes("Files")) return;
+    dragCounterRef.current += 1;
+    if (dragCounterRef.current === 1) setIsDragOver(true);
+  }, [composerActionDisabled]);
+
+  const handleDragLeave = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    dragCounterRef.current -= 1;
+    if (dragCounterRef.current === 0) setIsDragOver(false);
+  }, []);
+
+  const handleDragOver = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  }, []);
+
+  const handleDrop = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    dragCounterRef.current = 0;
+    setIsDragOver(false);
+    if (composerActionDisabled) return;
+    const droppedFiles = Array.from(e.dataTransfer.files);
+    if (droppedFiles.length > 0) {
+      setAttachments((prev) => [...prev, ...droppedFiles]);
+    }
   }, [composerActionDisabled]);
 
   const openSkillSettings = useCallback(() => {
@@ -1375,10 +1408,20 @@ export function ChatScreen() {
     <div className="flex h-[calc(100vh-3rem)] flex-row">
       <div
         className={
-          "flex flex-1 min-w-0 flex-col" +
+          "relative flex flex-1 min-w-0 flex-col" +
           (isEmpty ? " justify-center pb-12" : "")
         }
+        onDragEnter={handleDragEnter}
+        onDragLeave={handleDragLeave}
+        onDragOver={handleDragOver}
+        onDrop={handleDrop}
       >
+        {isDragOver && (
+          <div className="pointer-events-none absolute inset-0 z-50 flex flex-col items-center justify-center gap-3 rounded-lg border-2 border-dashed border-primary bg-primary/10 backdrop-blur-[2px]">
+            <Paperclip className="h-10 w-10 text-primary" />
+            <p className="text-sm font-medium text-primary">松开以添加附件</p>
+          </div>
+        )}
         {/* Messages — react-virtuoso virtual list */}
         <div className={"min-h-0 overflow-hidden " + (isEmpty ? "shrink-0" : "flex-1")}>
           <ChatMessageList
@@ -1645,7 +1688,7 @@ export function ChatScreen() {
                     ) : (
                       <Button
                         onClick={() => handleSend()}
-                        disabled={composerDisabled || (!input.trim() && attachments.length === 0)}
+                        disabled={composerDisabled || (!input.trim() && (messages.length === 0 || attachments.length === 0))}
                         size="icon"
                         className="h-11 w-11 shrink-0 rounded-full bg-[#1a73e8] text-white hover:bg-[#1557b0] disabled:bg-[#d2e3fc] disabled:text-white disabled:opacity-100 dark:disabled:bg-muted"
                         aria-label={t("chat.sendMessage")}
@@ -1718,7 +1761,7 @@ export function ChatScreen() {
                   ) : (
                     <Button
                       onClick={() => handleSend()}
-                      disabled={composerDisabled || (!input.trim() && attachments.length === 0)}
+                      disabled={composerDisabled || (!input.trim() && (messages.length === 0 || attachments.length === 0))}
                       size="icon"
                       className="h-11 w-11 shrink-0 rounded-full bg-[#1a73e8] text-white hover:bg-[#1557b0] disabled:bg-[#d2e3fc] disabled:text-white disabled:opacity-100 dark:disabled:bg-muted"
                       aria-label={t("chat.sendMessage")}
