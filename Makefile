@@ -41,7 +41,7 @@ build: build-web bundle-skills
 	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o bin/fastclaw ./cmd/fastclaw
 
 # 构建并立即运行，方便本地调试。
-# 用法: make buildAndRun BASE_PATH=/gru
+# 用法: make buildAndRun BASE_PATH=/crew
 buildAndRun: build
 	./bin/fastclaw
 

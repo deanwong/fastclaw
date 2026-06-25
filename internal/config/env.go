@@ -33,7 +33,7 @@ type EnvConfig struct {
 type EnvGateway struct {
 	Port            int    // FASTCLAW_PORT       — default 18953
 	Bind            string // FASTCLAW_BIND       — "loopback" (default) or "all"
-	BasePath        string // FASTCLAW_BASE_PATH  — "/" (default) or e.g. "/gru"
+	BasePath        string // FASTCLAW_BASE_PATH  — "/" (default) or e.g. "/crew"
 	DrainTimeoutSec int    // FASTCLAW_GATEWAY_DRAIN_TIMEOUT_SEC — default 25
 }
 

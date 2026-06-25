@@ -184,7 +184,7 @@ through the dashboard or `fastclaw agents config`.
 | `FASTCLAW_HOME` | `~/.fastclaw` | Where the SQLite DB and skill folders live. |
 | `FASTCLAW_PORT` | `18953` | Gateway HTTP port. |
 | `FASTCLAW_BIND` | `loopback` | `loopback` (127.0.0.1) or `all` (0.0.0.0). |
-| `FASTCLAW_BASE_PATH` | `/` | URL prefix for sub-path deployments, e.g. `/gru`. Must be the same at build time and runtime. |
+| `FASTCLAW_BASE_PATH` | `/` | URL prefix for sub-path deployments, e.g. `/crew`. Must be the same at build time and runtime. |
 | `FASTCLAW_DEPLOY` | unset | `self-hosted` or `hosted`; controls feature flags for hosting mode. |
 | `FASTCLAW_ALLOW_HOST_EXEC` | `0` | Set to `1` to allow agents to exec on the host without a sandbox. |
 | `FASTCLAW_STORAGE_TYPE` | `sqlite` | `sqlite` or `postgres`. |
@@ -423,8 +423,8 @@ For a sub-path deployment, pass the same base path at image build time
 and container run time:
 
 ```bash
-docker build --build-arg FASTCLAW_BASE_PATH=/gru -t fastclaw-gru .
-docker run -e FASTCLAW_BASE_PATH=/gru -p 18953:18953 fastclaw-gru
+docker build --build-arg FASTCLAW_BASE_PATH=/crew -t fastclaw-gru .
+docker run -e FASTCLAW_BASE_PATH=/crew -p 18953:18953 fastclaw-gru
 ```
 
 ### Kubernetes
@@ -452,27 +452,27 @@ for full manifests.
 ### Sub-path reverse proxy
 
 By default TalentsView is served at `/`. To publish it under a shared domain
-path such as `https://askdean.com/gru`, build and run with the same
+path such as `https://askdean.com/crew`, build and run with the same
 `FASTCLAW_BASE_PATH`:
 
 ```bash
-make build BASE_PATH=/gru
-FASTCLAW_BASE_PATH=/gru ./bin/fastclaw gateway --port 18953
+make build BASE_PATH=/crew
+FASTCLAW_BASE_PATH=/crew ./bin/fastclaw gateway --port 18953
 ```
 
 The build-time value is required because the Next.js static export bakes
-asset URLs such as `/gru/_next/...` into the generated files. The runtime
-value is required so the Go gateway only serves routes under `/gru/...`
+asset URLs such as `/crew/_next/...` into the generated files. The runtime
+value is required so the Go gateway only serves routes under `/crew/...`
 and strips that prefix before dispatching to internal handlers.
 
-Use a proxy that preserves the `/gru` prefix:
+Use a proxy that preserves the `/crew` prefix:
 
 ```nginx
-location = /gru {
-  return 301 /gru/;
+location = /crew {
+  return 301 /crew/;
 }
 
-location /gru/ {
+location /crew/ {
   proxy_pass http://192.168.31.252:18953;
   proxy_set_header Host $host;
   proxy_set_header X-Forwarded-Proto $scheme;
@@ -480,8 +480,8 @@ location /gru/ {
 }
 ```
 
-Do not combine `FASTCLAW_BASE_PATH=/gru` with an nginx rule that strips
-`/gru` before proxying. If nginx strips the prefix, run TalentsView with the
+Do not combine `FASTCLAW_BASE_PATH=/crew` with an nginx rule that strips
+`/crew` before proxying. If nginx strips the prefix, run TalentsView with the
 default base path instead.
 
 ## Building

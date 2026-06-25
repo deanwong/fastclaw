@@ -17,7 +17,7 @@ FastClaw currently has three related workspace concepts:
 For Docker sandboxes, `DockerExecutorPool.Get` currently materializes the current workspace view and bind-mounts that revisioned materialized directory into the container:
 
 ```text
-/app/gru/workspace-materialized/session_view/agt_xxx/s-xxx/35 -> /workspace
+/app/crew/workspace-materialized/session_view/agt_xxx/s-xxx/35 -> /workspace
 ```
 
 The Docker executor is cached by `(agentID, projectID, sessionID)`, not by materialized revision. Once a container is created, its bind mount remains fixed.

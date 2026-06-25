@@ -19,7 +19,7 @@ func TestLoadDotEnvFileLoadsUnsetVarsOnly(t *testing.T) {
 	content := []byte("" +
 		"FASTCLAW_STORAGE_TYPE=sqlite\n" +
 		"FASTCLAW_PORT=19001\n" +
-		"FASTCLAW_BASE_PATH=\"/gru\"\n" +
+		"FASTCLAW_BASE_PATH=\"/crew\"\n" +
 		"FASTCLAW_LOG_LEVEL=debug # comment\n" +
 		"FASTCLAW_STORAGE_DSN='postgres://demo:demo@127.0.0.1:5432/fastclaw?sslmode=disable'\n")
 	if err := os.WriteFile(envPath, content, 0o644); err != nil {
@@ -38,8 +38,8 @@ func TestLoadDotEnvFileLoadsUnsetVarsOnly(t *testing.T) {
 	if got := os.Getenv("FASTCLAW_PORT"); got != "19001" {
 		t.Fatalf("FASTCLAW_PORT = %q, want 19001", got)
 	}
-	if got := os.Getenv("FASTCLAW_BASE_PATH"); got != "/gru" {
-		t.Fatalf("FASTCLAW_BASE_PATH = %q, want /gru", got)
+	if got := os.Getenv("FASTCLAW_BASE_PATH"); got != "/crew" {
+		t.Fatalf("FASTCLAW_BASE_PATH = %q, want /crew", got)
 	}
 	if got := os.Getenv("FASTCLAW_LOG_LEVEL"); got != "debug" {
 		t.Fatalf("FASTCLAW_LOG_LEVEL = %q, want debug", got)
@@ -237,7 +237,7 @@ func TestParseDotEnvLine(t *testing.T) {
 		ok   bool
 	}{
 		{line: "FASTCLAW_PORT=18953", key: "FASTCLAW_PORT", val: "18953", ok: true},
-		{line: "FASTCLAW_BASE_PATH=\"/gru\"", key: "FASTCLAW_BASE_PATH", val: "/gru", ok: true},
+		{line: "FASTCLAW_BASE_PATH=\"/crew\"", key: "FASTCLAW_BASE_PATH", val: "/crew", ok: true},
 		{line: "FASTCLAW_LOG_LEVEL=debug # comment", key: "FASTCLAW_LOG_LEVEL", val: "debug", ok: true},
 		{line: "FASTCLAW_STORAGE_DSN='postgres://u:p@127.0.0.1/db?sslmode=disable'", key: "FASTCLAW_STORAGE_DSN", val: "postgres://u:p@127.0.0.1/db?sslmode=disable", ok: true},
 		{line: "export FASTCLAW_BIND=all", key: "export FASTCLAW_BIND", val: "all", ok: true},

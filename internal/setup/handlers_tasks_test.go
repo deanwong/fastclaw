@@ -101,7 +101,7 @@ func TestServerBasePathPrefixesRoutes(t *testing.T) {
 	ctx := context.Background()
 	s, _, _, _ := newAuthTestServer(t, ctx)
 	s.port = freeTCPPort(t)
-	s.SetBasePath("/gru/")
+	s.SetBasePath("/crew/")
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -111,9 +111,9 @@ func TestServerBasePathPrefixesRoutes(t *testing.T) {
 		errCh <- s.Run(runCtx)
 	}()
 	baseURL := "http://127.0.0.1:" + strconv.Itoa(s.port)
-	waitForSetupServer(t, baseURL+"/gru", errCh)
+	waitForSetupServer(t, baseURL+"/crew", errCh)
 
-	resp, err := setupRouteTestHTTPClient.Get(baseURL + "/gru/healthz")
+	resp, err := setupRouteTestHTTPClient.Get(baseURL + "/crew/healthz")
 	if err != nil {
 		t.Fatalf("GET prefixed healthz: %v", err)
 	}
