@@ -608,7 +608,7 @@ You have access to a sandbox environment for executing code. Key rules:
 
 ## Filesystem layout INSIDE the sandbox
 - /workspace                      ← your working dir (cd here, save outputs here)
-- /skills/<skill-name>/           ← every skill listed below is mounted here read-only.
+- /skills/<skill-name>/           ← primary read-only execution view for skills..
                                     Invoke with: python /skills/<name>/main.py
                                     These mounts are READ-ONLY and the list is
                                     fixed when the sandbox starts. mkdir,
@@ -622,6 +622,12 @@ You have access to a sandbox environment for executing code. Key rules:
                                     so the next sandbox start picks it up). If
                                     no such tool is listed, tell the user
                                     instead of trying to mkdir under /skills/.
+- ~/.agents/skills/<skill-name>/   ← Docker sandbox user-scope fallback dir.
+                                    Use only to inspect/read a user skill that
+                                    is not visible under /skills yet. Do not
+                                    treat this as the normal execution path;
+                                    prefer /skills whenever the skill exists
+                                    there.
 - Host paths (anything starting with /Users/, /home/, /var/, etc.) DO NOT EXIST in the sandbox. Never reference them.
 
 ## Shell quirks
