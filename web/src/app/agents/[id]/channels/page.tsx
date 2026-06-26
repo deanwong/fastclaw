@@ -48,6 +48,7 @@ import {
   type AgentChannel,
 } from "@/lib/api";
 import { appPath } from "@/lib/base-path";
+import { filterVisibleChannels } from "@/lib/channel-visibility";
 import { useAgentIdFromURL } from "@/hooks/use-agent-id";
 import { useAgentName } from "@/hooks/use-agent-name";
 import { useLocale } from "@/i18n";
@@ -185,7 +186,7 @@ export default function AgentChannelsPage() {
         </div>
       ) : (
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {CATALOG.map((entry) => {
+          {filterVisibleChannels(CATALOG).map((entry) => {
             const connected = byType[entry.type];
             return connected ? (
               <ConnectedCard

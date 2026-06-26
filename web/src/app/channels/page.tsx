@@ -16,6 +16,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Radio, MessageCircle, Hash, Send } from "lucide-react";
 import { getChannels, type ChannelInfo } from "@/lib/api";
+import { filterVisibleChannels } from "@/lib/channel-visibility";
 import { useLocale } from "@/i18n";
 
 const channelIcons: Record<string, React.ElementType> = {
@@ -39,7 +40,7 @@ export default function ChannelsPage() {
   const fetchChannels = () => {
     setLoading(true);
     getChannels()
-      .then(setChannels)
+      .then((list) => setChannels(filterVisibleChannels(list)))
       .catch(() => setChannels([]))
       .finally(() => setLoading(false));
   };
