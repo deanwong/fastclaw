@@ -175,7 +175,6 @@ export async function deleteAgentSkill(agentId: string, name: string) {
 export async function searchSkills(
   query: string,
 ): Promise<SkillSearchResult[]> {
-  if (!query.trim()) return [];
   const res = await apiFetch(
     `/api/skills/search?source=auto&q=${encodeURIComponent(query)}`,
   );
