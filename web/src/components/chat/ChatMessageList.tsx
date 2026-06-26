@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useMemo, useCallback, useRef, useState, type RefObject } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useCallback, useRef, useState, type RefObject } from "react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { splitDataImages } from "@/components/chat/image-utils";
 import { splitOnMarker, SPLIT_MARKER } from "@/components/chat/utils";
@@ -38,6 +38,9 @@ type SplitBubbleItem = {
 };
 
 type RenderItem = BubbleItem | ToolBundleItem | SplitBubbleItem;
+
+const INIT_STABLE_REVEAL_MS = 350;
+const INIT_FALLBACK_REVEAL_MS = 1800;
 
 // ── Preprocessing ─────────────────────────────────────────────────────────
 
@@ -208,13 +211,15 @@ export const ChatMessageList = memo(function ChatMessageList({
   // reports true, then reveal atomically.  While hidden a spinner is shown.
   //
   // Single-message new chats and active streams are revealed immediately
-  // (no flash risk there).  A 700 ms fallback ensures the list always
+  // (no flash risk there).  A fallback ensures the list always
   // appears even if atBottomStateChange never fires (e.g. short histories
   // that don't overflow the viewport may not scroll at all).
   const [listVisible, setListVisible] = useState(false);
+  const [visibleSessionId, setVisibleSessionId] = useState<string | null>(null);
   const initSessionRef = useRef<string | null>(null);
   const initPendingRef = useRef(false);
   const initTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const initStableTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 
 
@@ -239,14 +244,8 @@ export const ChatMessageList = memo(function ChatMessageList({
 
   // Sending indicator appended after the last real item
   const allItems = useMemo<RenderItem[]>(() => items, [items]);
-
-  // Synchronously hide the list if we are about to render a new session's
-  // history for the first time. This prevents the list from flashing visibly
-  // for 1 frame before the useEffect below runs to hide it.
-  const needsInitHide = !isLoading && !error && !isEmpty && allItems.length > 1 && !sending && initSessionRef.current !== sessionId;
-  if (needsInitHide && listVisible) {
-    setListVisible(false);
-  }
+  const showTypingIndicator = sending && !streamingMsgId;
+  const effectiveListVisible = listVisible && visibleSessionId === sessionId;
 
   const scrollToBottomNow = useCallback(() => {
     virtuosoRef.current?.scrollToIndex({
@@ -256,18 +255,62 @@ export const ChatMessageList = memo(function ChatMessageList({
     });
   }, []);
 
+  const revealListForSession = useCallback(
+    (targetSessionId: string) => {
+      if (initSessionRef.current !== targetSessionId) return;
+      scrollToBottomNow();
+
+      requestAnimationFrame(() => {
+        if (initSessionRef.current !== targetSessionId) return;
+
+        scrollToBottomNow();
+        initPendingRef.current = false;
+        if (initTimeoutRef.current) {
+          clearTimeout(initTimeoutRef.current);
+          initTimeoutRef.current = null;
+        }
+        if (initStableTimeoutRef.current) {
+          clearTimeout(initStableTimeoutRef.current);
+          initStableTimeoutRef.current = null;
+        }
+        setVisibleSessionId(targetSessionId);
+        setListVisible(true);
+      });
+    },
+    [scrollToBottomNow],
+  );
+
+  const scheduleStableReveal = useCallback(() => {
+    if (!initPendingRef.current || !initSessionRef.current) return;
+    const targetSessionId = initSessionRef.current;
+
+    scrollToBottomNow();
+    if (initStableTimeoutRef.current) {
+      clearTimeout(initStableTimeoutRef.current);
+    }
+    initStableTimeoutRef.current = setTimeout(() => {
+      initStableTimeoutRef.current = null;
+      revealListForSession(targetSessionId);
+    }, INIT_STABLE_REVEAL_MS);
+  }, [revealListForSession, scrollToBottomNow]);
+
   const scheduleScrollToBottom = useCallback(
     (force: boolean) => {
       if (!force && !stickToBottomRef.current) return () => {};
       pendingScrollCleanupRef.current?.();
 
       const frame = requestAnimationFrame(scrollToBottomNow);
-      const timers = [
-        setTimeout(scrollToBottomNow, 0),
-        setTimeout(scrollToBottomNow, 50),
-        setTimeout(scrollToBottomNow, 150),
-        setTimeout(scrollToBottomNow, 300),
-      ];
+      // History/session changes need a few retries while Virtuoso measures
+      // item heights. Streaming text growth is much more frequent, so keep it
+      // to one frame; repeated delayed corrections feel like visible jumps.
+      const timers = force
+        ? [
+            setTimeout(scrollToBottomNow, 0),
+            setTimeout(scrollToBottomNow, 50),
+            setTimeout(scrollToBottomNow, 150),
+            setTimeout(scrollToBottomNow, 300),
+          ]
+        : [];
 
       const cleanup = () => {
         cancelAnimationFrame(frame);
@@ -282,15 +325,17 @@ export const ChatMessageList = memo(function ChatMessageList({
     [scrollToBottomNow, stickToBottomRef],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     return () => {
       if (initTimeoutRef.current) clearTimeout(initTimeoutRef.current);
+      if (initStableTimeoutRef.current) clearTimeout(initStableTimeoutRef.current);
       pendingScrollCleanupRef.current?.();
     };
   }, []);
 
   // Gate the list on initial scroll-to-bottom for history loads.
-  useEffect(() => {
+  /* eslint-disable react-hooks/set-state-in-effect */
+  useLayoutEffect(() => {
     // Already initialised for this session — nothing to do.
     if (initSessionRef.current === sessionId) return;
     // Not ready to decide yet.
@@ -301,6 +346,15 @@ export const ChatMessageList = memo(function ChatMessageList({
     if (allItems.length === 1 || sending) {
       // New single-message chat or actively streaming: reveal immediately.
       initPendingRef.current = false;
+      if (initStableTimeoutRef.current) {
+        clearTimeout(initStableTimeoutRef.current);
+        initStableTimeoutRef.current = null;
+      }
+      if (initTimeoutRef.current) {
+        clearTimeout(initTimeoutRef.current);
+        initTimeoutRef.current = null;
+      }
+      setVisibleSessionId(sessionId);
       setListVisible(true);
       return;
     }
@@ -308,14 +362,25 @@ export const ChatMessageList = memo(function ChatMessageList({
     // Multi-message history load: hide until Virtuoso reaches the bottom.
     initPendingRef.current = true;
     setListVisible(false);
+    scheduleScrollToBottom(true);
+    scheduleStableReveal();
 
     if (initTimeoutRef.current) clearTimeout(initTimeoutRef.current);
     initTimeoutRef.current = setTimeout(() => {
-      initPendingRef.current = false;
-      setListVisible(true);
-      initTimeoutRef.current = null;
-    }, 700);
-  }, [sessionId, allItems.length, isLoading, error, isEmpty, sending]);
+      revealListForSession(sessionId);
+    }, INIT_FALLBACK_REVEAL_MS);
+  }, [
+    sessionId,
+    allItems.length,
+    isLoading,
+    error,
+    isEmpty,
+    sending,
+    revealListForSession,
+    scheduleScrollToBottom,
+    scheduleStableReveal,
+  ]);
+  /* eslint-enable react-hooks/set-state-in-effect */
 
   useEffect(() => {
     if (isLoading || error || isEmpty || allItems.length === 0) return;
@@ -446,6 +511,7 @@ export const ChatMessageList = memo(function ChatMessageList({
       pendingPlanId,
       copiedId,
       sending,
+      streamingMsgId,
       surfacedSrcs,
       fileScope,
       formatTime,
@@ -493,12 +559,12 @@ export const ChatMessageList = memo(function ChatMessageList({
   return (
     <div className="relative h-full">
       {/* Spinner shown while Virtuoso positions itself at the bottom */}
-      {!listVisible && (
+      {!effectiveListVisible && (
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
           <DotSpinner className="h-10 w-10 text-muted-foreground/50" />
         </div>
       )}
-      <div style={{ height: "100%", opacity: listVisible ? 1 : 0, pointerEvents: listVisible ? "auto" : "none", transition: "opacity 0.15s ease-out" }}>
+      <div style={{ height: "100%", opacity: effectiveListVisible ? 1 : 0, pointerEvents: effectiveListVisible ? "auto" : "none", transition: "opacity 0.15s ease-out" }}>
     <Virtuoso
       ref={handleRef}
       data={allItems}
@@ -513,10 +579,6 @@ export const ChatMessageList = memo(function ChatMessageList({
        * immediately overridden by followOutput seeing isAtBottom=false.
        */
       followOutput={() => {
-        // Use "auto" (instant) instead of "smooth" — smooth causes a
-        // visible animated crawl from top-to-bottom when session history
-        // loads. "auto" still keeps us pinned during streaming but without
-        // the distracting scroll animation.
         return stickToBottomRef.current ? "auto" : false;
       }}
       // Give a generous threshold so minor content-height growth during
@@ -524,14 +586,15 @@ export const ChatMessageList = memo(function ChatMessageList({
       atBottomThreshold={300}
       atBottomStateChange={(atBottom) => {
         stickToBottomRef.current = atBottom;
-        // First time at the bottom after a history load: reveal the list.
+        // First time at the bottom after a history load: wait briefly for
+        // Virtuoso's measured height to settle before revealing the list.
         if (atBottom && initPendingRef.current) {
-          initPendingRef.current = false;
-          if (initTimeoutRef.current) {
-            clearTimeout(initTimeoutRef.current);
-            initTimeoutRef.current = null;
-          }
-          setListVisible(true);
+          scheduleStableReveal();
+        }
+      }}
+      totalListHeightChanged={() => {
+        if (initPendingRef.current) {
+          scheduleStableReveal();
         }
       }}
       /**
@@ -540,7 +603,7 @@ export const ChatMessageList = memo(function ChatMessageList({
        */
       components={{
         Header: () => (
-          <div className="flex w-full justify-center px-4 pt-10 pb-6 min-w-0">
+          <div className="flex h-20 w-full items-center justify-center px-4 min-w-0">
             <div className="w-full max-w-3xl min-w-0 text-center">
               <span className="text-xs text-muted-foreground/60 bg-muted/30 px-3 py-1.5 rounded-full">
                 — Start of conversation —
@@ -550,9 +613,9 @@ export const ChatMessageList = memo(function ChatMessageList({
         ),
         Footer: () => (
           <div className="flex w-full justify-center px-4 pb-10 pt-2 min-w-0">
-            <div className="w-full max-w-3xl min-w-0">
-              {sending && (
-                <div className="mb-8 flex w-full justify-start">
+            <div className="relative h-10 w-full max-w-3xl min-w-0">
+              {showTypingIndicator && (
+                <div className="absolute left-0 top-0 flex h-8 w-full justify-start">
                   <div
                     className="flex h-8 items-center gap-1.5"
                     aria-label="Assistant is responding"
@@ -572,7 +635,6 @@ export const ChatMessageList = memo(function ChatMessageList({
                   </div>
                 </div>
               )}
-              <div className={sending ? "h-12" : "h-10"} />
             </div>
           </div>
         ),

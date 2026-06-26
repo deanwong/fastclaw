@@ -193,9 +193,8 @@ export function ChatScreen() {
     loadedSessionId !== sessionId &&
     messages.length === 0 &&
     !sending;
-  const composerDisabled =
-    !selectedAgent || isReadOnlyView || isHydratingExistingSession || !!historyError;
-  const composerActionDisabled = composerDisabled || sending;
+  const composerDisabled = !selectedAgent || isReadOnlyView || !!historyError;
+  const composerActionDisabled = composerDisabled || isHydratingExistingSession || sending;
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [filesSheetOpen, setFilesSheetOpen] = useState(false);
@@ -1443,6 +1442,7 @@ export function ChatScreen() {
         {/* Messages — react-virtuoso virtual list */}
         <div className={"min-h-0 overflow-hidden " + (isEmpty ? "shrink-0" : "flex-1")}>
           <ChatMessageList
+            key={sessionId}
             messages={messages}
             subagentProgress={subagentProgress ?? {}}
             agentId={selectedAgent}
@@ -1707,7 +1707,7 @@ export function ChatScreen() {
                     ) : (
                       <Button
                         onClick={() => handleSend()}
-                        disabled={composerDisabled || (!input.trim() && (messages.length === 0 || attachments.length === 0))}
+                        disabled={composerActionDisabled || (!input.trim() && (messages.length === 0 || attachments.length === 0))}
                         size="icon"
                         className="h-11 w-11 shrink-0 rounded-full bg-[#1a73e8] text-white hover:bg-[#1557b0] disabled:bg-[#d2e3fc] disabled:text-white disabled:opacity-100 dark:disabled:bg-muted"
                         aria-label={t("chat.sendMessage")}
@@ -1780,7 +1780,7 @@ export function ChatScreen() {
                   ) : (
                     <Button
                       onClick={() => handleSend()}
-                      disabled={composerDisabled || (!input.trim() && (messages.length === 0 || attachments.length === 0))}
+                      disabled={composerActionDisabled || (!input.trim() && (messages.length === 0 || attachments.length === 0))}
                       size="icon"
                       className="h-11 w-11 shrink-0 rounded-full bg-[#1a73e8] text-white hover:bg-[#1557b0] disabled:bg-[#d2e3fc] disabled:text-white disabled:opacity-100 dark:disabled:bg-muted"
                       aria-label={t("chat.sendMessage")}

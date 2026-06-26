@@ -105,10 +105,16 @@ export function useChatStream({
     // in-flight.
     const sid = sessionId;
 
+    const sessionState = chatSessionStore.getSession(sid);
+
     // Snapshot whether this session has an active stream RIGHT NOW.
     // If so we must not clobber the live bubbles or clear progress state —
     // handleSend is still writing into the store for this session.
-    const activelyStreaming = chatSessionStore.getSession(sid).sending;
+    const activelyStreaming = sessionState.sending;
+    const hasLoadedCache =
+      !activelyStreaming &&
+      sessionState.loadedSessionId === sid &&
+      sessionState.messages.length > 0;
 
     // Reset internal bookkeeping for this session (seq dedup, SSE cursor,
     // transient bubble). These live in the store's internal map so they
@@ -117,26 +123,32 @@ export function useChatStream({
     // Increment the history generation counter so any in-flight fetch for
     // this same session (e.g. from a rapid A → B → A switch) self-aborts.
     const gen = ++internal.historyGen;
-    internal.maxSeq = -1;
-    internal.subscribeSince = -1;
+    if (!hasLoadedCache) {
+      internal.maxSeq = -1;
+      internal.subscribeSince = -1;
+    }
     internal.transientBubbleId = null;
 
     // Close the SSE gate (will reopen once the history fetch sets the
     // correct subscribeSince cursor). For an active stream we still close
     // and reopen so the SSE reconnects with the right since= value, but
     // we intentionally leave the progress state intact.
-    chatSessionStore.patchSession(sid, {
-      loadedSessionId: null,
-      historyError: null,
-      // Only wipe progress state when nothing is actively running.
-      // If the user switches away and back mid-stream we must keep the
-      // todo panel, subagent indicator, and streamed messages visible.
-      ...(!activelyStreaming && {
-        todoItems: [],
-        todoVisible: false,
-        subagentProgress: null,
-      }),
-    });
+    if (!hasLoadedCache) {
+      chatSessionStore.patchSession(sid, {
+        loadedSessionId: null,
+        historyError: null,
+        // Only wipe progress state when nothing is actively running.
+        // If the user switches away and back mid-stream we must keep the
+        // todo panel, subagent indicator, and streamed messages visible.
+        ...(!activelyStreaming && {
+          todoItems: [],
+          todoVisible: false,
+          subagentProgress: null,
+        }),
+      });
+    } else {
+      chatSessionStore.patchSession(sid, { historyError: null });
+    }
 
     // Refresh todo.md alongside the history fetch — but never overwrite
     // a live todo state mid-stream.
@@ -195,6 +207,10 @@ export function useChatStream({
       })
       .catch(() => {
         if (chatSessionStore.getInternal(sid).historyGen !== gen) return;
+        if (hasLoadedCache) {
+          chatSessionStore.patchSession(sid, { loadedSessionId: sid, historyError: null });
+          return;
+        }
         if (chatSessionStore.getSession(sid).sending) {
           // Stream is still live — just open the SSE gate without touching messages.
           chatSessionStore.getInternal(sid).subscribeSince = 0;
@@ -465,10 +481,15 @@ export function useChatStream({
   // briefly show the previous chat's content while the new history
   // fetch is in flight.
   const prevHadSessionRef = useRef(false);
+  const ignoreStaleUrlOnceRef = useRef<string | null>(null);
   useEffect(() => {
     if (urlSessionId) {
       prevHadSessionRef.current = true;
       if (urlSessionId !== sessionId) {
+        if (ignoreStaleUrlOnceRef.current === sessionId) {
+          ignoreStaleUrlOnceRef.current = null;
+          return;
+        }
         setSessionId(urlSessionId);
         // Messages for the new session will be loaded by the history
         // effect. No need to clear here — the store holds per-session
@@ -517,6 +538,7 @@ export function useChatStream({
   };
 
   const handleSelectSession = (sid: string) => {
+    ignoreStaleUrlOnceRef.current = sid;
     setSessionId(sid);
     window.history.replaceState(null, "", appPath(`/agents/${selectedAgent}/chat/${sid}/`));
   };
