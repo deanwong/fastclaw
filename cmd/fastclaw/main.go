@@ -119,6 +119,7 @@ func main() {
 	rootCmd.AddCommand(sessionCmd())
 	rootCmd.AddCommand(migrateDBCmd())
 	rootCmd.AddCommand(migrateChannelsCmd())
+	rootCmd.AddCommand(migrateWorkspaceStoreCmd())
 
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)

@@ -62,6 +62,12 @@ func (s *DirectFSStore) tryResolveFile(agentID, projectID, sessionID, logicalPat
 	if err != nil {
 		return directFSResolvedPath{}, false, err
 	}
+	if _, err := os.Stat(scopeRoot); err != nil {
+		if os.IsNotExist(err) {
+			return directFSResolvedPath{}, false, nil
+		}
+		return directFSResolvedPath{}, false, err
+	}
 	target, err := directFSResolveUserPath(scopeRoot, logicalPath)
 	if err != nil {
 		return directFSResolvedPath{}, false, err
