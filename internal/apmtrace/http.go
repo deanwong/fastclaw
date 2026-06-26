@@ -8,6 +8,8 @@ import (
 	httpmiddleware "gitlab.htzq.htsc.com.cn/pub/ht-apm-contrib/instrumentation/http/middleware"
 	"gitlab.htzq.htsc.com.cn/pub/ht-apm/v2/trace"
 	"gitlab.htzq.htsc.com.cn/pub/ht-apm/v2/trace/core/propagators"
+
+	"github.com/fastclaw-ai/fastclaw/internal/apmsdk"
 )
 
 // NewHTTPMiddleware builds an ht-apm HTTP server tracing middleware. Paths in
@@ -15,6 +17,10 @@ import (
 // path (trailing "/" trimmed on both sides) so callers that happen to add a
 // trailing slash — for example "/ws/" — still hit the skip list.
 func NewHTTPMiddleware(name string, skipPaths []string) (func(http.Handler) http.Handler, error) {
+	if err := apmsdk.EnsureConfigured(); err != nil {
+		return nil, fmt.Errorf("initialize ht-apm config: %w", err)
+	}
+
 	tracer, err := trace.GetTracer(name)
 	if err != nil {
 		return nil, fmt.Errorf("create ht-apm http tracer: %w", err)
