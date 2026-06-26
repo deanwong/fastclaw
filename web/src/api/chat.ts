@@ -286,15 +286,18 @@ export async function adminListChats(
   };
 }
 
+// 修改：非流式聊天请求增加 timezone 参数并透传给 /api/chat，
+// 让后端在首次聊天时自动初始化用户时区偏好，保证后续 cron job 按本地时间解析。
 export async function sendChat(
   agentId: string,
   sessionId: string,
   message: string,
+  timezone?: string,
 ): Promise<{ response: string }> {
   const res = await apiFetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ agentId, sessionId, message }),
+    body: JSON.stringify({ agentId, sessionId, message, timezone }),
   });
   return res.json();
 }

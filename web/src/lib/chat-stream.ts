@@ -58,24 +58,34 @@ export interface ChatStreamEvent {
   };
 }
 
+export interface SendChatStreamOptions {
+  signal?: AbortSignal;
+  imageUrls?: string[];
+  // projectId, when set, is the "this chat belongs to project X" hint
+  // the URL carries (`?project=<pid>`) before any session row exists.
+  // Server stamps it on the first SaveSession; subsequent turns ignore
+  // it (the row is authoritative).
+  projectId?: string;
+  // params is a free-form blob the backend forwards as
+  // bus.InboundMessage.Params. The agent loop reads recognized keys
+  // (planMode etc.) directly; unrecognized keys land in a "Client
+  // Parameters" system message via renderClientParams.
+  params?: Record<string, unknown>;
+  // 新增：透传浏览器 IANA 时区，供后端在首次聊天时初始化用户时区偏好。
+  // timezone is the browser's IANA timezone. It seeds the chatter's
+  // preference on the server if they haven't set one explicitly, so
+  // cron jobs and the prompt date line use the user's local wall clock.
+  timezone?: string;
+}
+
 export async function sendChatStream(
   agentId: string,
   sessionId: string,
   message: string,
   onEvent: (evt: ChatStreamEvent) => void,
-  signal?: AbortSignal,
-  imageUrls?: string[],
-  // projectId, when set, is the "this chat belongs to project X" hint
-  // the URL carries (`?project=<pid>`) before any session row exists.
-  // Server stamps it on the first SaveSession; subsequent turns ignore
-  // it (the row is authoritative).
-  projectId?: string,
-  // params is a free-form blob the backend forwards as
-  // bus.InboundMessage.Params. The agent loop reads recognized keys
-  // (planMode etc.) directly; unrecognized keys land in a "Client
-  // Parameters" system message via renderClientParams.
-  params?: Record<string, unknown>,
+  options: SendChatStreamOptions = {},
 ): Promise<void> {
+  const { signal, imageUrls, projectId, params, timezone } = options;
   // apiFetch throws on non-2xx; the stream endpoint returns 4xx on bad
   // requests (e.g. unknown agent) before the SSE body opens.
   const res = await apiFetch("/api/chat/stream", {
@@ -87,6 +97,8 @@ export async function sendChatStream(
       projectId: projectId || undefined,
       message,
       imageUrls: imageUrls ?? [],
+      // 新增：将时区字段加入聊天请求体。
+      timezone,
       params: params && Object.keys(params).length > 0 ? params : undefined,
     }),
     signal,

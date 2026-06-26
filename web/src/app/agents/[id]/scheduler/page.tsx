@@ -66,6 +66,14 @@ function fmtRelative(iso?: string): string {
   return diff > 0 ? `in ${days}d` : `${days}d ago`;
 }
 
+// 新增：将 lastRun/nextRun 的 ISO 时间格式化为用户本地绝对时间，避免仅显示相对时间造成歧义。
+function fmtAbsolute(iso?: string): string {
+  if (!iso) return "—";
+  const t = new Date(iso);
+  if (Number.isNaN(t.getTime())) return iso;
+  return t.toLocaleString();
+}
+
 function typeIcon(type: string) {
   switch (type) {
     case "interval":
@@ -259,19 +267,37 @@ function JobRow({
                 {t("agent.scheduler.via")} {job.channel}
               </span>
             )}
+            {/* 新增：在调度器列表展示任务关联的时区，帮助用户确认任务按哪个时区运行。 */}
+            {job.timezone && (
+              <span className="text-[11px] text-muted-foreground">
+                {job.timezone}
+              </span>
+            )}
           </div>
           <div className="flex items-start gap-1.5 text-xs text-muted-foreground">
             <MessageSquare className="size-3.5 mt-0.5 shrink-0" />
             <span className="break-words">{job.message}</span>
           </div>
-          <div className="flex gap-4 text-[11px] text-muted-foreground/80">
+          <div className="flex flex-wrap gap-4 text-[11px] text-muted-foreground/80">
             <span>
               {t("agent.scheduler.lastRun")}{" "}
               <span className="font-mono">{fmtRelative(job.lastRun)}</span>
+              {job.lastRun && (
+                // 新增：在相对时间旁显示本地绝对时间，便于核对实际触发时刻。
+                <span className="ml-1 text-muted-foreground/60">
+                  ({fmtAbsolute(job.lastRun)})
+                </span>
+              )}
             </span>
             <span>
               {t("agent.scheduler.nextRun")}{" "}
               <span className="font-mono">{fmtRelative(job.nextRun)}</span>
+              {job.nextRun && (
+                // 新增：在相对时间旁显示本地绝对时间，便于核对实际触发时刻。
+                <span className="ml-1 text-muted-foreground/60">
+                  ({fmtAbsolute(job.nextRun)})
+                </span>
+              )}
             </span>
           </div>
         </div>

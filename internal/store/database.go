@@ -154,6 +154,11 @@ func (d *DBStore) Migrate(ctx context.Context) error {
 	if err := d.migrateSessionsAddChatterUserID(ctx); err != nil {
 		return fmt.Errorf("migrate sessions chatter_user_id: %w", err)
 	}
+	// 新增：修复 TIMESTAMP WITHOUT TIME ZONE 列因驱动按 wall-clock 写入、Go 按 UTC 读出
+	// 导致的 next_run/last_run 时刻错位；把已有行的 wall-clock 值按对应时区重解释为 UTC。
+	if err := d.migrateCronJobsNormalizeTimestamps(ctx); err != nil {
+		return fmt.Errorf("migrate cron_jobs timestamps: %w", err)
+	}
 	return nil
 }
 
@@ -599,6 +604,98 @@ func (d *DBStore) migrateCronJobsAddUserID(ctx context.Context) error {
 	if _, err := d.db.ExecContext(ctx,
 		`CREATE INDEX IF NOT EXISTS idx_cron_jobs_user ON cron_jobs (user_id, agent_id)`); err != nil {
 		return fmt.Errorf("index cron_jobs.user_id: %w", err)
+	}
+	return nil
+}
+
+// migrateCronJobsNormalizeTimestamps fixes cron_jobs.next_run / last_run values
+// that were stored as wall-clock timestamps in the job's local timezone but are
+// read back by Go as UTC (because the columns are TIMESTAMP WITHOUT TIME ZONE).
+// For each row we reinterpret the stored wall-clock value in the job's timezone
+// and convert it to UTC, so the scheduler and UI see the correct absolute instants.
+func (d *DBStore) migrateCronJobsNormalizeTimestamps(ctx context.Context) error {
+	const markerKey = "cron_jobs_timestamps_normalized"
+	rec, err := d.GetConfigByName(ctx, KindSetting, "", "", "migrations")
+	if err == nil && rec != nil {
+		if done, ok := rec.Data[markerKey].(bool); ok && done {
+			return nil
+		}
+	}
+
+	rows, err := d.db.QueryContext(ctx, `SELECT `+cronSelectCols+` FROM cron_jobs`)
+	if err != nil {
+		return fmt.Errorf("list cron jobs: %w", err)
+	}
+	defer rows.Close()
+	jobs, err := scanCronJobs(rows)
+	if err != nil {
+		return fmt.Errorf("scan cron jobs: %w", err)
+	}
+
+	for _, job := range jobs {
+		loc := time.Local
+		if job.Timezone != "" {
+			if l, err := time.LoadLocation(job.Timezone); err == nil {
+				loc = l
+			}
+		}
+
+		var lastRun, nextRun *time.Time
+		if job.LastRun != nil {
+			t := *job.LastRun
+			corrected := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), loc).UTC()
+			if !corrected.Equal(t) {
+				lastRun = &corrected
+			}
+		}
+		if job.NextRun != nil {
+			t := *job.NextRun
+			corrected := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), loc).UTC()
+			if !corrected.Equal(t) {
+				nextRun = &corrected
+			}
+		}
+		if lastRun == nil && nextRun == nil {
+			continue
+		}
+
+		setParts := []string{}
+		args := []interface{}{}
+		if lastRun != nil {
+			setParts = append(setParts, fmt.Sprintf("last_run=%s", d.ph(len(args)+1)))
+			args = append(args, *lastRun)
+		}
+		if nextRun != nil {
+			setParts = append(setParts, fmt.Sprintf("next_run=%s", d.ph(len(args)+1)))
+			args = append(args, *nextRun)
+		}
+		args = append(args, job.ID)
+		q := fmt.Sprintf(`UPDATE cron_jobs SET %s WHERE id=%s`, strings.Join(setParts, ", "), d.ph(len(args)))
+		if _, err := d.db.ExecContext(ctx, q, args...); err != nil {
+			return fmt.Errorf("update cron job %s timestamps: %w", job.ID, err)
+		}
+	}
+
+	// Mark migration as completed.
+	data := map[string]interface{}{}
+	if rec != nil {
+		for k, v := range rec.Data {
+			data[k] = v
+		}
+	}
+	data[markerKey] = true
+	now := time.Now().UTC()
+	if err := d.SaveConfig(ctx, &ConfigRecord{
+		Kind:      KindSetting,
+		UserID:    "",
+		AgentID:   "",
+		Name:      "migrations",
+		Data:      data,
+		Enabled:   true,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}); err != nil {
+		return fmt.Errorf("save migration marker: %w", err)
 	}
 	return nil
 }
@@ -3654,6 +3751,15 @@ func (d *DBStore) SaveCronJob(ctx context.Context, job *CronJobRecord) error {
 	if job.CreatedAt.IsZero() {
 		job.CreatedAt = time.Now().UTC()
 	}
+	// 修改：TIMESTAMP WITHOUT TIME ZONE 列会被驱动按 wall-clock 写入，但 Go 端读回时按 UTC
+	// 解析，导致 next_run/last_run 的绝对时刻错位。写入前统一转换为 UTC，保证读回时刻正确。
+	job.CreatedAt = job.CreatedAt.UTC()
+	if job.LastRun != nil {
+		*job.LastRun = job.LastRun.UTC()
+	}
+	if job.NextRun != nil {
+		*job.NextRun = job.NextRun.UTC()
+	}
 	if d.dialect == "postgres" {
 		_, err := d.db.ExecContext(ctx,
 			`INSERT INTO cron_jobs (id, user_id, agent_id, name, type, schedule, message, channel, chat_id, account_id, timezone, enabled, last_run, next_run, created_at)
@@ -3683,6 +3789,8 @@ func (d *DBStore) DeleteCronJob(ctx context.Context, jobID string) error {
 }
 
 func (d *DBStore) GetDueCronJobs(ctx context.Context, now time.Time) ([]CronJobRecord, error) {
+	// 修改：next_run 已统一按 UTC 存储，查询时也用 UTC 比较，避免服务器本地时区干扰。
+	now = now.UTC()
 	var rows *sql.Rows
 	var err error
 	if d.dialect == "postgres" {
@@ -3700,6 +3808,8 @@ func (d *DBStore) GetDueCronJobs(ctx context.Context, now time.Time) ([]CronJobR
 }
 
 func (d *DBStore) ClaimDueCronJobs(ctx context.Context, now time.Time, instanceID string, limit int) ([]CronJobRecord, error) {
+	// 修改：与 GetDueCronJobs 保持一致，用 UTC 时间比较 next_run/locked_at。
+	now = now.UTC()
 	if limit <= 0 {
 		return nil, errors.New("store: cron claim limit must be positive")
 	}
@@ -3775,7 +3885,8 @@ func (d *DBStore) getDueCronJobsLimit(ctx context.Context, now time.Time, limit 
 }
 
 func (d *DBStore) LockCronJob(ctx context.Context, jobID, instanceID string) (bool, error) {
-	now := time.Now()
+	// 修改：locked_at 也统一按 UTC 写入，与 next_run 的存储语义保持一致。
+	now := time.Now().UTC()
 	fiveMinAgo := now.Add(-5 * time.Minute)
 	var res sql.Result
 	var err error
@@ -3796,6 +3907,9 @@ func (d *DBStore) LockCronJob(ctx context.Context, jobID, instanceID string) (bo
 }
 
 func (d *DBStore) UpdateCronJobRun(ctx context.Context, jobID string, lastRun, nextRun time.Time) error {
+	// 修改：与 SaveCronJob 保持一致，将 last_run/next_run 按 UTC 写入，避免 wall-clock 错位。
+	lastRun = lastRun.UTC()
+	nextRun = nextRun.UTC()
 	// A successful tick clears failure_count too — the row only
 	// auto-deletes on a *consecutive* run of misses.
 	if d.dialect == "postgres" {

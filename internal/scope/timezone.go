@@ -93,3 +93,26 @@ func SaveUserTimezone(ctx context.Context, st store.Store, userID, tz string) er
 	data[prefsTimezoneKey] = tz
 	return SaveSetting(ctx, st, userID, "", PrefsNamespace, data)
 }
+
+// 新增：仅在用户尚未设置时区偏好时，才将浏览器上报的时区写入用户配置，
+// 避免自动检测覆盖用户通过 set_timezone 或仪表盘显式指定的时区。
+// SaveUserTimezoneIfNotSet records tz as userID's personal timezone only
+// when no preference exists yet at user scope. This lets the web client
+// seed the chatter's timezone from the browser on first interaction
+// without overwriting an explicit choice made via set_timezone or the
+// dashboard.
+func SaveUserTimezoneIfNotSet(ctx context.Context, st store.Store, userID, tz string) error {
+	if st == nil || userID == "" || tz == "" {
+		return nil
+	}
+	if _, err := time.LoadLocation(tz); err != nil {
+		return nil
+	}
+	rec, err := st.GetConfigByName(ctx, store.KindSetting, userID, "", PrefsNamespace)
+	if err == nil && rec != nil {
+		if existing, ok := rec.Data[prefsTimezoneKey].(string); ok && existing != "" {
+			return nil
+		}
+	}
+	return SaveUserTimezone(ctx, st, userID, tz)
+}

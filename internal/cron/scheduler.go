@@ -417,7 +417,10 @@ func cronMatch(fields []string, t time.Time) bool {
 	return true
 }
 
-// fieldMatch checks if a value matches a cron field (* or */N or exact number).
+// fieldMatch checks if a value matches a cron field.
+// Supported syntax: * , */N , exact number , range N-M , list N,M,K , and
+// range with step N-M/K. This covers the expressions commonly produced by
+// the agent (e.g. "15 13 * * 1-5" for weekdays).
 func fieldMatch(field string, value int) bool {
 	if field == "*" {
 		return true
@@ -429,11 +432,60 @@ func fieldMatch(field string, value int) bool {
 		}
 		return value%n == 0
 	}
+
+	// Range with step, e.g. "1-5/2".
+	if strings.Contains(field, "-") && strings.Contains(field, "/") {
+		parts := strings.SplitN(field, "/", 2)
+		step, err := strconv.Atoi(parts[1])
+		if err != nil || step <= 0 {
+			return false
+		}
+		start, end, ok := parseCronRange(parts[0])
+		if !ok {
+			return false
+		}
+		return value >= start && value <= end && (value-start)%step == 0
+	}
+
+	// Plain range, e.g. "1-5".
+	if strings.Contains(field, "-") {
+		start, end, ok := parseCronRange(field)
+		if !ok {
+			return false
+		}
+		return value >= start && value <= end
+	}
+
+	// List, e.g. "1,3,5".
+	if strings.Contains(field, ",") {
+		for _, p := range strings.Split(field, ",") {
+			n, err := strconv.Atoi(strings.TrimSpace(p))
+			if err == nil && n == value {
+				return true
+			}
+		}
+		return false
+	}
+
 	n, err := strconv.Atoi(field)
 	if err != nil {
 		return false
 	}
 	return n == value
+}
+
+// parseCronRange parses a "N-M" cron range. Returns ok=false for invalid input.
+func parseCronRange(field string) (start, end int, ok bool) {
+	parts := strings.SplitN(field, "-", 2)
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	start, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+	end, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err1 != nil || err2 != nil || start > end {
+		return 0, 0, false
+	}
+	return start, end, true
 }
 
 func (s *Scheduler) fireJob(job Job) {

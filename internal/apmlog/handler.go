@@ -3,6 +3,7 @@ package apmlog
 import (
 	"context"
 	"log/slog"
+	"reflect"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/exp/zapslog"
@@ -17,10 +18,28 @@ type Logger interface {
 // zap logger while still forwarding to next (typically stderr text output).
 // If logger is nil, next is returned unchanged.
 func NewHandler(next slog.Handler, logger Logger) slog.Handler {
-	if logger == nil {
+	// 修改：增加 typed-nil 检查，避免传入 *htapmlog.Logger(nil) 等接口包装的空指针时
+	// 触发 ZapLogger() 空指针 panic； cron 创建日志等新加的 slog.Info 路径因此更稳健。
+	if logger == nil || isNilValue(logger) {
 		return next
 	}
 	return NewZapHandler(next, logger.ZapLogger())
+}
+
+// 新增：辅助函数，用于判断接口值是否包装了 nil 指针/切片/映射等，解决 Go 的接口-nil 陷阱。
+// isNilValue reports whether v is an interface whose dynamic value is nil.
+// This handles the Go interface-nil trap: a typed nil pointer (e.g.
+// *htapmlog.Logger(nil)) wrapped in an interface is not == nil.
+func isNilValue(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Ptr, reflect.Interface, reflect.Slice, reflect.Map, reflect.Chan, reflect.Func:
+		return rv.IsNil()
+	}
+	return false
 }
 
 // NewZapHandler is like NewHandler but takes a *zap.Logger directly. It exists

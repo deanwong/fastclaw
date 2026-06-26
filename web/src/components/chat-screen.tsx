@@ -786,6 +786,8 @@ export function ChatScreen() {
         turnSelectedSkills.length > 0
           ? { selectedSkills: buildSelectedSkillParams(turnSelectedSkills) }
           : undefined;
+      // 新增：获取浏览器本地 IANA 时区并随流式聊天请求上报。
+      const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
       await sendChatStream(selectedAgent, sid, fullText, (evt: ChatStreamEvent) => {
         // __NEW_SESSION__ is a navigation control signal that MUST be
         // handled by this POST stream callback. Check it before the
@@ -1033,7 +1035,14 @@ export function ChatScreen() {
             break;
           }
         }
-      }, ac.signal, imageDataUrls, projectIdHint, turnParams);
+      }, {
+        signal: ac.signal,
+        imageUrls: imageDataUrls,
+        projectId: projectIdHint,
+        params: turnParams,
+        // 新增：把浏览器时区传入聊天请求，供后端初始化用户时区偏好。
+        timezone: browserTimezone,
+      });
       // Diff the workspace against the pre-turn snapshot so files
       // produced by *exec* (e.g. a Python script that saves PDFs) get
       // surfaced too — `turnFiles` only catches write_file tool calls

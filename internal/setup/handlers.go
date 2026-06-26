@@ -832,6 +832,24 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 }
 
 // --- chat handlers (delegate to per-user agent) ---
+// 新增：每次聊天请求时，把浏览器上报的 IANA 时区自动写入当前用户偏好（仅首次），
+// 让后续通过 Agent 创建的 cron job 以用户本地时间而非默认 UTC 解析。
+// maybeSeedChatterTimezone persists the browser-reported IANA timezone as
+// the chatter's personal preference when they don't have one yet. This
+// prevents cron jobs created via agent chat from silently falling back to
+// a system/agent UTC default while the user expects their local wall clock.
+func (s *Server) maybeSeedChatterTimezone(r *http.Request, tz string) {
+	if s.dataStore == nil || tz == "" {
+		return
+	}
+	uid := s.effectiveUserID(r)
+	if uid == "" {
+		return
+	}
+	if err := scope.SaveUserTimezoneIfNotSet(r.Context(), s.dataStore, uid, tz); err != nil {
+		logx.Warn(r.Context(), "failed to seed chatter timezone", "user", uid, "timezone", tz, "error", err)
+	}
+}
 
 type chatRequest struct {
 	AgentID   string `json:"agentId,omitempty"`
@@ -843,6 +861,12 @@ type chatRequest struct {
 	// and ignores any later hint.
 	ProjectID string `json:"projectId,omitempty"`
 	Message   string `json:"message"`
+	// 新增：接收浏览器端 IANA 时区，用于在首次聊天时自动初始化用户的时区偏好。
+	// Timezone is the browser's IANA timezone (e.g. Asia/Shanghai).
+	// When the chatter has no explicit timezone preference yet, the
+	// backend seeds it from this value so cron jobs and the prompt's
+	// date line render in the user's actual local time.
+	Timezone string `json:"timezone,omitempty"`
 	// Images carries data URLs / HTTPS URLs for image attachments. The
 	// web client historically sends them under `imageUrls` (camelCase)
 	// while the API path uses `images`; we accept both and merge below
@@ -959,6 +983,8 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	// 新增：在普通聊天请求入口触发时区偏好初始化。
+	s.maybeSeedChatterTimezone(r, req.Timezone)
 	ag := s.resolveAgent(r, req.AgentID)
 	if ag == nil {
 		jsonResponse(w, http.StatusNotFound, map[string]any{"error": "agent not found"})
@@ -1032,6 +1058,8 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	// 新增：在流式聊天请求入口触发时区偏好初始化。
+	s.maybeSeedChatterTimezone(r, req.Timezone)
 	ag := s.resolveAgent(r, req.AgentID)
 	if ag == nil {
 		jsonResponse(w, http.StatusNotFound, map[string]any{"error": "agent not found"})

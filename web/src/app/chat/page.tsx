@@ -182,6 +182,8 @@ export default function ChatPage() {
     };
     startNewGroup();
 
+    // 新增：获取浏览器本地 IANA 时区并随聊天请求上报，用于初始化用户时区偏好。
+    const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     try {
       await sendChatStream(selectedAgent, sessionId, text, (evt: ChatStreamEvent) => {
         switch (evt.type) {
@@ -311,6 +313,9 @@ export default function ChatPage() {
             break;
           }
         }
+      }, {
+        // 新增：把浏览器时区传入聊天请求。
+        timezone: browserTimezone,
       });
       loadSessions(selectedAgent);
     } catch (err) {

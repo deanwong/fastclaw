@@ -106,3 +106,46 @@ func TestSaveUserTimezonePreservesOtherPrefs(t *testing.T) {
 		t.Errorf("timezone not saved: %v", rec.Data)
 	}
 }
+
+// 新增回归测试：验证 SaveUserTimezoneIfNotSet 只在用户没有时区偏好时写入，且不会覆盖显式设置。
+// SaveUserTimezoneIfNotSet must seed a missing preference but never
+// overwrite an explicit one. This protects a user's explicit set_timezone
+// choice from being clobbered by the browser's auto-detected value.
+func TestSaveUserTimezoneIfNotSet(t *testing.T) {
+	db, err := store.NewDBStore("sqlite", "file::memory:?cache=shared")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer db.Close()
+	if err := db.Migrate(context.Background()); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	ctx := context.Background()
+
+	// Empty/invalid inputs are no-ops.
+	if err := SaveUserTimezoneIfNotSet(ctx, db, "", "Asia/Shanghai"); err != nil {
+		t.Fatalf("empty userID should be a no-op: %v", err)
+	}
+	if err := SaveUserTimezoneIfNotSet(ctx, db, "u1", ""); err != nil {
+		t.Fatalf("empty timezone should be a no-op: %v", err)
+	}
+	if err := SaveUserTimezoneIfNotSet(ctx, db, "u1", "Not/AZone"); err != nil {
+		t.Fatalf("invalid timezone should be a no-op: %v", err)
+	}
+
+	// First valid seed should persist.
+	if err := SaveUserTimezoneIfNotSet(ctx, db, "u1", "Asia/Shanghai"); err != nil {
+		t.Fatalf("seed timezone: %v", err)
+	}
+	if tz := Timezone(ctx, db, "u1", "agent-x"); tz != "Asia/Shanghai" {
+		t.Errorf("first seed: want Asia/Shanghai, got %q", tz)
+	}
+
+	// Second call must not overwrite.
+	if err := SaveUserTimezoneIfNotSet(ctx, db, "u1", "America/New_York"); err != nil {
+		t.Fatalf("second seed should not error: %v", err)
+	}
+	if tz := Timezone(ctx, db, "u1", "agent-x"); tz != "Asia/Shanghai" {
+		t.Errorf("second seed should not overwrite: want Asia/Shanghai, got %q", tz)
+	}
+}

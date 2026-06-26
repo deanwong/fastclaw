@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -144,6 +145,16 @@ func makeCreateCronJob(st store.Store, r *Registry, userID, agentID string) Tool
 			// immediately on creation — a spurious reminder.)
 			nextRun = cron.NextOccurrenceIn(args.Schedule, now, loc)
 		}
+		
+		// 新增：记录创建 cron job 时解析到的时区与首次运行时间，便于排查时区相关故障。
+		slog.Info("cron job created",
+			"agent_id", agentID,
+			"chatter", r.chatterUserIDFor(ctx),
+			"resolved_timezone", tzName,
+			"location", loc.String(),
+			"type", jobType,
+			"schedule", args.Schedule,
+			"next_run", nextRun.Format(time.RFC3339))
 
 		ownerUserID := r.chatterUserIDFor(ctx)
 		if ownerUserID == "" {
