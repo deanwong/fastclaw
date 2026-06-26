@@ -350,7 +350,8 @@ func (a *StoreAdapter) ListWebSessions(ctx context.Context, agentID string) ([]W
 			// as the chat title.
 			text := userText(msg)
 			img := userImage(msg)
-			if text == "" && img == "" {
+			hasAttachment := strings.Contains(msg.Content, "[Attached: ")
+			if text == "" && img == "" && !hasAttachment {
 				continue
 			}
 			// Runtime-injected user-role turns (goal continuations
@@ -367,7 +368,15 @@ func (a *StoreAdapter) ListWebSessions(ctx context.Context, agentID string) ([]W
 			}
 			preview = text
 			if preview == "" {
-				preview = "[image]"
+				if img != "" {
+					preview = "[image]"
+				} else if hasAttachment {
+					if name := firstAttachedFilename(msg.Content); name != "" {
+						preview = name + " [file]"
+					} else {
+						preview = "[file]"
+					}
+				}
 			}
 			if len(preview) > 100 {
 				preview = preview[:100] + "..."
@@ -399,6 +408,28 @@ func (a *StoreAdapter) ListWebSessions(ctx context.Context, agentID string) ([]W
 		})
 	}
 	return sessions, nil
+}
+
+// firstAttachedFilename extracts the basename of the first file path from a
+// message that contains one or more "[Attached: /workspace/<name>]" breadcrumbs.
+// Returns "" when the pattern is absent.
+func firstAttachedFilename(content string) string {
+	const prefix = "[Attached: "
+	i := strings.Index(content, prefix)
+	if i < 0 {
+		return ""
+	}
+	rest := content[i+len(prefix):]
+	j := strings.Index(rest, "]")
+	if j < 0 {
+		return ""
+	}
+	p := rest[:j]
+	// Extract basename from a slash-separated path.
+	if k := strings.LastIndex(p, "/"); k >= 0 {
+		p = p[k+1:]
+	}
+	return p
 }
 
 // extractObjective pulls the `<objective>…</objective>` payload out of a

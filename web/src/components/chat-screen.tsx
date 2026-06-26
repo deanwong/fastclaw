@@ -517,6 +517,7 @@ export function ChatScreen() {
     const droppedFiles = Array.from(e.dataTransfer.files);
     if (droppedFiles.length > 0) {
       setAttachments((prev) => [...prev, ...droppedFiles]);
+      textareaRef.current?.focus();
     }
   }, [composerActionDisabled]);
 
@@ -589,11 +590,8 @@ export function ChatScreen() {
     const composerText = (overrideText ?? input).trim();
     const text = composerText;
     const turnSelectedSkills = overrideText === undefined ? selectedSkills : [];
-    // New sessions require a text message to serve as the session title.
-    // Existing sessions may be sent with attachments only (no text).
-    const isNewSession = messages.length === 0;
     if (
-      (!text && (isNewSession || attachments.length === 0)) ||
+      (!text && attachments.length === 0) ||
       !selectedAgent ||
       isReadOnlyView ||
       isHydratingExistingSession ||
@@ -705,9 +703,20 @@ export function ChatScreen() {
     stickToBottomRef.current = true;
 
     if (messages.length === 0) {
+      let optimisticTitle = text.slice(0, 30);
+      if (!optimisticTitle) {
+        const firstNonImage = filesToUpload.find((f) => !f.type.startsWith("image/"));
+        if (firstNonImage) {
+          optimisticTitle = firstNonImage.name + " [file]";
+        } else if (filesToUpload.some((f) => f.type.startsWith("image/"))) {
+          optimisticTitle = "[image]";
+        } else {
+          optimisticTitle = "New chat";
+        }
+      }
       const optimisticSession = {
         id: sid,
-        title: text.slice(0, 30) || "New chat",
+        title: optimisticTitle,
         channel: "web",
         projectId: projectIdHint || undefined,
         created_at: new Date().toISOString(),
