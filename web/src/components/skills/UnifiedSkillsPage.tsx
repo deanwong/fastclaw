@@ -57,6 +57,8 @@ type SkillsContext =
   | { kind: "user"; agentId?: undefined; agentName?: undefined }
   | { kind: "agent"; agentId: string; agentName?: string };
 
+const FEATURED_QUERIES = ["PDF", "browser", "translation", "automation"];
+
 const EMPTY_INSTALLED: InstalledSkillsResponse = {
   skills: [],
   installedScopes: {},
@@ -878,14 +880,16 @@ function DetailRow({ label, value }: { label: string; value: string }) {
 }
 
 async function searchFeaturedSkills(): Promise<SkillSearchResult[]> {
-  const items = await searchSkills("");
+  const groups = await Promise.all(FEATURED_QUERIES.map((query) => searchSkills(query)));
   const seen = new Set<string>();
   const out: SkillSearchResult[] = [];
-  for (const item of items) {
-    const key = item.id || item.skillId || item.name;
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    out.push(item);
+  for (const group of groups) {
+    for (const item of group) {
+      const key = item.id || item.skillId || item.name;
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(item);
+    }
   }
   return out;
 }

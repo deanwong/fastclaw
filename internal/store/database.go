@@ -154,11 +154,6 @@ func (d *DBStore) Migrate(ctx context.Context) error {
 	if err := d.migrateSessionsAddChatterUserID(ctx); err != nil {
 		return fmt.Errorf("migrate sessions chatter_user_id: %w", err)
 	}
-	// 新增：修复 TIMESTAMP WITHOUT TIME ZONE 列因驱动按 wall-clock 写入、Go 按 UTC 读出
-	// 导致的 next_run/last_run 时刻错位；把已有行的 wall-clock 值按对应时区重解释为 UTC。
-	if err := d.migrateCronJobsNormalizeTimestamps(ctx); err != nil {
-		return fmt.Errorf("migrate cron_jobs timestamps: %w", err)
-	}
 	return nil
 }
 
@@ -604,98 +599,6 @@ func (d *DBStore) migrateCronJobsAddUserID(ctx context.Context) error {
 	if _, err := d.db.ExecContext(ctx,
 		`CREATE INDEX IF NOT EXISTS idx_cron_jobs_user ON cron_jobs (user_id, agent_id)`); err != nil {
 		return fmt.Errorf("index cron_jobs.user_id: %w", err)
-	}
-	return nil
-}
-
-// migrateCronJobsNormalizeTimestamps fixes cron_jobs.next_run / last_run values
-// that were stored as wall-clock timestamps in the job's local timezone but are
-// read back by Go as UTC (because the columns are TIMESTAMP WITHOUT TIME ZONE).
-// For each row we reinterpret the stored wall-clock value in the job's timezone
-// and convert it to UTC, so the scheduler and UI see the correct absolute instants.
-func (d *DBStore) migrateCronJobsNormalizeTimestamps(ctx context.Context) error {
-	const markerKey = "cron_jobs_timestamps_normalized"
-	rec, err := d.GetConfigByName(ctx, KindSetting, "", "", "migrations")
-	if err == nil && rec != nil {
-		if done, ok := rec.Data[markerKey].(bool); ok && done {
-			return nil
-		}
-	}
-
-	rows, err := d.db.QueryContext(ctx, `SELECT `+cronSelectCols+` FROM cron_jobs`)
-	if err != nil {
-		return fmt.Errorf("list cron jobs: %w", err)
-	}
-	defer rows.Close()
-	jobs, err := scanCronJobs(rows)
-	if err != nil {
-		return fmt.Errorf("scan cron jobs: %w", err)
-	}
-
-	for _, job := range jobs {
-		loc := time.Local
-		if job.Timezone != "" {
-			if l, err := time.LoadLocation(job.Timezone); err == nil {
-				loc = l
-			}
-		}
-
-		var lastRun, nextRun *time.Time
-		if job.LastRun != nil {
-			t := *job.LastRun
-			corrected := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), loc).UTC()
-			if !corrected.Equal(t) {
-				lastRun = &corrected
-			}
-		}
-		if job.NextRun != nil {
-			t := *job.NextRun
-			corrected := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), loc).UTC()
-			if !corrected.Equal(t) {
-				nextRun = &corrected
-			}
-		}
-		if lastRun == nil && nextRun == nil {
-			continue
-		}
-
-		setParts := []string{}
-		args := []interface{}{}
-		if lastRun != nil {
-			setParts = append(setParts, fmt.Sprintf("last_run=%s", d.ph(len(args)+1)))
-			args = append(args, *lastRun)
-		}
-		if nextRun != nil {
-			setParts = append(setParts, fmt.Sprintf("next_run=%s", d.ph(len(args)+1)))
-			args = append(args, *nextRun)
-		}
-		args = append(args, job.ID)
-		q := fmt.Sprintf(`UPDATE cron_jobs SET %s WHERE id=%s`, strings.Join(setParts, ", "), d.ph(len(args)))
-		if _, err := d.db.ExecContext(ctx, q, args...); err != nil {
-			return fmt.Errorf("update cron job %s timestamps: %w", job.ID, err)
-		}
-	}
-
-	// Mark migration as completed.
-	data := map[string]interface{}{}
-	if rec != nil {
-		for k, v := range rec.Data {
-			data[k] = v
-		}
-	}
-	data[markerKey] = true
-	now := time.Now().UTC()
-	if err := d.SaveConfig(ctx, &ConfigRecord{
-		Kind:      KindSetting,
-		UserID:    "",
-		AgentID:   "",
-		Name:      "migrations",
-		Data:      data,
-		Enabled:   true,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}); err != nil {
-		return fmt.Errorf("save migration marker: %w", err)
 	}
 	return nil
 }

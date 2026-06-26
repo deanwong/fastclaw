@@ -143,9 +143,13 @@ func makeCreateCronJob(st store.Store, r *Registry, userID, agentID string) Tool
 			// cron expression — first occurrence in the chatter's zone.
 			// (Previously nextRun=now, which fired the job once
 			// immediately on creation — a spurious reminder.)
-			nextRun = cron.NextOccurrenceIn(args.Schedule, now, loc)
+			var err error
+			nextRun, err = cron.NextOccurrenceInWithError(args.Schedule, now, loc)
+			if err != nil {
+				return "", fmt.Errorf("invalid cron expression %q: %w", args.Schedule, err)
+			}
 		}
-		
+
 		// 新增：记录创建 cron job 时解析到的时区与首次运行时间，便于排查时区相关故障。
 		slog.Info("cron job created",
 			"agent_id", agentID,

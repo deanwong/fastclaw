@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
+	robfigcron "github.com/robfig/cron/v3"
 )
 
 // JobType defines the type of cron schedule.
@@ -305,7 +306,14 @@ func (s *Scheduler) processDueJobs(ctx context.Context) {
 				_ = s.store.UpdateCronJobRun(ctx, j.ID, now, now.Add(dur))
 			}
 		case "cron":
-			_ = s.store.UpdateCronJobRun(ctx, j.ID, now, NextOccurrenceIn(j.Schedule, now, LocationOf(j.Timezone)))
+			nextRun, err := NextOccurrenceInWithError(j.Schedule, now, LocationOf(j.Timezone))
+			if err != nil {
+				slog.Error("invalid cron schedule, disabling job", "id", j.ID, "schedule", j.Schedule, "error", err)
+				farFuture := now.Add(100 * 365 * 24 * time.Hour)
+				_ = s.store.UpdateCronJobRun(ctx, j.ID, now, farFuture)
+			} else {
+				_ = s.store.UpdateCronJobRun(ctx, j.ID, now, nextRun)
+			}
 		default:
 			_ = s.store.UpdateCronJobRun(ctx, j.ID, now, now.Add(time.Hour))
 		}
@@ -568,22 +576,33 @@ func LocationOf(name string) *time.Location {
 // expression after the given time, with the expression's wall-clock
 // fields (minute/hour/day/month/weekday) read in loc — "0 9 * * *"
 // stored with Asia/Shanghai fires at 09:00 Beijing time regardless of
-// the server's TZ. Scans up to 48 hours ahead.
+// the server's TZ.
 func NextOccurrenceIn(schedule string, after time.Time, loc *time.Location) time.Time {
-	fields := strings.Fields(schedule)
-	if len(fields) != 5 {
+	next, err := NextOccurrenceInWithError(schedule, after, loc)
+	if err != nil {
 		return after.Add(time.Hour)
 	}
+	return next
+}
+
+// NextOccurrenceInWithError is NextOccurrenceIn with parse/no-match errors
+// exposed to callers that can reject or disable invalid schedules.
+func NextOccurrenceInWithError(schedule string, after time.Time, loc *time.Location) (time.Time, error) {
 	if loc == nil {
 		loc = time.Local
 	}
-	t := after.In(loc).Truncate(time.Minute).Add(time.Minute)
-	limit := after.Add(48 * time.Hour)
-	for t.Before(limit) {
-		if cronMatch(fields, t) {
-			return t
-		}
-		t = t.Add(time.Minute)
+	spec := strings.TrimSpace(schedule)
+	if spec == "" {
+		return time.Time{}, fmt.Errorf("empty cron expression")
 	}
-	return after.Add(time.Hour)
+	parser := robfigcron.NewParser(robfigcron.Minute | robfigcron.Hour | robfigcron.Dom | robfigcron.Month | robfigcron.Dow | robfigcron.Descriptor)
+	parsed, err := parser.Parse("CRON_TZ=" + loc.String() + " " + spec)
+	if err != nil {
+		return time.Time{}, err
+	}
+	next := parsed.Next(after)
+	if next.IsZero() {
+		return time.Time{}, fmt.Errorf("cron expression has no next occurrence: %q", schedule)
+	}
+	return next, nil
 }

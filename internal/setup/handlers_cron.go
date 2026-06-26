@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -300,13 +301,22 @@ func (s *Server) handleCreateAgentCronJob(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if strings.TrimSpace(req.Timezone) == "" {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "timezone is required"})
+		return
+	}
 	loc, err := time.LoadLocation(req.Timezone)
 	if err != nil {
-		loc = time.Local
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "timezone must be a valid IANA name"})
+		return
+	}
+	jobType := strings.TrimSpace(req.Type)
+	if jobType == "" {
+		jobType = "cron"
 	}
 	now := time.Now()
 	var nextRun time.Time
-	switch req.Type {
+	switch jobType {
 	case "once":
 		t, err := time.Parse(time.RFC3339, req.Schedule)
 		if err != nil {
@@ -328,7 +338,12 @@ func (s *Server) handleCreateAgentCronJob(w http.ResponseWriter, r *http.Request
 		}
 		nextRun = now.Add(dur)
 	default:
-		nextRun = cron.NextOccurrenceIn(req.Schedule, now, loc)
+		var err error
+		nextRun, err = cron.NextOccurrenceInWithError(req.Schedule, now, loc)
+		if err != nil {
+			jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "invalid cron expression"})
+			return
+		}
 	}
 
 	job := &store.CronJobRecord{
@@ -336,7 +351,7 @@ func (s *Server) handleCreateAgentCronJob(w http.ResponseWriter, r *http.Request
 		UserID:   access.userID,
 		AgentID:  id,
 		Name:     req.Name,
-		Type:     req.Type,
+		Type:     jobType,
 		Schedule: req.Schedule,
 		Channel:  req.Channel,
 		Message:  req.Message,

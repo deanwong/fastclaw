@@ -98,6 +98,21 @@ func TestNextOccurrenceIn_WeekdayRange(t *testing.T) {
 	}
 }
 
+// Monthly schedules can be several weeks away; they must not fall back to
+// an arbitrary near-future time.
+func TestNextOccurrenceIn_MonthlyBoundary(t *testing.T) {
+	sh, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatalf("load Asia/Shanghai: %v", err)
+	}
+	after := time.Date(2026, 6, 2, 10, 0, 0, 0, sh)
+	got := NextOccurrenceIn("0 9 1 * *", after, sh)
+	want := time.Date(2026, 7, 1, 9, 0, 0, 0, sh)
+	if !got.Equal(want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
 // 新增回归测试：验证 cron 表达式支持列表（如 1,3,5）。
 func TestFieldMatch_ListAndRange(t *testing.T) {
 	if !fieldMatch("1,3,5", 3) {

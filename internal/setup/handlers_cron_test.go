@@ -131,7 +131,8 @@ func TestAgentCronHandlersScopeJobsToChatter(t *testing.T) {
 			"type":"interval",
 			"schedule":"15m",
 			"channel":"web",
-			"message":"from ui"
+			"message":"from ui",
+			"timezone":"UTC"
 		}`)
 		req.SetPathValue("id", agent.ID)
 		createHandler(rr, req)
@@ -164,7 +165,8 @@ func TestAgentCronHandlersScopeJobsToChatter(t *testing.T) {
 			"type":"interval",
 			"schedule":"20m",
 			"channel":"api",
-			"message":"from app user"
+			"message":"from app user",
+			"timezone":"UTC"
 		}`))
 		createReq.Header.Set("Authorization", "Bearer "+token)
 		createReq.Header.Set(auth.EndUserHeader, "external-cron-user")
@@ -195,6 +197,72 @@ func TestAgentCronHandlersScopeJobsToChatter(t *testing.T) {
 		body := listRR.Body.String()
 		if strings.Contains(body, "owner task") || !strings.Contains(body, "app user task") {
 			t.Fatalf("app-user list body = %s, want only app-user task", body)
+		}
+	})
+}
+
+func TestCreateAgentCronJobValidatesAndUsesTimezone(t *testing.T) {
+	ctx := context.Background()
+	s, resolver, _, owner := newAuthTestServer(t, ctx)
+	agent := &store.AgentRecord{
+		ID:         "agt_cron_tz",
+		UserID:     owner.ID,
+		Name:       "Cron TZ",
+		Visibility: store.AgentVisibilityPrivate,
+	}
+	if err := s.dataStore.SaveAgent(ctx, agent); err != nil {
+		t.Fatalf("SaveAgent: %v", err)
+	}
+	createHandler := s.authMiddleware(s.handleCreateAgentCronJob)
+
+	t.Run("invalid timezone rejected", func(t *testing.T) {
+		rr := httptest.NewRecorder()
+		req := cronAuthRequest(t, ctx, resolver, http.MethodPost, "/api/agents/"+agent.ID+"/cron", owner.ID, `{
+			"name":"bad tz",
+			"type":"interval",
+			"schedule":"15m",
+			"channel":"web",
+			"message":"from ui",
+			"timezone":"Not/AZone"
+		}`)
+		req.SetPathValue("id", agent.ID)
+		createHandler(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, body = %s, want 400", rr.Code, rr.Body.String())
+		}
+	})
+
+	t.Run("once without offset uses supplied timezone", func(t *testing.T) {
+		rr := httptest.NewRecorder()
+		req := cronAuthRequest(t, ctx, resolver, http.MethodPost, "/api/agents/"+agent.ID+"/cron", owner.ID, `{
+			"name":"shanghai once",
+			"type":"once",
+			"schedule":"2099-06-26T09:30",
+			"channel":"web",
+			"message":"from ui",
+			"timezone":"Asia/Shanghai"
+		}`)
+		req.SetPathValue("id", agent.ID)
+		createHandler(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+		}
+		var resp struct {
+			Job store.CronJobRecord `json:"job"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		sh, err := time.LoadLocation("Asia/Shanghai")
+		if err != nil {
+			t.Fatalf("load Asia/Shanghai: %v", err)
+		}
+		want := time.Date(2099, 6, 26, 9, 30, 0, 0, sh)
+		if resp.Job.NextRun == nil || !resp.Job.NextRun.Equal(want) {
+			t.Fatalf("nextRun = %v, want %v", resp.Job.NextRun, want)
+		}
+		if resp.Job.Timezone != "Asia/Shanghai" {
+			t.Fatalf("timezone = %q, want Asia/Shanghai", resp.Job.Timezone)
 		}
 	})
 }

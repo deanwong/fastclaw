@@ -67,11 +67,14 @@ function fmtRelative(iso?: string): string {
 }
 
 // 新增：将 lastRun/nextRun 的 ISO 时间格式化为用户本地绝对时间，避免仅显示相对时间造成歧义。
-function fmtAbsolute(iso?: string): string {
+function fmtAbsolute(iso?: string, timezone?: string): string {
   if (!iso) return "—";
   const t = new Date(iso);
   if (Number.isNaN(t.getTime())) return iso;
-  return t.toLocaleString();
+  return t.toLocaleString(undefined, {
+    timeZone: timezone || undefined,
+    timeZoneName: "short",
+  });
 }
 
 function typeIcon(type: string) {
@@ -285,7 +288,7 @@ function JobRow({
               {job.lastRun && (
                 // 新增：在相对时间旁显示本地绝对时间，便于核对实际触发时刻。
                 <span className="ml-1 text-muted-foreground/60">
-                  ({fmtAbsolute(job.lastRun)})
+                  ({fmtAbsolute(job.lastRun, job.timezone)})
                 </span>
               )}
             </span>
@@ -295,7 +298,7 @@ function JobRow({
               {job.nextRun && (
                 // 新增：在相对时间旁显示本地绝对时间，便于核对实际触发时刻。
                 <span className="ml-1 text-muted-foreground/60">
-                  ({fmtAbsolute(job.nextRun)})
+                  ({fmtAbsolute(job.nextRun, job.timezone)})
                 </span>
               )}
             </span>

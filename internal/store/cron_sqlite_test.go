@@ -144,6 +144,65 @@ func TestCronJobSQLiteInterval(t *testing.T) {
 	}
 }
 
+func TestCronJobSQLiteRoundTripPreservesNonUTCInstant(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+
+	ctx := context.Background()
+	sh, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatalf("load Asia/Shanghai: %v", err)
+	}
+	nextRun := time.Date(2026, 6, 26, 9, 0, 0, 0, sh)
+	createdAt := time.Date(2026, 6, 25, 18, 0, 0, 0, sh)
+	job := &CronJobRecord{
+		ID:        "test-shanghai-1",
+		AgentID:   "agent-test",
+		Name:      "shanghai daily",
+		Type:      "cron",
+		Schedule:  "0 9 * * *",
+		Message:   "check",
+		Channel:   "web",
+		ChatID:    "web-ui",
+		Timezone:  "Asia/Shanghai",
+		Enabled:   true,
+		NextRun:   &nextRun,
+		CreatedAt: createdAt,
+	}
+	if err := db.SaveCronJob(ctx, job); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	got, err := db.GetCronJob(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.NextRun == nil {
+		t.Fatal("next run missing")
+	}
+	if !got.NextRun.Equal(nextRun) {
+		t.Fatalf("next_run instant changed: got %v want %v", got.NextRun, nextRun)
+	}
+	if !got.CreatedAt.Equal(createdAt) {
+		t.Fatalf("created_at instant changed: got %v want %v", got.CreatedAt, createdAt)
+	}
+
+	due, err := db.GetDueCronJobs(ctx, nextRun.Add(-time.Minute))
+	if err != nil {
+		t.Fatalf("GetDueCronJobs before: %v", err)
+	}
+	if len(due) != 0 {
+		t.Fatalf("job should not be due before next_run, got %d", len(due))
+	}
+	due, err = db.GetDueCronJobs(ctx, nextRun.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("GetDueCronJobs after: %v", err)
+	}
+	if len(due) != 1 || due[0].ID != job.ID {
+		t.Fatalf("due jobs = %v, want %s", due, job.ID)
+	}
+}
+
 func TestCronJobSQLiteClaimDueJobsHonorsLimitAndLocks(t *testing.T) {
 	db := openTestDB(t)
 	defer db.Close()
