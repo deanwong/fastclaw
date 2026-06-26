@@ -61,6 +61,13 @@ var launchdPlistTemplate = template.Must(template.New("plist").Parse(`<?xml vers
     <string>{{.LogFile}}</string>
     <key>WorkingDirectory</key>
     <string>{{.HomeDir}}</string>
+{{- if .PIDFile }}
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>FASTCLAW_PID_FILE</key>
+        <string>{{.PIDFile}}</string>
+    </dict>
+{{- end }}
 </dict>
 </plist>
 `))
@@ -104,11 +111,13 @@ func installLaunchd() error {
 		BinaryPath string
 		LogFile    string
 		HomeDir    string
+		PIDFile    string
 	}{
 		Label:      launchdLabel,
 		BinaryPath: bin,
 		LogFile:    logFile,
 		HomeDir:    home,
+		PIDFile:    resolvedPIDFileEnv(),
 	}
 
 	var buf strings.Builder
@@ -171,6 +180,9 @@ ExecStart={{.BinaryPath}} gateway
 Restart=always
 RestartSec=5
 Environment=HOME={{.HomeDir}}
+{{- if .PIDFile }}
+Environment=FASTCLAW_PID_FILE={{.PIDFile}}
+{{- end }}
 WorkingDirectory={{.HomeDir}}
 StandardOutput=append:{{.LogFile}}
 StandardError=append:{{.LogFile}}
@@ -217,10 +229,12 @@ func installSystemd() error {
 		BinaryPath string
 		HomeDir    string
 		LogFile    string
+		PIDFile    string
 	}{
 		BinaryPath: bin,
 		HomeDir:    home,
 		LogFile:    logFile,
+		PIDFile:    resolvedPIDFileEnv(),
 	}
 
 	var buf strings.Builder
@@ -249,6 +263,13 @@ func installSystemd() error {
 	fmt.Printf("Service installed: %s\n", unitPath)
 	fmt.Println("FastClaw gateway is running and will start on boot.")
 	return nil
+}
+
+func resolvedPIDFileEnv() string {
+	if v := strings.TrimSpace(os.Getenv("FASTCLAW_PID_FILE")); v != "" {
+		return filepath.Clean(os.ExpandEnv(v))
+	}
+	return ""
 }
 
 func uninstallSystemd() error {

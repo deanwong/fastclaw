@@ -244,10 +244,10 @@ fastclaw daemon stop
 fastclaw daemon install     # register as a launchd / systemd service
 ```
 
-`FASTCLAW_LOG_FILE` overrides the daemon log path. In daemon mode, the
-wrapper also rotates logs locally with defaults of `50MB` per file and
-`5` backups; override with `FASTCLAW_LOG_MAX_SIZE_MB` and
-`FASTCLAW_LOG_MAX_BACKUPS`.
+`FASTCLAW_PID_FILE` overrides the daemon PID file path. `FASTCLAW_LOG_FILE`
+overrides the daemon log path. In daemon mode, the wrapper also rotates logs
+locally with defaults of `50MB` per file and `5` backups; override with
+`FASTCLAW_LOG_MAX_SIZE_MB` and `FASTCLAW_LOG_MAX_BACKUPS`.
 
 ### Manage agents from the CLI (`fastclaw agents …`)
 

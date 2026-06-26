@@ -25,7 +25,7 @@ func Paths() (pidFile, logFile, logDir string, err error) {
 	if err != nil {
 		return "", "", "", err
 	}
-	pidFile = filepath.Join(home, "fastclaw.pid")
+	pidFile = resolvePIDFile(home)
 	logFile = resolveLogFile(home)
 	logDir = filepath.Dir(logFile)
 	return
@@ -352,4 +352,11 @@ func resolveLogFile(base string) string {
 		return filepath.Clean(os.ExpandEnv(v))
 	}
 	return filepath.Join(base, "logs", "gateway.log")
+}
+
+func resolvePIDFile(base string) string {
+	if v := strings.TrimSpace(os.Getenv("FASTCLAW_PID_FILE")); v != "" {
+		return filepath.Clean(os.ExpandEnv(v))
+	}
+	return filepath.Join(base, "fastclaw.pid")
 }

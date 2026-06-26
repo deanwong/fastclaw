@@ -73,4 +73,5 @@ web/pnpm-lock.yaml
 fastclaw-patched
 
 .codex
+.claude
 logs

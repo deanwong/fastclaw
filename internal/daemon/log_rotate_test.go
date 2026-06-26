@@ -22,6 +22,18 @@ func TestPathsUsesFASTCLAWLogFile(t *testing.T) {
 	}
 }
 
+func TestPathsUsesFASTCLAWPIDFile(t *testing.T) {
+	t.Setenv("FASTCLAW_PID_FILE", "/tmp/fastclaw/run/daemon.pid")
+
+	pidFile, _, _, err := Paths()
+	if err != nil {
+		t.Fatalf("Paths: %v", err)
+	}
+	if pidFile != "/tmp/fastclaw/run/daemon.pid" {
+		t.Fatalf("pidFile = %q, want custom path", pidFile)
+	}
+}
+
 func TestRotatingFileWriterRotates(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "gateway.log")
