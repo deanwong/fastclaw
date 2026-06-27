@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -146,7 +147,7 @@ func TestHandleAgentFileReturnsBadRequestForInvalidScope(t *testing.T) {
 	}
 }
 
-func TestCatalogOnlyAgentFileHandlersAreExplicitWithoutFileService(t *testing.T) {
+func TestAgentFilePatchRenamesThroughStoreWithoutFileService(t *testing.T) {
 	ctx := context.Background()
 	s, st := newWorkspaceScopeTestServer(t, ctx)
 
@@ -158,6 +159,7 @@ func TestCatalogOnlyAgentFileHandlersAreExplicitWithoutFileService(t *testing.T)
 	saveWorkspaceScopeAgent(t, ctx, st, agentID, ownerID)
 	ws := newMemoryWorkspaceStore()
 	s.SetWorkspace(&workspace.WorkspaceRuntime{Store: ws, Backend: memoryWorkspaceBackend{store: ws}})
+	putMemoryWorkspaceObject(t, ctx, ws, agentID, "", session, "report.txt", "hello")
 
 	deltaReq := workspaceScopeRequest(session, ownerID)
 	deltaReq.SetPathValue("id", agentID)
@@ -173,8 +175,20 @@ func TestCatalogOnlyAgentFileHandlersAreExplicitWithoutFileService(t *testing.T)
 	patchReq.SetPathValue("path", "report.txt")
 	patchRR := httptest.NewRecorder()
 	s.handleAgentFilePatch(patchRR, patchReq)
-	if patchRR.Code != http.StatusNotImplemented {
-		t.Fatalf("patch status = %d, want 501", patchRR.Code)
+	if patchRR.Code != http.StatusOK {
+		t.Fatalf("patch status = %d, body = %s, want 200", patchRR.Code, patchRR.Body.String())
+	}
+	if _, err := ws.Get(ctx, agentID, "", session, "report.txt"); !errors.Is(err, workspace.ErrNotFound) {
+		t.Fatalf("old path err = %v, want not found", err)
+	}
+	rc, err := ws.Get(ctx, agentID, "", session, "renamed.txt")
+	if err != nil {
+		t.Fatalf("new path get: %v", err)
+	}
+	defer rc.Close()
+	body, _ := io.ReadAll(rc)
+	if string(body) != "hello" {
+		t.Fatalf("new path body = %q, want hello", string(body))
 	}
 }
 

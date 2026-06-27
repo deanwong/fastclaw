@@ -250,8 +250,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 	osCfg := readObjectStoreCfg(st, env)
 	wsCfg := readWorkspaceStoreCfg(st, env)
 	archiveCfg := readSessionArchiveCfg(st, env)
-	slog.Info("workspace blob backend", "type", defaultStr(osCfg.Type, "local"))
-	slog.Info("workspace store backend", "type", defaultStr(wsCfg.Type, "directfs"))
+	logx.Info(context.Background(), "workspace blob backend", "type", defaultStr(osCfg.Type, "local"))
 
 	// LLM token metering: SQLMeter UPSERTs into token_usage_daily on the
 	// same DB the Store opened, so admin reports survive restart. Falls
@@ -265,6 +264,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open workspace runtime: %w", err)
 	}
+	logWorkspaceRuntimeCapabilities(context.Background(), wsRuntime, wsCfg, workspaceRoot, archiveCfg.Enabled)
 	if archiveCfg.Enabled {
 		archiveBlobs, err := workspace.NewConfiguredBlobStore(osCfg, filepath.Join(workspaceRoot, "session-archives"))
 		if err != nil {
@@ -273,7 +273,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		if err := wsRuntime.ConfigureSessionArchive(archiveCfg, wsCfg.Root, st, archiveBlobs, osCfg.S3.Bucket); err != nil {
 			return nil, fmt.Errorf("configure session archive: %w", err)
 		}
-		slog.Info("session archive enabled", "idleDays", archiveCfg.IdleDays)
+		logx.Info(context.Background(), "session archive enabled", "idleDays", archiveCfg.IdleDays)
 	}
 	var usageScanner *workspace.DirectFSUsageScanner
 	if wsRuntime.Backend != nil && wsRuntime.Backend.BackendName() == "directfs" {
@@ -288,9 +288,9 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 				return nil, fmt.Errorf("configure directfs usage scanner: %w", err)
 			}
 			usageScanner = scanner
-			slog.Info("directfs workspace usage scanner enabled")
+			logx.Info(context.Background(), "directfs workspace usage scanner enabled")
 		} else {
-			slog.Warn("directfs workspace usage scanner disabled", "usageStore", usageOK, "scoper", scoperOK)
+			logx.Warn(context.Background(), "directfs workspace usage scanner disabled", "usageStore", usageOK, "scoper", scoperOK)
 		}
 	}
 
@@ -736,6 +736,37 @@ func defaultStr(v, fallback string) string {
 		return fallback
 	}
 	return v
+}
+
+func logWorkspaceRuntimeCapabilities(ctx context.Context, rt *workspace.WorkspaceRuntime, cfg config.WorkspaceStoreCfg, workspaceRoot string, archiveRequested bool) {
+	backend := defaultStr(strings.TrimSpace(cfg.Type), "directfs")
+	if rt != nil && rt.Backend != nil && rt.Backend.BackendName() != "" {
+		backend = rt.Backend.BackendName()
+	}
+	root := strings.TrimSpace(cfg.Root)
+	if root == "" && backend == "directfs" {
+		root = filepath.Join(workspaceRoot, "workspace-store")
+	}
+	switch backend {
+	case "directfs":
+		logx.Info(ctx, "workspace store backend ready",
+			"type", backend,
+			"root", root,
+			"primary", true,
+			"skill_storage", "shared_home",
+			"session_archive", archiveRequested,
+			"fs_usage_scanner", true)
+	case "catalog":
+		logx.Warn(ctx, "workspace store backend deprecated",
+			"type", backend,
+			"primary", false,
+			"deprecated", true,
+			"skill_storage", "workspace_bundles",
+			"session_archive", false,
+			"fs_usage_scanner", false)
+	default:
+		logx.Info(ctx, "workspace store backend ready", "type", backend, "root", root)
+	}
 }
 
 // readObjectStoreCfg pulls the "objectstore" setting namespace, then
