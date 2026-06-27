@@ -64,6 +64,27 @@ function formatTimeCached(locale: string, ts: number): string {
 
 const COMPOSER_FILE_MENTION_RE = /(@(?:\/workspace\/|workspace\/)[^\s<>{}\[\]()"']+)/g;
 
+type UploadState = {
+  status: "uploading" | "error";
+  loaded: number;
+  total: number;
+  percent: number;
+  fileCount: number;
+  error?: string;
+};
+
+function formatUploadBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return `${value >= 10 || unit === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`;
+}
+
 function renderComposerMentionText(value: string): ReactNode[] {
   if (!value) return [];
   const nodes: ReactNode[] = [];
@@ -194,11 +215,14 @@ export function ChatScreen() {
     messages.length === 0 &&
     !sending;
   const composerDisabled = !selectedAgent || isReadOnlyView || !!historyError;
-  const composerActionDisabled = composerDisabled || isHydratingExistingSession || sending;
+  const [uploadState, setUploadState] = useState<UploadState | null>(null);
+  const uploadInProgress = uploadState?.status === "uploading";
+  const composerActionDisabled = composerDisabled || isHydratingExistingSession || sending || uploadInProgress;
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [filesSheetOpen, setFilesSheetOpen] = useState(false);
   const [attachments, setAttachments] = useState<File[]>([]);
+  const uploadInFlightRef = useRef(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const dragCounterRef = useRef(0);
   const [skillMenuOpen, setSkillMenuOpen] = useState(false);
@@ -282,6 +306,8 @@ export function ChatScreen() {
     lastAgentRef.current = selectedAgent;
     chatSessionStore.resetSession(sessionId);
     setAttachments([]);
+    setUploadState(null);
+    uploadInFlightRef.current = false;
     setSelectedSkills([]);
     closeSkillMenu();
     closeFileMention();
@@ -292,6 +318,8 @@ export function ChatScreen() {
     if (lastSessionRef.current === sessionId) return;
     lastSessionRef.current = sessionId;
     setSelectedSkills([]);
+    setUploadState(null);
+    uploadInFlightRef.current = false;
     closeSkillMenu();
     closeFileMention();
   }, [sessionId, closeFileMention, closeSkillMenu]);
@@ -515,6 +543,7 @@ export function ChatScreen() {
     if (composerActionDisabled) return;
     const droppedFiles = Array.from(e.dataTransfer.files);
     if (droppedFiles.length > 0) {
+      setUploadState(null);
       setAttachments((prev) => [...prev, ...droppedFiles]);
       textareaRef.current?.focus();
     }
@@ -595,6 +624,7 @@ export function ChatScreen() {
       isReadOnlyView ||
       isHydratingExistingSession ||
       !!historyError ||
+      uploadInFlightRef.current ||
       (sending && !force)
     ) return;
 
@@ -628,31 +658,60 @@ export function ChatScreen() {
     // Upload attachments first so the agent can read them by name on its
     // first turn. Files land at sessions/<sid>/<basename> in the workspace
     // store, which is the same dir the docker sandbox bind-mounts as
-    // /workspace. We also (a) build user-bubble preview metadata so images
-    // render inline in the user's bubble without waiting on the server
-    // round-trip, and (b) read images as data URLs so vision-capable
-    // models receive them as image_url content parts.
+    // /workspace. After the upload is confirmed, we also (a) build
+    // user-bubble preview metadata so images render inline in the user's
+    // bubble without waiting on the server round-trip, and (b) read
+    // images as data URLs so vision-capable models receive them as
+    // image_url content parts.
     const filesToUpload = attachments;
-    setAttachments([]);
+    setUploadState(null);
 
     let userBubbleAttachments: UserAttachment[] = [];
     let imageDataUrls: string[] = [];
 
     if (filesToUpload.length > 0) {
-      userBubbleAttachments = filesToUpload.map((f) => ({
-        name: f.name,
-        isImage: f.type.startsWith("image/"),
-        previewUrl: f.type.startsWith("image/") ? URL.createObjectURL(f) : undefined,
-      }));
-
       try {
-        await uploadAgentFiles(selectedAgent, sid, filesToUpload);
+        const totalBytes = filesToUpload.reduce((sum, file) => sum + file.size, 0);
+        uploadInFlightRef.current = true;
+        setUploadState({
+          status: "uploading",
+          loaded: 0,
+          total: totalBytes,
+          percent: 0,
+          fileCount: filesToUpload.length,
+        });
+        const uploaded = await uploadAgentFiles(selectedAgent, sid, filesToUpload, (progress) => {
+          setUploadState({
+            status: "uploading",
+            loaded: progress.loaded,
+            total: progress.total || totalBytes,
+            percent: progress.percent,
+            fileCount: filesToUpload.length,
+          });
+        });
+        if (uploaded.length !== filesToUpload.length) {
+          throw new Error(`uploaded ${uploaded.length} of ${filesToUpload.length} files`);
+        }
+        setUploadState(null);
+        setAttachments([]);
+        userBubbleAttachments = filesToUpload.map((f) => ({
+          name: f.name,
+          isImage: f.type.startsWith("image/"),
+          previewUrl: f.type.startsWith("image/") ? URL.createObjectURL(f) : undefined,
+        }));
       } catch (err) {
-        chatSessionStore.updateMessages(sid, (prev) => [
-          ...prev,
-          { id: `e-${Date.now()}`, role: "agent", content: `File upload failed: ${err instanceof Error ? err.message : "unknown error"}`, timestamp: Date.now() },
-        ]);
+        const message = err instanceof Error ? err.message : "unknown error";
+        setUploadState({
+          status: "error",
+          loaded: 0,
+          total: filesToUpload.reduce((sum, file) => sum + file.size, 0),
+          percent: 0,
+          fileCount: filesToUpload.length,
+          error: `File upload failed: ${message}`,
+        });
         return;
+      } finally {
+        uploadInFlightRef.current = false;
       }
 
       // Read each image as a base64 data URL. We do this AFTER upload —
@@ -1239,10 +1298,13 @@ export function ChatScreen() {
     // ends up empty even though the user picked a file.
     const newFiles = Array.from(picked);
     e.target.value = "";
+    setUploadState(null);
     setAttachments((prev) => [...prev, ...newFiles]);
   }, []);
 
   const removeAttachment = useCallback((idx: number) => {
+    if (uploadInFlightRef.current) return;
+    setUploadState(null);
     setAttachments((prev) => prev.filter((_, i) => i !== idx));
   }, []);
 
@@ -1268,6 +1330,7 @@ export function ChatScreen() {
     }
     if (imageFiles.length > 0) {
       e.preventDefault();
+      setUploadState(null);
       setAttachments((prev) => [...prev, ...imageFiles]);
     }
   }, [composerActionDisabled]);
@@ -1569,57 +1632,87 @@ export function ChatScreen() {
               }
             >
               {attachments.length > 0 && (
-                <div className="flex flex-wrap gap-2 mb-2 pb-2 border-b border-border/60">
-                  {attachments.map((f, i) => {
-                    const preview = attachmentPreviews[i];
-                    if (preview) {
+                <div className="mb-2 border-b border-border/60 pb-2">
+                  <div className="flex flex-wrap gap-2">
+                    {attachments.map((f, i) => {
+                      const preview = attachmentPreviews[i];
+                      if (preview) {
+                        return (
+                          <div
+                            key={`${f.name}-${i}`}
+                            className="group relative h-14 w-14 overflow-hidden rounded-md border border-border bg-muted"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setLightboxSrc(preview)}
+                              className="block h-full w-full cursor-zoom-in"
+                              aria-label={`Preview ${f.name}`}
+                              disabled={uploadInProgress}
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={preview}
+                                alt={f.name}
+                                className="h-full w-full object-cover"
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => removeAttachment(i)}
+                              disabled={uploadInProgress}
+                              className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-background/80 text-muted-foreground opacity-0 transition group-hover:opacity-100 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                              aria-label="Remove attachment"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </div>
+                        );
+                      }
                       return (
                         <div
                           key={`${f.name}-${i}`}
-                          className="group relative h-14 w-14 overflow-hidden rounded-md border border-border bg-muted"
+                          className="flex items-center gap-1.5 rounded-md bg-muted/60 py-1 pl-2 pr-1 text-xs"
                         >
-                          <button
-                            type="button"
-                            onClick={() => setLightboxSrc(preview)}
-                            className="block h-full w-full cursor-zoom-in"
-                            aria-label={`Preview ${f.name}`}
-                          >
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                              src={preview}
-                              alt={f.name}
-                              className="h-full w-full object-cover"
-                            />
-                          </button>
+                          <Paperclip className="h-3 w-3 text-muted-foreground" />
+                          <span className="max-w-[160px] truncate">{f.name}</span>
                           <button
                             type="button"
                             onClick={() => removeAttachment(i)}
-                            className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-background/80 text-muted-foreground opacity-0 transition group-hover:opacity-100 hover:text-foreground"
+                            disabled={uploadInProgress}
+                            className="rounded p-0.5 text-muted-foreground hover:bg-muted-foreground/15 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
                             aria-label="Remove attachment"
                           >
                             <X className="h-3 w-3" />
                           </button>
                         </div>
                       );
-                    }
-                    return (
-                      <div
-                        key={`${f.name}-${i}`}
-                        className="flex items-center gap-1.5 rounded-md bg-muted/60 pl-2 pr-1 py-1 text-xs"
-                      >
-                        <Paperclip className="h-3 w-3 text-muted-foreground" />
-                        <span className="max-w-[160px] truncate">{f.name}</span>
-                        <button
-                          type="button"
-                          onClick={() => removeAttachment(i)}
-                          className="p-0.5 rounded hover:bg-muted-foreground/15 text-muted-foreground hover:text-foreground"
-                          aria-label="Remove attachment"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
+                    })}
+                  </div>
+                  {uploadState && (
+                    <div className="mt-2 rounded-md border border-border/70 bg-muted/35 px-3 py-2">
+                      <div className="flex items-center justify-between gap-3 text-xs">
+                        <span className={uploadState.status === "error" ? "text-destructive" : "text-muted-foreground"}>
+                          {uploadState.status === "error"
+                            ? uploadState.error || "File upload failed"
+                            : `Uploading ${uploadState.fileCount} file${uploadState.fileCount === 1 ? "" : "s"}... ${uploadState.percent}%`}
+                        </span>
+                        {uploadState.status === "uploading" && (
+                          <span className="shrink-0 tabular-nums text-muted-foreground">
+                            {formatUploadBytes(uploadState.loaded)} / {formatUploadBytes(uploadState.total)}
+                          </span>
+                        )}
                       </div>
-                    );
-                  })}
+                      <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-background">
+                        <div
+                          className={
+                            "h-full rounded-full transition-[width] duration-150 " +
+                            (uploadState.status === "error" ? "bg-destructive" : "bg-[#1a73e8]")
+                          }
+                          style={{ width: `${uploadState.status === "error" ? 100 : uploadState.percent}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
               <SelectedSkillChips
@@ -1660,7 +1753,7 @@ export function ChatScreen() {
                               ? t("chat.composerPlaceholder", { agent: agentName || selectedAgent })
                               : "Select an agent first"
                       }
-                      disabled={composerDisabled}
+                      disabled={composerDisabled || uploadInProgress}
                       rows={3}
                       className="relative block w-full resize-none bg-transparent text-base leading-6 text-transparent caret-foreground placeholder:text-muted-foreground/50 outline-none selection:bg-primary/20 disabled:opacity-50"
                       style={{ maxHeight: 240, minHeight: 72 }}
@@ -1707,7 +1800,7 @@ export function ChatScreen() {
                     ) : (
                       <Button
                         onClick={() => handleSend()}
-                        disabled={composerActionDisabled || (!input.trim() && (messages.length === 0 || attachments.length === 0))}
+                        disabled={composerActionDisabled || (!input.trim() && attachments.length === 0)}
                         size="icon"
                         className="h-11 w-11 shrink-0 rounded-full bg-[#1a73e8] text-white hover:bg-[#1557b0] disabled:bg-[#d2e3fc] disabled:text-white disabled:opacity-100 dark:disabled:bg-muted"
                         aria-label={t("chat.sendMessage")}
@@ -1762,7 +1855,7 @@ export function ChatScreen() {
                               ? t("chat.composerPlaceholder", { agent: agentName || selectedAgent })
                               : "Select an agent first"
                       }
-                      disabled={composerDisabled}
+                      disabled={composerDisabled || uploadInProgress}
                       rows={1}
                       className="relative w-full resize-none bg-transparent py-2 text-base leading-6 text-transparent caret-foreground placeholder:text-muted-foreground/50 outline-none selection:bg-primary/20 disabled:opacity-50"
                       style={{ maxHeight: 200, minHeight: 40 }}
@@ -1780,7 +1873,7 @@ export function ChatScreen() {
                   ) : (
                     <Button
                       onClick={() => handleSend()}
-                      disabled={composerActionDisabled || (!input.trim() && (messages.length === 0 || attachments.length === 0))}
+                      disabled={composerActionDisabled || (!input.trim() && attachments.length === 0)}
                       size="icon"
                       className="h-11 w-11 shrink-0 rounded-full bg-[#1a73e8] text-white hover:bg-[#1557b0] disabled:bg-[#d2e3fc] disabled:text-white disabled:opacity-100 dark:disabled:bg-muted"
                       aria-label={t("chat.sendMessage")}

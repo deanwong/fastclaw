@@ -2,7 +2,8 @@
  * api/chat.ts — Chat sessions, history, projects, send/steer, uploads,
  * and admin chat listing. Also re-exports the SSE streaming client.
  */
-import { apiFetch } from "./core";
+import { apiFetch, getAuthToken } from "./core";
+import { apiURL } from "@/lib/base-path";
 
 export interface ChatHistoryMessage {
   role: "user" | "assistant" | "tool";
@@ -94,6 +95,13 @@ export interface UploadedFile {
   id: string;
   path: string;
   size: number;
+}
+
+export interface UploadProgress {
+  loaded: number;
+  total: number;
+  percent: number;
+  lengthComputable: boolean;
 }
 
 // ── SSE streaming — re-exported from chat-stream for convenience ──────────
@@ -333,17 +341,72 @@ export async function uploadAgentFiles(
   agentId: string,
   sessionId: string,
   files: File[],
+  onProgress?: (progress: UploadProgress) => void,
 ): Promise<UploadedFile[]> {
   const fd = new FormData();
   for (const f of files) fd.append("file", f, f.name);
   const qs = sessionId
     ? `?sessionId=${encodeURIComponent(sessionId)}`
     : "";
-  const res = await apiFetch(
-    `/api/agents/${encodeURIComponent(agentId)}/files${qs}`,
-    { method: "POST", body: fd },
-  );
-  if (!res.ok) throw new Error(`upload failed: ${res.status}`);
-  const data = await res.json();
-  return (data.files || []) as UploadedFile[];
+  let path = `/api/agents/${encodeURIComponent(agentId)}/files${qs}`;
+  if (typeof window !== "undefined") {
+    const pageActAs = new URLSearchParams(window.location.search).get("actAs");
+    if (pageActAs && !/[?&]actAs=/.test(path)) {
+      path +=
+        (path.includes("?") ? "&" : "?") +
+        "actAs=" +
+        encodeURIComponent(pageActAs);
+    }
+  }
+
+  // fetch() still does not expose request upload progress in browsers.
+  // Use XHR for this endpoint so the composer can show large/multi-file
+  // upload progress before the chat turn starts.
+  return await new Promise<UploadedFile[]>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const fallbackTotal = files.reduce((sum, file) => sum + file.size, 0);
+    xhr.open("POST", apiURL(path), true);
+    xhr.withCredentials = true;
+    const token = getAuthToken();
+    if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+
+    xhr.upload.onprogress = (event) => {
+      const lengthComputable = event.lengthComputable && event.total > 0;
+      const total = lengthComputable ? event.total : fallbackTotal;
+      const loaded = lengthComputable ? event.loaded : Math.min(event.loaded, total);
+      const percent = total > 0 ? Math.min(100, Math.max(0, Math.round((loaded / total) * 100))) : 0;
+      onProgress?.({ loaded, total, percent, lengthComputable });
+    };
+
+    xhr.onerror = () => reject(new Error("upload failed: network error"));
+    xhr.onabort = () => reject(new DOMException("upload aborted", "AbortError"));
+    xhr.onload = () => {
+      let data: unknown = {};
+      try {
+        data = xhr.responseText ? JSON.parse(xhr.responseText) : {};
+      } catch {
+        data = {};
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        const message =
+          typeof data === "object" &&
+          data !== null &&
+          "error" in data &&
+          typeof (data as { error?: unknown }).error === "string"
+            ? (data as { error: string }).error
+            : `upload failed: ${xhr.status}`;
+        reject(new Error(message));
+        return;
+      }
+      onProgress?.({ loaded: fallbackTotal, total: fallbackTotal, percent: 100, lengthComputable: fallbackTotal > 0 });
+      const filesOut =
+        typeof data === "object" &&
+        data !== null &&
+        Array.isArray((data as { files?: unknown }).files)
+          ? (data as { files: UploadedFile[] }).files
+          : [];
+      resolve(filesOut);
+    };
+    xhr.send(fd);
+  });
 }

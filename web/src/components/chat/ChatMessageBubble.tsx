@@ -161,10 +161,10 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
                   ) : (
                     <div
                       key={i}
-                      className="flex items-center gap-1.5 rounded-md bg-background/60 px-2 py-1 text-[13px] text-muted-foreground"
+                      className="flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-md bg-background/60 px-2 py-1 text-[13px] text-muted-foreground"
                     >
-                      <Paperclip className="h-3 w-3 opacity-60" />
-                      <span className="truncate">{att.name}</span>
+                      <Paperclip className="h-3 w-3 shrink-0 opacity-60" />
+                      <span className="truncate min-w-0">{att.name}</span>
                     </div>
                   ),
                 )}
