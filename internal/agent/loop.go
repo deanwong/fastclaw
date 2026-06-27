@@ -1257,16 +1257,11 @@ func dumpLLMRequest(agentName, model string, messages []provider.Message, tools 
 	}
 	path := os.Getenv("FASTCLAW_DUMP_LLM_FILE")
 	if path == "" {
-		home := os.Getenv("FASTCLAW_HOME")
-		if home == "" {
-			if h, err := os.UserHomeDir(); err == nil {
-				home = h + "/.fastclaw"
-			}
-		}
-		if home == "" {
+		logsDir, err := config.RuntimeLogsDir()
+		if err != nil {
 			return
 		}
-		path = home + "/logs/llm-dump.log"
+		path = logsDir + "/llm-dump.log"
 	}
 	_ = os.MkdirAll(filepathDir(path), 0o755)
 

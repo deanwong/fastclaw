@@ -239,6 +239,20 @@ func TestSplitRootDirsApplyDefaults(t *testing.T) {
 	}
 }
 
+func TestRuntimeLogsDirFollowsRuntimeRoot(t *testing.T) {
+	runtimeRoot := filepath.Join(t.TempDir(), "runtime")
+	t.Setenv("FASTCLAW_RUNTIME_ROOT", runtimeRoot)
+
+	got, err := RuntimeLogsDir()
+	if err != nil {
+		t.Fatalf("RuntimeLogsDir: %v", err)
+	}
+	want := filepath.Join(runtimeRoot, "logs")
+	if got != want {
+		t.Fatalf("RuntimeLogsDir = %q, want %q", got, want)
+	}
+}
+
 func TestSQLiteDirStaysUnderHomeWithSplitRoots(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
 	t.Setenv("FASTCLAW_HOME", home)

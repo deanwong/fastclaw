@@ -251,6 +251,9 @@ overrides the daemon log path. In daemon mode, the wrapper also rotates logs
 locally with defaults of `50MB` per file and `5` backups; override with
 `FASTCLAW_LOG_MAX_SIZE_MB` and `FASTCLAW_LOG_MAX_BACKUPS`.
 
+LLM debug dumps (`FASTCLAW_DUMP_LLM*`) also default under
+`$FASTCLAW_RUNTIME_ROOT/logs/` and can be overridden per file.
+
 ### Manage agents from the CLI (`fastclaw agents …`)
 
 The `fastclaw agents` subcommand is a thin convenience wrapper around the

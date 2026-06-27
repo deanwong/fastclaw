@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/fastclaw-ai/fastclaw/internal/config"
 )
 
 func TestProviderFilepathDir(t *testing.T) {
@@ -88,5 +90,56 @@ func TestDumpHTTPRequestWritesCurlAndRedactsSecrets(t *testing.T) {
 	}
 	if strings.Contains(text, "secret-token") {
 		t.Fatalf("secret leaked in dump:\n%s", text)
+	}
+}
+
+func TestDumpHTTPRequestDefaultsToRuntimeLogsDir(t *testing.T) {
+	runtimeRoot := filepath.Join(t.TempDir(), "runtime")
+	t.Setenv("FASTCLAW_RUNTIME_ROOT", runtimeRoot)
+	t.Setenv("FASTCLAW_DUMP_LLM_REQUEST", "1")
+	t.Setenv("FASTCLAW_DUMP_LLM_REQUEST_FILE", "")
+
+	req, err := http.NewRequest(http.MethodPost, "https://example.invalid/v1/chat/completions", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+
+	dumpHTTPRequest("openai-chat", "gpt-test", req, nil)
+
+	path := filepath.Join(runtimeRoot, "logs", "llm-request.log")
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("expected dump at runtime logs dir: %v", err)
+	}
+}
+
+func TestOpenLLMBodyDumpDefaultsToRuntimeLogsDir(t *testing.T) {
+	runtimeRoot := filepath.Join(t.TempDir(), "runtime")
+	t.Setenv("FASTCLAW_RUNTIME_ROOT", runtimeRoot)
+	t.Setenv("FASTCLAW_DUMP_LLM_BODY", "1")
+	t.Setenv("FASTCLAW_DUMP_LLM_BODY_FILE", "")
+
+	w := openLLMBodyDump("openai-chat", "https://example.invalid/v1", "gpt-test")
+	if w == nil {
+		t.Fatal("openLLMBodyDump returned nil")
+	}
+	_ = w.Close()
+
+	path := filepath.Join(runtimeRoot, "logs", "llm-body.log")
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("expected dump at runtime logs dir: %v", err)
+	}
+}
+
+func TestRuntimeLogsDirAvailableFromConfig(t *testing.T) {
+	runtimeRoot := filepath.Join(t.TempDir(), "runtime")
+	t.Setenv("FASTCLAW_RUNTIME_ROOT", runtimeRoot)
+
+	got, err := config.RuntimeLogsDir()
+	if err != nil {
+		t.Fatalf("RuntimeLogsDir: %v", err)
+	}
+	want := filepath.Join(runtimeRoot, "logs")
+	if got != want {
+		t.Fatalf("RuntimeLogsDir = %q, want %q", got, want)
 	}
 }

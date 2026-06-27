@@ -7,6 +7,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/fastclaw-ai/fastclaw/internal/config"
 )
 
 // dumpHTTPRequest appends the exact outbound HTTP request body plus a
@@ -19,16 +21,11 @@ func dumpHTTPRequest(providerName, model string, req *http.Request, body []byte)
 	}
 	path := os.Getenv("FASTCLAW_DUMP_LLM_REQUEST_FILE")
 	if path == "" {
-		home := os.Getenv("FASTCLAW_HOME")
-		if home == "" {
-			if h, err := os.UserHomeDir(); err == nil {
-				home = h + "/.fastclaw"
-			}
-		}
-		if home == "" {
+		logsDir, err := config.RuntimeLogsDir()
+		if err != nil {
 			return
 		}
-		path = home + "/logs/llm-request.log"
+		path = logsDir + "/llm-request.log"
 	}
 	_ = os.MkdirAll(filepathDir(path), 0o755)
 
@@ -75,16 +72,11 @@ func openLLMBodyDump(providerName, endpoint, model string) io.WriteCloser {
 	}
 	path := os.Getenv("FASTCLAW_DUMP_LLM_BODY_FILE")
 	if path == "" {
-		home := os.Getenv("FASTCLAW_HOME")
-		if home == "" {
-			if h, err := os.UserHomeDir(); err == nil {
-				home = h + "/.fastclaw"
-			}
-		}
-		if home == "" {
+		logsDir, err := config.RuntimeLogsDir()
+		if err != nil {
 			return nil
 		}
-		path = home + "/logs/llm-body.log"
+		path = logsDir + "/llm-body.log"
 	}
 	_ = os.MkdirAll(filepathDir(path), 0o755)
 
