@@ -227,13 +227,29 @@ export function buildChatMessages(history: ChatHistoryMessage[]): ChatMessage[] 
       // image_url blocks; map them into UserAttachment entries so the
       // existing bubble renderer (live-send path) handles them with no
       // additional branching.
+      const imageUrls = h.imageUrls ?? [];
+      let imageIdx = 0;
+      const attachmentsFromHistory: UserAttachment[] =
+        h.attachments?.map((att, idx) => {
+          const isImage = !!att.isImage;
+          const previewUrl = isImage ? imageUrls[imageIdx++] : undefined;
+          return {
+            name: att.name || `file-${idx + 1}`,
+            path: att.path,
+            isImage,
+            previewUrl,
+          };
+        }) ?? [];
+      const remainingImageAttachments: UserAttachment[] = imageUrls
+        .slice(imageIdx)
+        .map((url, idx) => ({
+          name: `image-${idx + imageIdx + 1}`,
+          isImage: true,
+          previewUrl: url,
+        }));
       const attachments: UserAttachment[] | undefined =
-        h.imageUrls && h.imageUrls.length > 0
-          ? h.imageUrls.map((url, idx) => ({
-              name: `image-${idx + 1}`,
-              isImage: true,
-              previewUrl: url,
-            }))
+        attachmentsFromHistory.length > 0 || remainingImageAttachments.length > 0
+          ? [...attachmentsFromHistory, ...remainingImageAttachments]
           : undefined;
       const sender = h.senderName
         ? {

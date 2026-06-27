@@ -696,6 +696,7 @@ export const zhCN: Messages = {
     promptLabel: "提示词",
   },
   chat: {
+    heroTitle: "想法，即刻激活 ~",
     files: "文件",
     yourFiles: "你的文件",
     showMoreFiles: "展开剩余 {count} 个文件",
