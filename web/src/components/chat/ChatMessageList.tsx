@@ -37,7 +37,13 @@ type SplitBubbleItem = {
   isLast: boolean;
 };
 
-type RenderItem = BubbleItem | ToolBundleItem | SplitBubbleItem;
+type ResetDividerItem = {
+  kind: "reset-divider";
+  key: string;
+  timestamp: number;
+};
+
+type RenderItem = BubbleItem | ToolBundleItem | SplitBubbleItem | ResetDividerItem;
 
 const INIT_STABLE_REVEAL_MS = 350;
 const INIT_FALLBACK_REVEAL_MS = 1800;
@@ -70,6 +76,10 @@ function computeRenderItems(messages: ChatMessage[]): {
   let pendingImages: AttachedImage[] = [];
 
   for (const m of messages) {
+    if (m.role === "reset-marker") {
+      pendingImages = [];
+      continue;
+    }
     if (m.role === "tool-group" && m.toolCalls) {
       for (const tc of m.toolCalls) {
         if (!tc.result) continue;
@@ -93,6 +103,16 @@ function computeRenderItems(messages: ChatMessage[]): {
   let i = 0;
   while (i < messages.length) {
     const msg = messages[i];
+
+    if (msg.role === "reset-marker") {
+      items.push({
+        kind: "reset-divider",
+        key: msg.id,
+        timestamp: msg.timestamp,
+      });
+      i++;
+      continue;
+    }
 
     // Bundle consecutive tool-group rounds
     if (msg.role === "tool-group") {
@@ -405,6 +425,21 @@ export const ChatMessageList = memo(function ChatMessageList({
     (index: number) => {
       const item = allItems[index];
       if (!item) return null;
+
+      if (item.kind === "reset-divider") {
+        const label = item.timestamp > 0
+          ? `Session reset at ${formatTime(item.timestamp)}`
+          : "Session reset";
+        return (
+          <div className="flex w-full items-center gap-3 px-4 py-4" aria-label={label}>
+            <div className="h-px min-w-8 flex-1 bg-border" />
+            <div className="shrink-0 rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-muted-foreground">
+              {label}
+            </div>
+            <div className="h-px min-w-8 flex-1 bg-border" />
+          </div>
+        );
+      }
 
       if (item.kind === "tool-bundle") {
         const { rounds } = item;

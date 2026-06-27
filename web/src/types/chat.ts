@@ -35,7 +35,7 @@ export interface UserAttachment {
 
 export interface ChatMessage {
   id: string;
-  role: "user" | "agent" | "tool-group";
+  role: "user" | "agent" | "tool-group" | "reset-marker";
   content: string;
   timestamp: number;
   toolCalls?: {

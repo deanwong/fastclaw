@@ -1060,6 +1060,14 @@ func (a *Agent) WebChatHistory(sessionId string) []map[string]any {
 	msgs := sess.ArchivedMessages()
 	var history []map[string]any
 	for _, m := range msgs {
+		if m.Origin == provider.OriginSessionReset {
+			entry := map[string]any{"role": "reset"}
+			if m.Timestamp > 0 {
+				entry["timestamp"] = m.Timestamp
+			}
+			history = append(history, entry)
+			continue
+		}
 		// Hide runtime-injected messages (currently only goal_context
 		// continuations). They live in the session for the LLM's
 		// benefit; surfacing them to the user would expose audit

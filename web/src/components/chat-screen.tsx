@@ -23,6 +23,7 @@ import type { ChatMessage, ProducedFile, FileScope, UserAttachment } from "@/typ
 
 import {
   parseAgentRoute, generateSessionId, isPendingPlanContent,
+  createResetMarkerMessage,
   applyTerminationMetadataToMessages, SPLIT_MARKER,
   shouldSurfaceWorkspaceFile, dedupeProducedFiles, hydrateProducedFileIDs,
   parseWrittenSize, stripWorkspaceScopePrefix,
@@ -838,6 +839,7 @@ export function ChatScreen() {
 
     const turnFiles: ProducedFile[] = [];
     const seenPaths = new Set<string>();
+    let resetHandled = false;
 
     try {
       const turnParams =
@@ -855,6 +857,34 @@ export function ChatScreen() {
         if (evt.type === "content" && evt.data?.content === "__NEW_SESSION__") {
           handleNewChat();
           invalidateChatSessions(selectedAgent);
+          return;
+        }
+        if (evt.type === "content" && evt.data?.content === "__RESET_SESSION__") {
+          resetHandled = true;
+          if (typeof evt.seq === "number" && evt.seq >= 0 && evt.seq > sInternal.maxSeq) {
+            sInternal.maxSeq = evt.seq;
+          }
+          sInternal.transientBubbleId = null;
+          chatSessionStore.setStreamingMsgId(sid, null);
+          chatSessionStore.updateSession(sid, (prev) => ({
+            ...prev,
+            messages: [createResetMarkerMessage()],
+            sending: false,
+            loadedSessionId: sid,
+            historyError: null,
+            todoItems: [],
+            todoVisible: false,
+            subagentProgress: null,
+            streamingMsgId: null,
+          }));
+          invalidateChatSessions(selectedAgent);
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent("fastclaw:sessions-changed", {
+                detail: { agentId: selectedAgent },
+              }),
+            );
+          }
           return;
         }
         // Dedup against /api/chat/subscribe SSE, which subscribes to
@@ -1101,6 +1131,9 @@ export function ChatScreen() {
         // 新增：把浏览器时区传入聊天请求，供后端初始化用户时区偏好。
         timezone: browserTimezone,
       });
+      if (resetHandled) {
+        return;
+      }
       // Diff the workspace against the pre-turn snapshot so files
       // produced by *exec* (e.g. a Python script that saves PDFs) get
       // surfaced too — `turnFiles` only catches write_file tool calls

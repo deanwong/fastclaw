@@ -199,13 +199,29 @@ export function generateSessionId() {
   return `s-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+export function createResetMarkerMessage(timestamp = Date.now()): ChatMessage {
+  return {
+    id: `reset-${timestamp}-${Math.random().toString(36).slice(2, 7)}`,
+    role: "reset-marker",
+    content: "",
+    timestamp,
+  };
+}
 
 export function buildChatMessages(history: ChatHistoryMessage[]): ChatMessage[] {
   const msgs: ChatMessage[] = [];
   let i = 0;
   while (i < history.length) {
     const h = history[i];
-    if (h.role === "user") {
+    if (h.role === "reset") {
+      msgs.push({
+        id: `h-reset-${i}`,
+        role: "reset-marker",
+        content: "",
+        timestamp: h.timestamp ?? 0,
+      });
+      i++;
+    } else if (h.role === "user") {
       // Surface image attachments on history-loaded user bubbles. The
       // server emits `imageUrls` on user turns whose ContentParts had
       // image_url blocks; map them into UserAttachment entries so the
@@ -346,4 +362,3 @@ export function parseAgentRoute(pathname: string): {
   }
   return { sessionId: "", projectId: "" };
 }
-

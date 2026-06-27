@@ -6,7 +6,7 @@ import { apiFetch, getAuthToken } from "./core";
 import { apiURL } from "@/lib/base-path";
 
 export interface ChatHistoryMessage {
-  role: "user" | "assistant" | "tool";
+  role: "user" | "assistant" | "tool" | "reset";
   content?: string;
   toolCalls?: { id: string; name: string; arguments: string }[];
   name?: string;

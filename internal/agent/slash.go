@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
+	"github.com/fastclaw-ai/fastclaw/internal/provider"
 )
 
 // slashResult holds the result of a slash command.
@@ -58,7 +59,7 @@ func (a *Agent) handleSlashCommand(msg bus.InboundMessage) slashResult {
 			reply:   fmt.Sprintf("👋 Hi! I'm %s, your AI assistant.\n\nJust send me a message to chat. Use /help to see available commands.", a.name),
 		}
 
-	case "/new", "/reset":
+	case "/new":
 		// Clear any goal attached to the OLD session_key — design
 		// §6 chose "fresh session = clean state" over "goal follows
 		// chat". Runs before the web short-circuit too, so frontend-
@@ -78,6 +79,24 @@ func (a *Agent) handleSlashCommand(msg bus.InboundMessage) slashResult {
 		// active-session lookup.
 		a.sessions.OpenNewSession(msg.Channel, msg.AccountID, msg.ChatID)
 		return slashResult{handled: true, reply: "🔄 New session started. Previous conversation kept as history."}
+
+	case "/reset":
+		if a.goalStore != nil {
+			oldKey := a.resolveSessionKey(msg)
+			a.clearGoalForSession(oldKey)
+		}
+		sess := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
+		sess.ResetWithMarker(provider.Message{
+			Role:    "system",
+			Content: "Session reset",
+			Metadata: map[string]any{
+				"command": "/reset",
+			},
+		})
+		if msg.Channel == "web" {
+			return slashResult{handled: true, reply: "__RESET_SESSION__"}
+		}
+		return slashResult{handled: true, reply: "🔄 Session reset. Future turns will start with a clean context."}
 
 	case "/retry":
 		return a.slashRetry(msg)

@@ -466,10 +466,13 @@ func (s *Session) ArchivedMessages() []provider.Message {
 	store := s.store
 	agentID := s.agentID
 	sessionKey := s.sessionKey
-	s.mu.Unlock()
 	if store == nil {
-		return s.GetMessages()
+		msgs := make([]provider.Message, len(s.Messages))
+		copy(msgs, s.Messages)
+		s.mu.Unlock()
+		return msgs
 	}
+	s.mu.Unlock()
 	msgs, err := store.ListMessages(s.ctx(), agentID, sessionKey)
 	if err != nil || len(msgs) == 0 {
 		return s.GetMessages()
@@ -482,8 +485,13 @@ func (s *Session) GetMessages() []provider.Message {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	msgs := make([]provider.Message, len(s.Messages))
-	copy(msgs, s.Messages)
+	msgs := make([]provider.Message, 0, len(s.Messages))
+	for _, msg := range s.Messages {
+		if msg.Origin == provider.OriginSessionReset {
+			continue
+		}
+		msgs = append(msgs, msg)
+	}
 	return msgs
 }
 
@@ -562,8 +570,13 @@ func (s *Session) ReplaceMessages(msgs []provider.Message) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.Messages = make([]provider.Message, len(msgs))
-	copy(s.Messages, msgs)
+	s.Messages = make([]provider.Message, 0, len(msgs))
+	for _, msg := range msgs {
+		if msg.Origin == provider.OriginSessionReset {
+			continue
+		}
+		s.Messages = append(s.Messages, msg)
+	}
 	s.LastConsolidated = 0
 
 	if s.store != nil {
@@ -571,6 +584,39 @@ func (s *Session) ReplaceMessages(msgs []provider.Message) {
 	} else {
 		s.rewriteFile()
 	}
+}
+
+// ResetWithMarker clears the LLM-facing working set while preserving an
+// append-only marker in user-visible history. The marker lets clients render
+// a durable divider after /reset without leaking that divider into future
+// model context.
+func (s *Session) ResetWithMarker(marker provider.Message) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if marker.Timestamp == 0 {
+		marker.Timestamp = time.Now().UnixMilli()
+	}
+	marker.Origin = provider.OriginSessionReset
+	if marker.Role == "" {
+		marker.Role = "system"
+	}
+
+	s.Messages = nil
+	s.snapshot = nil
+	s.steerBuf = nil
+	s.LastConsolidated = 0
+
+	if s.store != nil {
+		s.store.SaveSession(s.ctx(), s.agentID, s.sessionKey, s.channel, s.accountID, s.chatID, s.projectID, s.Messages)
+		if err := s.store.AppendMessage(s.ctx(), s.agentID, s.sessionKey, marker); err != nil {
+			fmt.Fprintf(os.Stderr, "session reset marker append error: %v\n", err)
+		}
+		return
+	}
+
+	s.Messages = []provider.Message{marker}
+	s.rewriteFile()
 }
 
 // Clear resets the session messages.

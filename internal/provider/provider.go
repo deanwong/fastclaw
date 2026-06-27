@@ -56,8 +56,9 @@ func (e *APIError) Error() string {
 // that filter user-visible history or skip FTS indexing for runtime
 // inserts gate on this.
 const (
-	OriginUser        = "" // default — pre-existing producers stay correct without edits
-	OriginGoalContext = "goal_context"
+	OriginUser         = "" // default — pre-existing producers stay correct without edits
+	OriginGoalContext  = "goal_context"
+	OriginSessionReset = "session_reset"
 )
 
 // Message represents a chat message.
@@ -86,8 +87,8 @@ type Message struct {
 	RawAssistant json.RawMessage `json:"_raw,omitempty"`
 
 	// Origin distinguishes runtime-injected messages from real user /
-	// assistant exchanges. Empty (OriginUser) is the default. Currently
-	// only OriginGoalContext is set, by the /goal continuation path.
+	// assistant exchanges. Empty (OriginUser) is the default. Runtime
+	// origins include /goal continuations and /reset history markers.
 	// User-visible history (WebChatHistory) and the FTS index filter
 	// on this so synthetic prompts don't pollute either view. Rides
 	// as part of the JSONB sessions.messages working set and as a

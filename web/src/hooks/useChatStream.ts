@@ -18,7 +18,7 @@ import { invalidateChatSessions } from "@/hooks/useChatSessions";
 import { apiURL, appPath } from "@/lib/base-path";
 import { terminationMetadataFromEventData } from "@/lib/turn-termination";
 import {
-  buildChatMessages, generateSessionId, applyTerminationMetadataToMessages,
+  buildChatMessages, generateSessionId, createResetMarkerMessage, applyTerminationMetadataToMessages,
 } from "@/components/chat/utils";
 
 export interface UseChatStreamOptions {
@@ -294,6 +294,31 @@ export function useChatStream({
             // must NOT claim the seq — claiming would mark it as seen
             // and cause the POST stream dedup to skip handleNewChat().
             if (content === "__NEW_SESSION__") {
+              break;
+            }
+            if (content === "__RESET_SESSION__") {
+              claim();
+              sInternal.transientBubbleId = null;
+              chatSessionStore.setStreamingMsgId(sid, null);
+              chatSessionStore.updateSession(sid, (prev) => ({
+                ...prev,
+                messages: [createResetMarkerMessage()],
+                sending: false,
+                loadedSessionId: sid,
+                historyError: null,
+                todoItems: [],
+                todoVisible: false,
+                subagentProgress: null,
+                streamingMsgId: null,
+              }));
+              invalidateChatSessions(selectedAgent);
+              if (typeof window !== "undefined") {
+                window.dispatchEvent(
+                  new CustomEvent("fastclaw:sessions-changed", {
+                    detail: { agentId: selectedAgent },
+                  }),
+                );
+              }
               break;
             }
             // The active POST sendChatStream is rendering this turn
