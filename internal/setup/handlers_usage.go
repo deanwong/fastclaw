@@ -109,3 +109,11 @@ func (s *Server) handleGetAgentUsage(w http.ResponseWriter, r *http.Request) {
 		"sessions": sessions,
 	})
 }
+
+func offsetFromQuery(r *http.Request) int {
+	v, err := strconv.Atoi(r.URL.Query().Get("offset"))
+	if err != nil || v < 0 {
+		return 0
+	}
+	return v
+}

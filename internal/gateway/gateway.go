@@ -162,20 +162,22 @@ func buildToolChainFromResolved(resolved config.ResolvedAgent, category string) 
 // per-UserSpace `SandboxPool` field is just a borrowed reference;
 // shutdown closes this single pool.
 type Gateway struct {
-	bus         *bus.MessageBus
-	users       *userSpaceRegistry
-	chanMgr     *channels.Manager
-	webChan     *channels.WebChannel
-	scheduler   *cron.Scheduler
-	webhookSrv  *webhook.Server
-	pluginMgr   *plugin.Manager
-	taskQueue   *taskqueue.Queue
-	store       store.Store
-	accounts    *users.Accounts
-	workspace   *workspace.WorkspaceRuntime
-	sandboxPool sandbox.ExecutorPool
-	usage       usage.Meter
-	envCfg      *config.EnvConfig
+	bus          *bus.MessageBus
+	users        *userSpaceRegistry
+	chanMgr      *channels.Manager
+	webChan      *channels.WebChannel
+	scheduler    *cron.Scheduler
+	webhookSrv   *webhook.Server
+	pluginMgr    *plugin.Manager
+	taskQueue    *taskqueue.Queue
+	store        store.Store
+	accounts     *users.Accounts
+	holderID     string
+	workspace    *workspace.WorkspaceRuntime
+	usageScanner *workspace.DirectFSUsageScanner
+	sandboxPool  sandbox.ExecutorPool
+	usage        usage.Meter
+	envCfg       *config.EnvConfig
 	// chatEvents, when set, lets bus-fired web turns (cron / goal
 	// continuation / heartbeat / sub-agent) stream through the same
 	// SSE hub a user-typed POST /api/chat turn uses. Nil-safe: unset
@@ -272,6 +274,24 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 			return nil, fmt.Errorf("configure session archive: %w", err)
 		}
 		slog.Info("session archive enabled", "idleDays", archiveCfg.IdleDays)
+	}
+	var usageScanner *workspace.DirectFSUsageScanner
+	if wsRuntime.Backend != nil && wsRuntime.Backend.BackendName() == "directfs" {
+		usageStore, usageOK := st.(store.WorkspaceFSUsageStore)
+		scoper, scoperOK := wsRuntime.Store.(workspace.SessionScoper)
+		if usageOK && scoperOK {
+			scanner, err := workspace.NewDirectFSUsageScanner(workspace.DirectFSUsageScannerOptions{
+				Store:  usageStore,
+				Scoper: scoper,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("configure directfs usage scanner: %w", err)
+			}
+			usageScanner = scanner
+			slog.Info("directfs workspace usage scanner enabled")
+		} else {
+			slog.Warn("directfs workspace usage scanner disabled", "usageStore", usageOK, "scoper", scoperOK)
+		}
 	}
 
 	// holderID is the per-process identifier stamped into
@@ -372,20 +392,22 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 	}
 
 	g := &Gateway{
-		bus:         mb,
-		store:       st,
-		accounts:    accts,
-		workspace:   wsRuntime,
-		usage:       meter,
-		sandboxPool: systemSandboxPool,
-		users:       newUserSpaceRegistry(mb, st, wsRuntime.Store, wsRuntime.Archive, meter, systemSandboxPool, pluginMgr, env),
-		chanMgr:     chanMgr,
-		webChan:     webChan,
-		scheduler:   scheduler,
-		webhookSrv:  webhookSrv,
-		pluginMgr:   pluginMgr,
-		envCfg:      env,
-		tracer:      tracer,
+		bus:          mb,
+		store:        st,
+		accounts:     accts,
+		holderID:     holderID,
+		workspace:    wsRuntime,
+		usageScanner: usageScanner,
+		usage:        meter,
+		sandboxPool:  systemSandboxPool,
+		users:        newUserSpaceRegistry(mb, st, wsRuntime.Store, wsRuntime.Archive, meter, systemSandboxPool, pluginMgr, env),
+		chanMgr:      chanMgr,
+		webChan:      webChan,
+		scheduler:    scheduler,
+		webhookSrv:   webhookSrv,
+		pluginMgr:    pluginMgr,
+		envCfg:       env,
+		tracer:       tracer,
 	}
 	// Wire tracer into user space registry so newly loaded agents
 	// receive the OTel instrumentation.
@@ -580,6 +602,10 @@ func (g *Gateway) Run(ctx context.Context) error {
 	if g.workspace != nil && g.workspace.Archive != nil && g.workspace.Archive.Enabled() {
 		wg.Add(1)
 		go func() { defer wg.Done(); g.runSessionArchiveManager(runCtx) }()
+	}
+	if g.usageScanner != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); g.runDirectFSUsageScanner(runCtx) }()
 	}
 	wg.Add(1)
 	go func() { defer wg.Done(); g.processInbound(runCtx) }()

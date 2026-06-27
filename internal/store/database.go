@@ -1736,6 +1736,36 @@ func (d *DBStore) migrationSQL() []string {
 		// all time") when the table grows.
 		`CREATE INDEX IF NOT EXISTS idx_token_usage_agent ON token_usage_daily (agent_id, day)`,
 		`CREATE INDEX IF NOT EXISTS idx_token_usage_user ON token_usage_daily (user_id, day)`,
+		`CREATE TABLE IF NOT EXISTS workspace_fs_usage_session (
+			user_id TEXT NOT NULL,
+			agent_id TEXT NOT NULL,
+			session_id TEXT NOT NULL,
+			project_id TEXT NOT NULL DEFAULT '',
+			state TEXT NOT NULL DEFAULT 'hot',
+			hot_size_bytes BIGINT NOT NULL DEFAULT 0,
+			file_count BIGINT NOT NULL DEFAULT 0,
+			dir_count BIGINT NOT NULL DEFAULT 0,
+			scanned_at TIMESTAMP NOT NULL,
+			last_seen_at TIMESTAMP NOT NULL,
+			error_message TEXT NOT NULL DEFAULT '',
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (user_id, agent_id, session_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_workspace_fs_usage_user ON workspace_fs_usage_session (user_id, hot_size_bytes DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_workspace_fs_usage_agent ON workspace_fs_usage_session (agent_id, hot_size_bytes DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_workspace_fs_usage_hot_size ON workspace_fs_usage_session (hot_size_bytes DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_workspace_fs_usage_scanned ON workspace_fs_usage_session (scanned_at)`,
+		`CREATE TABLE IF NOT EXISTS workspace_fs_quota_user (
+			user_id TEXT PRIMARY KEY,
+			soft_limit_bytes BIGINT NOT NULL,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_by TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS system_leases (
+			name TEXT PRIMARY KEY,
+			holder_id TEXT NOT NULL,
+			expires_at TIMESTAMP NOT NULL
+		)`,
 		// channel_leases gates polling / persistent-connection channel
 		// adapters (WeChat, Telegram, Discord, Slack, Feishu long-conn)
 		// to one process at a time. Without it, two cloud replicas
@@ -2677,7 +2707,7 @@ func (d *DBStore) DeleteAgent(ctx context.Context, agentID string) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, t := range []string{"agent_files", "sessions", "session_messages", "session_events", "cron_jobs"} {
+	for _, t := range []string{"agent_files", "sessions", "session_messages", "session_events", "cron_jobs", "workspace_fs_usage_session"} {
 		if _, err := tx.ExecContext(ctx,
 			fmt.Sprintf(`DELETE FROM %s WHERE agent_id = %s`, t, d.ph(1)), agentID); err != nil {
 			return err
@@ -3054,6 +3084,12 @@ func (d *DBStore) DeleteSession(ctx context.Context, userID, agentID, sessionKey
 			userID, agentID, sessionKey); err != nil {
 			return err
 		}
+	}
+	if _, err := d.db.ExecContext(ctx,
+		fmt.Sprintf(`DELETE FROM workspace_fs_usage_session WHERE user_id = %s AND agent_id = %s AND session_id = %s`,
+			d.ph(1), d.ph(2), d.ph(3)),
+		userID, agentID, sessionKey); err != nil {
+		return err
 	}
 	_, err := d.db.ExecContext(ctx,
 		fmt.Sprintf(`DELETE FROM sessions WHERE user_id = %s AND agent_id = %s AND session_key = %s`,

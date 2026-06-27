@@ -79,6 +79,7 @@ type Server struct {
 	apikeys        *users.APIKeys
 	dataStore      store.Store
 	workspaceStore workspace.Store
+	workspaceUsage store.WorkspaceFSUsageStore
 	webChan        *channels.WebChannel
 	// chatEvents fans live agent chat events out to subscribed SSE
 	// clients across browser tabs. Lazy-init on first use so older
@@ -144,6 +145,9 @@ func (s *Server) SetStore(st store.Store) {
 	if st != nil {
 		s.accounts, _ = users.NewAccounts(st)
 		s.apikeys, _ = users.NewAPIKeys(st)
+		if usageStore, ok := st.(store.WorkspaceFSUsageStore); ok {
+			s.workspaceUsage = usageStore
+		}
 	}
 }
 
@@ -165,6 +169,10 @@ func (s *Server) SetWorkspace(ws *workspace.WorkspaceRuntime) {
 // SetUsageMeter installs the per-tenant resource counter.
 func (s *Server) SetUsageMeter(m usage.Meter) {
 	s.usage = m
+}
+
+func (s *Server) SetWorkspaceUsageStore(st store.WorkspaceFSUsageStore) {
+	s.workspaceUsage = st
 }
 
 // SetAuth installs the auth resolver. Required.
@@ -275,6 +283,11 @@ func (s *Server) Run(ctx context.Context) error {
 	mux.HandleFunc("GET /api/admin/registration", admin(s.handleGetRegistration))
 	mux.HandleFunc("PUT /api/admin/registration", admin(s.handleSetRegistration))
 	mux.HandleFunc("GET /api/admin/chats", admin(s.handleAdminChats))
+	mux.HandleFunc("GET /api/admin/workspace-usage", admin(s.handleGetWorkspaceUsage))
+	mux.HandleFunc("GET /api/admin/workspace-usage/users", admin(s.handleListWorkspaceUsageUsers))
+	mux.HandleFunc("GET /api/admin/workspace-usage/users/{userId}/sessions", admin(s.handleListWorkspaceUsageUserSessions))
+	mux.HandleFunc("PUT /api/admin/workspace-usage/users/{userId}/quota", admin(s.handlePutWorkspaceUsageUserQuota))
+	mux.HandleFunc("GET /api/admin/workspace-usage/agents/{agentId}/sessions", admin(s.handleListWorkspaceUsageAgentSessions))
 
 	// Per-user config (system_settings + scoped providers/channels).
 	mux.HandleFunc("GET /api/config", auth(s.handleGetConfig))
