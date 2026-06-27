@@ -189,6 +189,10 @@ func (s *DirectFSStore) SignedURL(ctx context.Context, agentID, projectID, sessi
 	return "", ErrSignedURLUnsupported
 }
 
+func (s *DirectFSStore) SkillStorageMode() SkillStorageMode {
+	return SkillStorageSharedHome
+}
+
 func (s *DirectFSStore) RuntimeView(ctx context.Context, view ViewRef) (RuntimeView, error) {
 	root, err := s.viewRoot(view)
 	if err != nil {

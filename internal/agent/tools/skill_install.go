@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/fastclaw-ai/fastclaw/internal/logx"
@@ -139,7 +138,7 @@ func RegisterSkillInstallWithWorkcodeResolver(r *Registry, agentSkillsDir string
 			if err != nil {
 				return "", err
 			}
-			if target.owner != "" && r.workspaceStore != nil {
+			if target.owner != "" && r.usesWorkspaceSkillBundles() {
 				if _, err := skills.PublishSkillBundle(ctx, r.workspaceStore, target.owner, result.Name, target.dir, skills.BundleSource{Type: "skillhub", Version: result.Version}); err != nil {
 					return "", fmt.Errorf("publish installed skill bundle: %w", err)
 				}
@@ -161,53 +160,7 @@ func RegisterSkillInstallWithWorkcodeResolver(r *Registry, agentSkillsDir string
 		},
 	)
 
-	r.Register(
-		"publish_skill",
-		"Publish unpublished changes for a skill draft. Use this after editing files under skills/<name>/... when the user wants the modified skill to become active.",
-		map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"name": map[string]interface{}{
-					"type":        "string",
-					"description": "Skill folder name under skills/.",
-				},
-				"scope": map[string]interface{}{
-					"type":        "string",
-					"enum":        []string{"user", "agent"},
-					"description": "Where to publish the skill. Default is `user` when a user skill bucket is available.",
-				},
-			},
-			"required": []string{"name"},
-		},
-		func(ctx context.Context, args json.RawMessage) (string, error) {
-			var params struct {
-				Name  string `json:"name"`
-				Scope string `json:"scope"`
-			}
-			if err := json.Unmarshal(args, &params); err != nil {
-				return "", err
-			}
-			params.Name = strings.TrimSpace(params.Name)
-			if params.Name == "" {
-				return "", fmt.Errorf("name is required")
-			}
-			if strings.ContainsAny(params.Name, `/\`) || params.Name == "." || params.Name == ".." {
-				return "", fmt.Errorf("invalid skill name %q", params.Name)
-			}
-			target, err := r.skillInstallTarget(ctx, params.Scope, agentSkillsDir)
-			if err != nil {
-				return "", err
-			}
-			manifest, err := skills.PublishSkillDraft(ctx, r.workspaceStore, target.owner, params.Name, target.dir, skills.BundleSource{Type: "publish"})
-			if err != nil {
-				return "", fmt.Errorf("publish skill draft: %w", err)
-			}
-			if onReload != nil {
-				onReload()
-			}
-			return fmt.Sprintf("Published skill %q to %s scope (%d files, %d bytes bundle).", params.Name, target.scope, manifest.FileCount, manifest.BundleBytes), nil
-		},
-	)
+	registerPublishSkill(r, agentSkillsDir, onReload)
 }
 
 func registerLegacySkillInstall(r *Registry, agentSkillsDir string, onReload func()) {
@@ -329,7 +282,7 @@ func registerLegacySkillInstall(r *Registry, agentSkillsDir string, onReload fun
 					"repo", params.Repo, "source", source, "error", err)
 				return "", fmt.Errorf("%w — if the user still wants this capability, offer to build a custom skill using the skill-creator skill", err)
 			}
-			if target.owner != "" && r.workspaceStore != nil {
+			if target.owner != "" && r.usesWorkspaceSkillBundles() {
 				if _, err := skills.PublishSkillBundle(ctx, r.workspaceStore, target.owner, result.Name, target.dir, skills.BundleSource{Type: result.Source, Version: result.Version}); err != nil {
 					return "", fmt.Errorf("publish installed skill bundle: %w", err)
 				}
@@ -354,56 +307,6 @@ func registerLegacySkillInstall(r *Registry, agentSkillsDir string, onReload fun
 	registerPublishSkill(r, agentSkillsDir, onReload)
 }
 
-func registerPublishSkill(r *Registry, agentSkillsDir string, onReload func()) {
-	r.Register(
-		"publish_skill",
-		"Publish unpublished changes for a skill draft. Use this after editing files under skills/<name>/... when the user wants the modified skill to become active.",
-		map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"name": map[string]interface{}{
-					"type":        "string",
-					"description": "Skill folder name under skills/.",
-				},
-				"scope": map[string]interface{}{
-					"type":        "string",
-					"enum":        []string{"user", "agent"},
-					"description": "Where to publish the skill. Default is `user` when a user skill bucket is available.",
-				},
-			},
-			"required": []string{"name"},
-		},
-		func(ctx context.Context, args json.RawMessage) (string, error) {
-			var params struct {
-				Name  string `json:"name"`
-				Scope string `json:"scope"`
-			}
-			if err := json.Unmarshal(args, &params); err != nil {
-				return "", err
-			}
-			params.Name = strings.TrimSpace(params.Name)
-			if params.Name == "" {
-				return "", fmt.Errorf("name is required")
-			}
-			if strings.ContainsAny(params.Name, `/\`) || params.Name == "." || params.Name == ".." {
-				return "", fmt.Errorf("invalid skill name %q", params.Name)
-			}
-			target, err := r.skillInstallTarget(ctx, params.Scope, agentSkillsDir)
-			if err != nil {
-				return "", err
-			}
-			manifest, err := skills.PublishSkillDraft(ctx, r.workspaceStore, target.owner, params.Name, target.dir, skills.BundleSource{Type: "publish"})
-			if err != nil {
-				return "", fmt.Errorf("publish skill draft: %w", err)
-			}
-			if onReload != nil {
-				onReload()
-			}
-			return fmt.Sprintf("Published skill %q to %s scope (%d files, %d bytes bundle).", params.Name, target.scope, manifest.FileCount, manifest.BundleBytes), nil
-		},
-	)
-}
-
 func resolveSkillHubWorkcode(ctx context.Context, r *Registry, resolve WorkcodeResolver) (string, error) {
 	workcode, err := resolveChatterWorkcode(ctx, r, resolve)
 	if err != nil {
@@ -419,46 +322,4 @@ func resolveSkillHubWorkcode(ctx context.Context, r *Registry, resolve WorkcodeR
 		return "", fmt.Errorf("当前用户没有企业工号映射，无法访问 SkillHub")
 	}
 	return workcode, nil
-}
-
-type skillInstallTarget struct {
-	scope string
-	dir   string
-	owner string
-}
-
-func (r *Registry) skillInstallTarget(ctx context.Context, requestedScope, agentSkillsDir string) (skillInstallTarget, error) {
-	scope := strings.TrimSpace(strings.ToLower(requestedScope))
-	if scope == "" {
-		if r != nil && r.userSkillsRoot != "" && r.chatterUserIDFor(ctx) != "" {
-			scope = "user"
-		} else {
-			scope = "agent"
-		}
-	}
-	switch scope {
-	case "user":
-		if r == nil || r.userSkillsRoot == "" || r.chatterUserIDFor(ctx) == "" {
-			return skillInstallTarget{}, fmt.Errorf("user skill directory not configured")
-		}
-		return skillInstallTarget{
-			scope: "user",
-			dir:   filepath.Join(r.userSkillsRoot, "skills"),
-			owner: skills.UserSkillOwner(r.chatterUserIDFor(ctx)),
-		}, nil
-	case "agent":
-		if r != nil && !r.callerIsAdminFor(ctx) {
-			return skillInstallTarget{}, fmt.Errorf("agent-scope skill install requires agent owner/admin")
-		}
-		if agentSkillsDir == "" {
-			return skillInstallTarget{}, fmt.Errorf("agent skills directory not configured")
-		}
-		owner := ""
-		if r != nil {
-			owner = r.agentID
-		}
-		return skillInstallTarget{scope: "agent", dir: agentSkillsDir, owner: owner}, nil
-	default:
-		return skillInstallTarget{}, fmt.Errorf("invalid skill install scope %q", requestedScope)
-	}
 }

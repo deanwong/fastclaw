@@ -106,7 +106,7 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 	// Mirror the installed skill bundle to the shared workspace store only
 	// after the local swap succeeds. If publish fails, restore the old local
 	// tree before returning so the agent does not observe a half-upgrade.
-	if s.workspaceStore != nil && result != nil && result.Name != "" {
+	if s.usesWorkspaceSkillBundles() && result != nil && result.Name != "" {
 		if _, uerr := skills.PublishSkillBundle(r.Context(), s.workspaceStore, target.owner, result.Name, target.dir, skills.BundleSource{Type: result.Source, Version: result.Version}); uerr != nil {
 			errMsg := "publish skill bundle: " + uerr.Error()
 			if rerr := committed.Rollback(); rerr != nil {
@@ -557,7 +557,7 @@ func (s *Server) handleUploadSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.workspaceStore != nil {
+	if s.usesWorkspaceSkillBundles() {
 		if _, uerr := skills.PublishSkillBundle(r.Context(), s.workspaceStore, target.owner, skillName, target.dir, skills.BundleSource{Type: "upload"}); uerr != nil {
 			errMsg := "publish skill bundle: " + uerr.Error()
 			if rerr := committed.Rollback(); rerr != nil {

@@ -178,6 +178,10 @@ func (s *CatalogBackedStore) SignedURL(ctx context.Context, agentID, projectID, 
 	return "", ErrSignedURLUnsupported
 }
 
+func (s *CatalogBackedStore) SkillStorageMode() SkillStorageMode {
+	return SkillStorageWorkspaceBundles
+}
+
 func (s *CatalogBackedStore) openAgentTreePath(ctx context.Context, agentID, p string) (*FileRecord, io.ReadCloser, error) {
 	file, err := s.resolveAgentTreePath(ctx, agentID, p)
 	if err != nil {

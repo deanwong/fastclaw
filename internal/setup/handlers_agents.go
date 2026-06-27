@@ -1356,16 +1356,22 @@ func (s *Server) tryReadSkillFileForRequest(r *http.Request, agentID, logicalPat
 		return nil, "", false
 	}
 	for _, candidate := range s.skillFileCandidates(r, agentID, skillName) {
-		if s.workspaceStore != nil {
-			if err := skills.HydrateSkillsDown(r.Context(), s.workspaceStore, candidate.owner, candidate.rootDir); err != nil {
+		ws := s.workspaceStore
+		owner := candidate.owner
+		if s.usesSharedHomeSkills() {
+			ws = nil
+			owner = ""
+		}
+		if ws != nil {
+			if err := skills.HydrateSkillsDown(r.Context(), ws, owner, candidate.rootDir); err != nil {
 				slog.Debug("skill bundle hydrate before file read failed",
-					"agent", agentID, "owner", candidate.owner, "skill", skillName, "error", err)
+					"agent", agentID, "owner", owner, "skill", skillName, "error", err)
 			}
 		}
 		data, _, err := skills.ReadSkillDraftOrPublishedFile(
 			r.Context(),
-			s.workspaceStore,
-			candidate.owner,
+			ws,
+			owner,
 			skillName,
 			candidate.rootDir,
 			rel,
@@ -1399,7 +1405,7 @@ func (s *Server) skillFileCandidates(r *http.Request, agentID, skillName string)
 		if err != nil {
 			return out
 		}
-		if hasLocalSkillFile(userRoot, skillName) || hasRemoteSkill(s.workspaceStore, skills.UserSkillOwner(uid), skillName, r.Context()) {
+		if hasLocalSkillFile(userRoot, skillName) || (!s.usesSharedHomeSkills() && hasRemoteSkill(s.workspaceStore, skills.UserSkillOwner(uid), skillName, r.Context())) {
 			out = append(out, skillFileCandidate{
 				owner:   skills.UserSkillOwner(uid),
 				rootDir: userRoot,
@@ -1408,7 +1414,7 @@ func (s *Server) skillFileCandidates(r *http.Request, agentID, skillName string)
 	}
 	if agentHome, err := config.AgentHomeDir(agentID); err == nil {
 		agentRoot := filepath.Join(agentHome, "skills")
-		if hasLocalSkillFile(agentRoot, skillName) || hasRemoteSkill(s.workspaceStore, agentID, skillName, r.Context()) {
+		if hasLocalSkillFile(agentRoot, skillName) || (!s.usesSharedHomeSkills() && hasRemoteSkill(s.workspaceStore, agentID, skillName, r.Context())) {
 			out = append(out, skillFileCandidate{owner: agentID, rootDir: agentRoot})
 		}
 	}

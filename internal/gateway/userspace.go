@@ -525,7 +525,7 @@ func (sp *UserSpace) EnsureAgent(ctx context.Context, st store.Store, mb *bus.Me
 		}
 	}
 	ensureAgentHome(rc)
-	if ws != nil {
+	if ws != nil && !workspace.UsesSharedHomeSkills(ws) {
 		if err := skills.HydrateSkillsDown(ctx, ws, rc.ID, filepath.Join(rc.Home, "skills")); err != nil {
 			logx.Warn(ctx, "skill hydrate failed", "agent", rc.ID, "error", err)
 		}
@@ -732,7 +732,7 @@ func loadUserSpace(ctx context.Context, userID string, mb *bus.MessageBus, st st
 			}
 		}
 		ensureAgentHome(*rc)
-		if ws != nil {
+		if ws != nil && !workspace.UsesSharedHomeSkills(ws) {
 			if err := skills.HydrateSkillsDown(
 				ctx, ws, rc.ID, filepath.Join(rc.Home, "skills"),
 			); err != nil {
@@ -740,7 +740,7 @@ func loadUserSpace(ctx context.Context, userID string, mb *bus.MessageBus, st st
 			}
 		}
 	}
-	if ws != nil {
+	if ws != nil && !workspace.UsesSharedHomeSkills(ws) {
 		if dir, gerr := globalSkillsDirPath(); gerr == nil {
 			if err := skills.HydrateSkillsDown(
 				ctx, ws, skills.GlobalSkillOwner, dir,
