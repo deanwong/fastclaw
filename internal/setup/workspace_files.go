@@ -21,6 +21,13 @@ type workspaceFileItem struct {
 	ModTime     int64
 }
 
+func (s *Server) catalogWorkspaceFiles() *workspace.FileService {
+	if s == nil || s.workspace == nil {
+		return nil
+	}
+	return s.workspace.Files
+}
+
 func (s *Server) listWorkspaceFiles(ctx context.Context, userID string, view workspace.ViewRef) (int64, []workspaceFileItem, error) {
 	if s.workspace == nil || s.workspace.Store == nil {
 		return 0, nil, errors.New("no workspace")
@@ -58,7 +65,7 @@ func (s *Server) currentWorkspaceRevision(ctx context.Context, view workspace.Vi
 }
 
 func (s *Server) refineCatalogWorkspaceFileItem(ctx context.Context, view workspace.ViewRef, item *workspaceFileItem) {
-	if s.workspace == nil || s.workspace.Files == nil || item == nil {
+	if s.catalogWorkspaceFiles() == nil || item == nil {
 		return
 	}
 	file, err := s.resolveCatalogWorkspaceFile(ctx, view, item.Path)
@@ -100,7 +107,7 @@ func workspaceFileItemResponse(file workspaceFileItem) map[string]any {
 }
 
 func (s *Server) fillCatalogWorkspaceFileID(ctx context.Context, view workspace.ViewRef, item *workspaceFileItem) {
-	if s.workspace == nil || s.workspace.Files == nil || item == nil {
+	if s.catalogWorkspaceFiles() == nil || item == nil {
 		return
 	}
 	file, err := s.resolveCatalogWorkspaceFile(ctx, view, item.Path)
@@ -110,9 +117,13 @@ func (s *Server) fillCatalogWorkspaceFileID(ctx context.Context, view workspace.
 }
 
 func (s *Server) resolveCatalogWorkspaceFile(ctx context.Context, view workspace.ViewRef, p string) (*workspace.FileRecord, error) {
+	files := s.catalogWorkspaceFiles()
+	if files == nil {
+		return nil, workspace.ErrNotFound
+	}
 	var firstErr error = workspace.ErrNotFound
 	for _, target := range workspaceFileResolveTargets(view, p) {
-		file, err := s.workspace.Files.ResolveByLogicalPath(ctx, target.view, target.logicalPath)
+		file, err := files.ResolveByLogicalPath(ctx, target.view, target.logicalPath)
 		if err == nil {
 			return file, nil
 		}

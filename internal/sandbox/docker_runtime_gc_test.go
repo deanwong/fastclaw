@@ -296,6 +296,21 @@ func TestDockerRuntimeGCConfigDefaultsToDryRun(t *testing.T) {
 	}
 }
 
+func TestDockerRuntimeGCWorkerDisabledForDirectFS(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv(envFastclawRuntimeGCEnabled, "true")
+	direct, err := workspace.NewDirectFSStore(filepath.Join(root, "directfs"))
+	if err != nil {
+		t.Fatalf("NewDirectFSStore: %v", err)
+	}
+	rt := &workspace.WorkspaceRuntime{Backend: direct, Store: direct}
+	mgr := newDockerRuntimeManager(root, rt)
+
+	if worker := newDockerRuntimeGCWorker(mgr); worker != nil {
+		t.Fatalf("directfs runtime must not create workspace-runtime GC worker")
+	}
+}
+
 func newTestDockerRuntimeForGC(t *testing.T, root string) (*dockerRuntimeManager, *workspace.WorkspaceRuntime, workspace.ViewRef) {
 	t.Helper()
 	st := openSandboxTestCatalogStore(t, root)

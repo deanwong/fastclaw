@@ -1068,11 +1068,12 @@ func (s *Server) handleAgentFileDelta(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if s.workspace.Files == nil {
+	files := s.catalogWorkspaceFiles()
+	if files == nil {
 		jsonResponse(w, http.StatusNotImplemented, map[string]any{"error": "workspace file delta is available only for catalog workspace backend"})
 		return
 	}
-	revision, events, err := s.workspace.Files.Delta(r.Context(), workspaceHeadScopeForView(view), since)
+	revision, events, err := files.Delta(r.Context(), workspaceHeadScopeForView(view), since)
 	if err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1297,35 +1298,16 @@ func (s *Server) handleAgentFile(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if s.workspace.Files != nil {
-			for _, candidate := range fileIDs {
-				file, rc, err := s.workspace.Files.OpenFile(r.Context(), candidate)
-				if err == nil {
-					defer rc.Close()
-					setFileResponseHeaders(w, r, file.DisplayName)
-					_, _ = io.Copy(w, rc)
-					return
-				}
-				if !errors.Is(err, workspace.ErrNotFound) {
-					firstErr = err
-				}
-				resolved, rErr := s.workspace.Files.ResolveByLogicalPath(r.Context(), view, candidate)
-				if rErr != nil {
-					if !errors.Is(rErr, workspace.ErrNotFound) {
-						firstErr = rErr
-					}
-					continue
-				}
-				file, rc, openErr := s.workspace.Files.OpenFile(r.Context(), resolved.ID)
-				if openErr == nil {
-					defer rc.Close()
-					setFileResponseHeaders(w, r, file.DisplayName)
-					_, _ = io.Copy(w, rc)
-					return
-				}
-				if !errors.Is(openErr, workspace.ErrNotFound) {
-					firstErr = openErr
-				}
+		for _, candidate := range fileIDs {
+			file, rc, err := s.openCatalogWorkspaceFileByID(r.Context(), candidate)
+			if err == nil {
+				defer rc.Close()
+				setFileResponseHeaders(w, r, file.DisplayName)
+				_, _ = io.Copy(w, rc)
+				return
+			}
+			if !errors.Is(err, workspace.ErrNotFound) {
+				firstErr = err
 			}
 		}
 		jsonResponse(w, http.StatusNotFound, map[string]any{"error": firstErr.Error()})
@@ -1344,6 +1326,14 @@ func workspaceFilePathCandidates(fileID string) []string {
 		candidates = append(candidates, decoded)
 	}
 	return candidates
+}
+
+func (s *Server) openCatalogWorkspaceFileByID(ctx context.Context, fileID string) (*workspace.FileRecord, io.ReadCloser, error) {
+	files := s.catalogWorkspaceFiles()
+	if files == nil {
+		return nil, nil, workspace.ErrNotFound
+	}
+	return files.OpenFile(ctx, fileID)
 }
 
 // tryReadSkillFileForRequest serves chat-surfaced `skills/<name>/<rel>` files
@@ -1513,15 +1503,6 @@ func (s *Server) handleAgentFilePatch(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "scopeKind does not match project/session context"})
 		return
 	}
-	if s.workspace.Files == nil {
-		jsonResponse(w, http.StatusNotImplemented, map[string]any{"error": "workspace file patch is available only for catalog workspace backend"})
-		return
-	}
-	file, err := s.workspace.Files.UpdateFile(r.Context(), fileID, scope, req.LogicalPath)
-	if err != nil {
-		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
 	view := workspace.ViewRef{Kind: workspace.ViewKindAgentTree, AgentID: id}
 	switch scope.Kind {
 	case workspace.ScopeKindProjectSession:
@@ -1530,6 +1511,25 @@ func (s *Server) handleAgentFilePatch(w http.ResponseWriter, r *http.Request) {
 		view = workspace.ViewRef{Kind: workspace.ViewKindProjectTree, AgentID: id, ProjectID: scope.ProjectID}
 	case workspace.ScopeKindSession:
 		view = workspace.ViewRef{Kind: workspace.ViewKindSession, AgentID: id, SessionID: scope.SessionID}
+	}
+	fileItem, err := s.renameWorkspaceFile(r.Context(), view, fileID, req.LogicalPath)
+	if err == nil {
+		jsonResponse(w, http.StatusOK, map[string]any{"ok": true, "file": workspaceFileItemResponse(fileItem)})
+		return
+	}
+	if !errors.Is(err, workspace.ErrNotFound) {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	files := s.catalogWorkspaceFiles()
+	if files == nil {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	file, err := files.UpdateFile(r.Context(), fileID, scope, req.LogicalPath)
+	if err != nil {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"ok": true, "file": workspaceFileResponse(view, file)})
 }
@@ -1562,16 +1562,66 @@ func (s *Server) handleAgentFileDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	err = s.workspace.Store.Delete(r.Context(), view.AgentID, view.ProjectID, view.SessionID, fileID)
 	if err != nil {
-		if s.workspace.Files == nil || !errors.Is(err, workspace.ErrNotFound) {
+		if !errors.Is(err, workspace.ErrNotFound) {
 			jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		if err := s.workspace.Files.DeleteFile(r.Context(), fileID); err != nil {
+		if err := s.deleteCatalogWorkspaceFileByID(r.Context(), fileID); err != nil {
 			jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) renameWorkspaceFile(ctx context.Context, view workspace.ViewRef, oldPath, newPath string) (workspaceFileItem, error) {
+	if s.workspace == nil || s.workspace.Store == nil {
+		return workspaceFileItem{}, errors.New("no workspace")
+	}
+	if oldPath == "" || newPath == "" {
+		return workspaceFileItem{}, workspace.ErrNotFound
+	}
+	rc, err := s.workspace.Store.Get(ctx, view.AgentID, view.ProjectID, view.SessionID, oldPath)
+	if err != nil {
+		return workspaceFileItem{}, err
+	}
+	defer rc.Close()
+	if _, err := s.workspace.Store.Stat(ctx, view.AgentID, view.ProjectID, view.SessionID, newPath); err == nil {
+		return workspaceFileItem{}, fmt.Errorf("workspace: destination already exists")
+	} else if !errors.Is(err, workspace.ErrNotFound) {
+		return workspaceFileItem{}, err
+	}
+	info, _ := s.workspace.Store.Stat(ctx, view.AgentID, view.ProjectID, view.SessionID, oldPath)
+	contentType := ""
+	if info != nil {
+		contentType = info.ContentType
+	}
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		return workspaceFileItem{}, err
+	}
+	if err := s.workspace.Store.Put(ctx, view.AgentID, view.ProjectID, view.SessionID, newPath, bytes.NewReader(data), int64(len(data)), contentType); err != nil {
+		return workspaceFileItem{}, err
+	}
+	if err := s.workspace.Store.Delete(ctx, view.AgentID, view.ProjectID, view.SessionID, oldPath); err != nil {
+		_ = s.workspace.Store.Delete(ctx, view.AgentID, view.ProjectID, view.SessionID, newPath)
+		return workspaceFileItem{}, err
+	}
+	nextInfo, err := s.workspace.Store.Stat(ctx, view.AgentID, view.ProjectID, view.SessionID, newPath)
+	if err != nil {
+		return workspaceFileItem{}, err
+	}
+	item := workspaceFileItemFromObject(view, *nextInfo)
+	s.fillCatalogWorkspaceFileID(ctx, view, &item)
+	return item, nil
+}
+
+func (s *Server) deleteCatalogWorkspaceFileByID(ctx context.Context, fileID string) error {
+	files := s.catalogWorkspaceFiles()
+	if files == nil {
+		return workspace.ErrNotFound
+	}
+	return files.DeleteFile(ctx, fileID)
 }
 
 func (s *Server) handleAgentFileUpload(w http.ResponseWriter, r *http.Request) {

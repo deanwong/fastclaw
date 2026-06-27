@@ -65,6 +65,16 @@ func newDockerRuntimeGCWorker(manager *dockerRuntimeManager) *dockerRuntimeGCWor
 	if manager == nil || !cfg.Enabled {
 		return nil
 	}
+	if manager.usesDirectRuntimeViews(context.Background()) {
+		logx.Warn(context.Background(), "docker runtime gc disabled for directfs workspace backend",
+			"deprecated", true,
+			"scope", "catalog_materialized_runtime")
+		return nil
+	}
+	logx.Warn(context.Background(), "docker runtime gc is catalog materialized-runtime only and deprecated",
+		"dry_run", cfg.DryRun,
+		"idle_ttl", cfg.IdleTTL,
+		"interval", cfg.Interval)
 	if cfg.Interval <= 0 {
 		cfg.Interval = defaultRuntimeGCInterval
 	}
