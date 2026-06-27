@@ -21,13 +21,11 @@ import (
 // --- Skills ---
 
 func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
-	homeDir, err := config.HomeDir()
+	skillsDir, err := config.SkillsDir()
 	if err != nil {
 		jsonResponse(w, http.StatusOK, []any{})
 		return
 	}
-
-	skillsDir := filepath.Join(homeDir, "skills")
 	// Hydrate from the workspace store first so pods that didn't handle the
 	// original install still see the skill bundle. Pass the bundled skill
 	// names as the keep-local list so an empty OSS response never causes
@@ -58,12 +56,11 @@ func (s *Server) handleListUserSkills(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "unauthorized"})
 		return
 	}
-	homeDir, err := config.HomeDir()
+	userSkillsDir, err := config.UserSkillsDir(uid)
 	if err != nil {
 		jsonResponse(w, http.StatusOK, []any{})
 		return
 	}
-	userSkillsDir := filepath.Join(homeDir, "users", uid, "skills")
 	if s.workspaceStore != nil {
 		if err := skills.HydrateSkillsDown(r.Context(), s.workspaceStore, skills.UserSkillOwner(uid), userSkillsDir); err != nil {
 			logx.Warn(r.Context(), "failed to hydrate user skills from workspace store",
@@ -229,7 +226,6 @@ type installedSkillLayer struct {
 }
 
 func (s *Server) installedSkillLayers(r *http.Request, agentID string) []installedSkillLayer {
-	home, _ := config.HomeDir()
 	uid := s.effectiveUserID(r)
 	layers := []installedSkillLayer{}
 	if agentID != "" {
@@ -244,8 +240,11 @@ func (s *Server) installedSkillLayers(r *http.Request, agentID string) []install
 			layers = append(layers, installedSkillLayer{scope: "agent", dir: dir})
 		}
 	}
-	if home != "" && uid != "" {
-		dir := filepath.Join(home, "users", uid, "skills")
+	if uid != "" {
+		dir, err := config.UserSkillsDir(uid)
+		if err != nil {
+			return layers
+		}
 		if s.workspaceStore != nil {
 			if err := skills.HydrateSkillsDown(r.Context(), s.workspaceStore, skills.UserSkillOwner(uid), dir); err != nil {
 				logx.Warn(r.Context(), "failed to hydrate user skills from workspace store",
@@ -254,8 +253,7 @@ func (s *Server) installedSkillLayers(r *http.Request, agentID string) []install
 		}
 		layers = append(layers, installedSkillLayer{scope: "user", dir: dir})
 	}
-	if home != "" {
-		dir := filepath.Join(home, "skills")
+	if dir, err := config.SkillsDir(); err == nil {
 		if s.workspaceStore != nil {
 			if err := skills.HydrateSkillsDown(
 				r.Context(), s.workspaceStore, skills.GlobalSkillOwner, dir,
@@ -359,7 +357,7 @@ func (s *Server) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid skill name"})
 		return
 	}
-	homeDir, err := config.HomeDir()
+	skillsDir, err := config.SkillsDir()
 	if err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -372,12 +370,12 @@ func (s *Server) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	skillPath := filepath.Join(homeDir, "skills", name)
+	skillPath := filepath.Join(skillsDir, name)
 	if err := os.RemoveAll(skillPath); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	if err := os.RemoveAll(filepath.Join(homeDir, ".skill-drafts", name)); err != nil {
+	if err := os.RemoveAll(filepath.Join(skillsDir, "..", ".skill-drafts", name)); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -398,7 +396,7 @@ func (s *Server) handleDeleteUserSkill(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid skill name"})
 		return
 	}
-	homeDir, err := config.HomeDir()
+	userSkillsDir, err := config.UserSkillsDir(uid)
 	if err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -409,12 +407,11 @@ func (s *Server) handleDeleteUserSkill(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	userRoot := filepath.Join(homeDir, "users", uid)
-	if err := os.RemoveAll(filepath.Join(userRoot, "skills", name)); err != nil {
+	if err := os.RemoveAll(filepath.Join(userSkillsDir, name)); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	if err := os.RemoveAll(filepath.Join(userRoot, ".skill-drafts", name)); err != nil {
+	if err := os.RemoveAll(filepath.Join(userSkillsDir, "..", ".skill-drafts", name)); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}

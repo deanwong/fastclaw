@@ -27,20 +27,20 @@ gateway starts with FASTCLAW_STORAGE_AUTO_MIGRATE=false.`,
 				slog.SetLogLoggerLevel(slog.LevelDebug)
 			}
 			env := config.LoadEnv()
-			homeDir, err := config.HomeDir()
+			sqliteDir, err := config.SQLiteDir()
 			if err != nil {
 				return err
 			}
-			return runDBMigration(cmd.Context(), env, homeDir)
+			return runDBMigration(cmd.Context(), env, sqliteDir)
 		},
 	}
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Verbose (debug) logging")
 	return cmd
 }
 
-func runDBMigration(ctx context.Context, env *config.EnvConfig, homeDir string) error {
+func runDBMigration(ctx context.Context, env *config.EnvConfig, sqliteDir string) error {
 	cfg := migrationStorageConfig(env)
-	st, err := store.New(cfg, homeDir)
+	st, err := store.New(cfg, sqliteDir)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}

@@ -1393,13 +1393,12 @@ type skillFileCandidate struct {
 // Global bundled skills are intentionally omitted because the chat attachment
 // links are produced for files the user or agent created/installed at runtime.
 func (s *Server) skillFileCandidates(r *http.Request, agentID, skillName string) []skillFileCandidate {
-	home, err := config.HomeDir()
-	if err != nil {
-		return nil
-	}
 	out := make([]skillFileCandidate, 0, 2)
 	if uid := s.effectiveUserID(r); uid != "" {
-		userRoot := filepath.Join(home, "users", uid, "skills")
+		userRoot, err := config.UserSkillsDir(uid)
+		if err != nil {
+			return out
+		}
 		if hasLocalSkillFile(userRoot, skillName) || hasRemoteSkill(s.workspaceStore, skills.UserSkillOwner(uid), skillName, r.Context()) {
 			out = append(out, skillFileCandidate{
 				owner:   skills.UserSkillOwner(uid),

@@ -208,12 +208,11 @@ func (s *Server) resolveSkillInstallTarget(w http.ResponseWriter, r *http.Reques
 			jsonResponse(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "unauthorized"})
 			return setupSkillInstallTarget{}, false
 		}
-		home, err := config.HomeDir()
+		dir, err := config.UserSkillsDir(uid)
 		if err != nil {
 			jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return setupSkillInstallTarget{}, false
 		}
-		dir := filepath.Join(home, "users", uid, "skills")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return setupSkillInstallTarget{}, false
@@ -225,12 +224,11 @@ func (s *Server) resolveSkillInstallTarget(w http.ResponseWriter, r *http.Reques
 			jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": "platform admin required"})
 			return setupSkillInstallTarget{}, false
 		}
-		home, err := config.HomeDir()
+		dir, err := config.SkillsDir()
 		if err != nil {
 			jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return setupSkillInstallTarget{}, false
 		}
-		dir := filepath.Join(home, "skills")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return setupSkillInstallTarget{}, false

@@ -181,7 +181,9 @@ through the dashboard or `fastclaw agents config`.
 
 | Env var | Default | What it does |
 |---|---|---|
-| `FASTCLAW_HOME` | `~/.fastclaw` | Where the SQLite DB and skill folders live. |
+| `FASTCLAW_HOME` | `~/.fastclaw` | Where the default SQLite DB lives; also the fallback root when split roots are unset. |
+| `FASTCLAW_RUNTIME_ROOT` | `FASTCLAW_HOME` | Node-local root for plugins, PID, logs, and sandbox workspace runtime files. SQLite stays under `FASTCLAW_HOME` unless `FASTCLAW_STORAGE_DSN` is set. |
+| `FASTCLAW_WORKSPACE_ROOT` | `FASTCLAW_HOME` | Shared root for skills, users, agents, DirectFS workspace store defaults, and materialized workspace views. |
 | `FASTCLAW_PORT` | `18953` | Gateway HTTP port. |
 | `FASTCLAW_BIND` | `loopback` | `loopback` (127.0.0.1) or `all` (0.0.0.0). |
 | `FASTCLAW_BASE_PATH` | `/` | URL prefix for sub-path deployments, e.g. `/crew`. Must be the same at build time and runtime. |
@@ -191,8 +193,8 @@ through the dashboard or `fastclaw agents config`.
 | `FASTCLAW_STORAGE_DSN` | empty | Postgres DSN, e.g. `postgres://u:p@host:5432/db?sslmode=disable`. Empty = sqlite at `$FASTCLAW_HOME/fastclaw.db`. |
 | `FASTCLAW_STORAGE_AUTO_MIGRATE` | `true` | Apply schema migrations on boot. In production set to `false` and run `fastclaw migrate-db` during deployment. |
 | `FASTCLAW_WORKSPACE_STORE_TYPE` | `catalog` | `catalog` (SQL metadata + object store bytes) or `directfs` (local filesystem, single-node only). |
-| `FASTCLAW_WORKSPACE_STORE_ROOT` | unset | Root path for the `directfs` workspace backend. |
-| `FASTCLAW_WORKSPACE_RUNTIME_ROOT` | `$FASTCLAW_HOME/workspace-runtime` | Host directory mounted as Docker `/workspace`. Set to a stable host path in NAS-backed deployments. |
+| `FASTCLAW_WORKSPACE_STORE_ROOT` | `$FASTCLAW_WORKSPACE_ROOT/workspace-store` for `directfs` | Root path for the `directfs` workspace backend. Use a dedicated subdirectory, not the workspace root itself. |
+| `FASTCLAW_WORKSPACE_RUNTIME_ROOT` | `$FASTCLAW_RUNTIME_ROOT/workspace-runtime` when set, otherwise `$FASTCLAW_HOME/workspace-runtime` | Host directory mounted as Docker `/workspace`. Keep this on node-local storage in NAS-backed deployments. |
 | `FASTCLAW_NODE_ID` | hostname | Node identity for shared maintenance jobs (workspace GC, etc.). |
 | `FASTCLAW_MASTER_NODE_ID` | unset | Designate exactly one node as master for NAS-backed multi-node deployments. |
 | `FASTCLAW_RUNTIME_GC_ENABLED` | `false` | Enable Docker workspace-runtime garbage collection. |

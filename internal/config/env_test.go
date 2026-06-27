@@ -207,6 +207,52 @@ func TestPluginsDirReadsEnv(t *testing.T) {
 	}
 }
 
+func TestSplitRootDirsApplyDefaults(t *testing.T) {
+	unsetEnvForTest(t, "FASTCLAW_PLUGINS_DIR")
+	runtimeRoot := filepath.Join(t.TempDir(), "runtime")
+	workspaceRoot := filepath.Join(t.TempDir(), "workspace")
+	t.Setenv("FASTCLAW_RUNTIME_ROOT", runtimeRoot)
+	t.Setenv("FASTCLAW_WORKSPACE_ROOT", workspaceRoot)
+
+	pluginsDir, err := PluginsDir()
+	if err != nil {
+		t.Fatalf("PluginsDir: %v", err)
+	}
+	if want := filepath.Join(runtimeRoot, "plugins"); pluginsDir != want {
+		t.Fatalf("PluginsDir = %q, want %q", pluginsDir, want)
+	}
+
+	agentDir, err := AgentHomeDir("agt_test")
+	if err != nil {
+		t.Fatalf("AgentHomeDir: %v", err)
+	}
+	if want := filepath.Join(workspaceRoot, "agents", "agt_test", "agent"); agentDir != want {
+		t.Fatalf("AgentHomeDir = %q, want %q", agentDir, want)
+	}
+
+	workspaceDir, err := AgentMaterializedWorkspaceDir("agt_test")
+	if err != nil {
+		t.Fatalf("AgentMaterializedWorkspaceDir: %v", err)
+	}
+	if want := filepath.Join(workspaceRoot, "workspace-materialized", "agents", "agt_test"); workspaceDir != want {
+		t.Fatalf("AgentMaterializedWorkspaceDir = %q, want %q", workspaceDir, want)
+	}
+}
+
+func TestSQLiteDirStaysUnderHomeWithSplitRoots(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home")
+	t.Setenv("FASTCLAW_HOME", home)
+	t.Setenv("FASTCLAW_RUNTIME_ROOT", filepath.Join(t.TempDir(), "runtime"))
+
+	sqliteDir, err := SQLiteDir()
+	if err != nil {
+		t.Fatalf("SQLiteDir: %v", err)
+	}
+	if sqliteDir != home {
+		t.Fatalf("SQLiteDir = %q, want %q", sqliteDir, home)
+	}
+}
+
 func TestHomeDirLoadsDotEnv(t *testing.T) {
 	unsetEnvForTest(t, "FASTCLAW_HOME")
 	resetDotEnvOnceForTest(t)

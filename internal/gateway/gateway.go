@@ -227,10 +227,17 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 	}
 	mb := bus.New()
 
-	homeDir, _ := config.HomeDir()
-	st, err := store.New(storageConfigFromEnv(env), homeDir)
+	sqliteDir, err := config.SQLiteDir()
+	if err != nil {
+		return nil, fmt.Errorf("resolve sqlite dir: %w", err)
+	}
+	st, err := store.New(storageConfigFromEnv(env), sqliteDir)
 	if err != nil {
 		return nil, fmt.Errorf("open store: %w", err)
+	}
+	workspaceRoot, err := config.WorkspaceRootDir()
+	if err != nil {
+		return nil, fmt.Errorf("resolve workspace root: %w", err)
 	}
 
 	// Wire layer-3 agent config (per-agent overrides) to read from the DB.
@@ -251,7 +258,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 	if dbs, ok := st.(*store.DBStore); ok {
 		meter = usage.NewSQLMeter(dbs.DB(), dbs.Dialect())
 	}
-	wsRuntime, err := workspace.NewRuntimeFromConfig(context.Background(), st, wsCfg, osCfg, homeDir)
+	wsRuntime, err := workspace.NewRuntimeFromConfig(context.Background(), st, wsCfg, osCfg, workspaceRoot)
 	if err != nil {
 		return nil, fmt.Errorf("open workspace runtime: %w", err)
 	}

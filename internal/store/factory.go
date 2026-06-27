@@ -9,9 +9,9 @@ import (
 )
 
 // New creates a Store. The database is mandatory; sqlite is the default
-// for zero-config installs and stores its file under ~/.fastclaw/fastclaw.db.
+// for zero-config installs and stores its file under sqliteDir/fastclaw.db.
 // Postgres is the production target — pass a DSN.
-func New(cfg *StorageConfig, homeDir string) (Store, error) {
+func New(cfg *StorageConfig, sqliteDir string) (Store, error) {
 	if cfg == nil || cfg.Type == "" {
 		cfg = &StorageConfig{Type: StorageSQLite, AutoMigrate: true}
 	}
@@ -19,8 +19,8 @@ func New(cfg *StorageConfig, homeDir string) (Store, error) {
 	case StoragePostgres, StorageSQLite:
 		dsn := cfg.DSN
 		if cfg.Type == StorageSQLite && dsn == "" {
-			if err := os.MkdirAll(homeDir, 0o755); err != nil {
-				return nil, fmt.Errorf("create %s: %w", homeDir, err)
+			if err := os.MkdirAll(sqliteDir, 0o755); err != nil {
+				return nil, fmt.Errorf("create %s: %w", sqliteDir, err)
 			}
 			// modernc.org/sqlite reads PRAGMA settings from `_pragma=`
 			// query params; the legacy `_journal=WAL` form was silently
@@ -30,7 +30,7 @@ func New(cfg *StorageConfig, homeDir string) (Store, error) {
 			// saw "database is locked (SQLITE_BUSY)" — fixed by enabling
 			// WAL (concurrent reads + one writer) and a 5s busy_timeout
 			// so contended writers wait instead of erroring out.
-			dsn = "file:" + filepath.Join(homeDir, "fastclaw.db") +
+			dsn = "file:" + filepath.Join(sqliteDir, "fastclaw.db") +
 				"?_pragma=journal_mode(WAL)" +
 				"&_pragma=busy_timeout(5000)" +
 				"&_pragma=synchronous(NORMAL)" +

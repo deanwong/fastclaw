@@ -702,8 +702,9 @@ type TeamConfig struct {
 	Routing map[string]string `json:"routing"`
 }
 
-// HomeDir returns the FastClaw root directory (default ~/.fastclaw).
-// Holds the sqlite db, sandbox roots, and FS-materialized agent caches.
+// HomeDir returns the legacy FastClaw root directory (default ~/.fastclaw).
+// New deployments can split node-local and shared roots with
+// FASTCLAW_RUNTIME_ROOT and FASTCLAW_WORKSPACE_ROOT.
 func HomeDir() (string, error) {
 	ensureDotEnvLoaded()
 	if h := os.Getenv("FASTCLAW_HOME"); h != "" {
@@ -717,14 +718,14 @@ func HomeDir() (string, error) {
 }
 
 // PluginsDir returns the directory used for installed plugins.
-// Defaults to $FASTCLAW_HOME/plugins. FASTCLAW_PLUGINS_DIR can move only
-// plugin files off the main FastClaw home, e.g. away from a NAS mount.
+// Defaults to $FASTCLAW_RUNTIME_ROOT/plugins when set, otherwise
+// $FASTCLAW_HOME/plugins. FASTCLAW_PLUGINS_DIR remains authoritative.
 func PluginsDir() (string, error) {
 	ensureDotEnvLoaded()
 	if h := strings.TrimSpace(os.Getenv("FASTCLAW_PLUGINS_DIR")); h != "" {
 		return filepath.Clean(os.ExpandEnv(h)), nil
 	}
-	home, err := HomeDir()
+	home, err := RuntimeRootDir()
 	if err != nil {
 		return "", err
 	}
@@ -741,14 +742,14 @@ func ToolsDir() (string, error) {
 	return filepath.Join(filepath.Dir(pluginsDir), "tools"), nil
 }
 
-// AgentHomeDir returns ~/.fastclaw/agents/{agentID}/agent — the FS cache
-// directory the runtime materializes agent identity files into. agents.id
-// is globally unique so no user namespace is needed.
+// AgentHomeDir returns the shared FS cache directory the runtime materializes
+// agent identity files into. agents.id is globally unique so no user namespace
+// is needed.
 func AgentHomeDir(agentID string) (string, error) {
 	if agentID == "" {
 		return "", errors.New("config.AgentHomeDir: agentID is required")
 	}
-	home, err := HomeDir()
+	home, err := WorkspaceRootDir()
 	if err != nil {
 		return "", err
 	}
@@ -763,7 +764,7 @@ func AgentMaterializedWorkspaceDir(agentID string) (string, error) {
 	if agentID == "" {
 		return "", errors.New("config.AgentMaterializedWorkspaceDir: agentID is required")
 	}
-	home, err := HomeDir()
+	home, err := WorkspaceRootDir()
 	if err != nil {
 		return "", err
 	}
