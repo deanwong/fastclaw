@@ -360,6 +360,7 @@ func (s *DockerSandbox) CreateContext(ctx context.Context) error {
 		return fmt.Errorf("docker start: %s: %w", strings.TrimSpace(string(out)), err)
 	}
 	s.initHomeDirs(ctx, runCtx, sandboxHome, runUser)
+	ensurePasswdEntry(ctx, runCtx, s.containerID, runUser, sandboxHome)
 	logx.Info(ctx, "docker sandbox started",
 		"containerID", s.containerID,
 		"image", s.image,
@@ -425,6 +426,38 @@ func (s *DockerSandbox) initHomeDirs(ctx context.Context, runCtx context.Context
 				"root_output", strings.TrimSpace(string(rootOut)),
 				"root_error", rootErr)
 		}
+	}
+}
+
+// ensurePasswdEntry injects a /etc/passwd and /etc/group entry for runUser
+// inside the container when none exists. Without this, tools that call
+// getpwuid(3) — Python's pwd.getpwuid(), git, whoami, LibreOffice — fail with
+// "no such user" errors even though the UID itself has full file access.
+// The call is best-effort: a failure produces a warning but never aborts
+// container startup.
+func ensurePasswdEntry(ctx context.Context, runCtx context.Context, containerID string, runUser dockerRunUser, home string) {
+	// uid 0 (root) always has a valid /etc/passwd entry — nothing to do.
+	if runUser.uid == 0 {
+		return
+	}
+
+	// Build a single shell command that:
+	//   1. Appends a passwd entry if the UID is not already present.
+	//   2. Appends a group  entry if the GID is not already present.
+	// Using semicolons so the second check runs regardless of the first.
+	cmd := fmt.Sprintf(
+		`grep -q '^[^:]*:[^:]*:%d:' /etc/passwd || echo 'sandbox:x:%d:%d:sandbox:%s:/bin/bash' >> /etc/passwd; `+
+			`grep -q '^[^:]*:[^:]*:%d:' /etc/group  || echo 'sandbox:x:%d:'                              >> /etc/group`,
+		runUser.uid, runUser.uid, runUser.gid, home,
+		runUser.gid, runUser.gid,
+	)
+
+	if _, err := dockerExecShell(runCtx, containerID, []string{"--user", "0:0"}, cmd); err != nil {
+		logx.Warn(ctx, "docker sandbox passwd entry injection failed",
+			"containerID", containerID,
+			"uid", runUser.uid,
+			"gid", runUser.gid,
+			"error", err)
 	}
 }
 

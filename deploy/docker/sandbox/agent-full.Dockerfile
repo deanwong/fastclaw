@@ -221,11 +221,23 @@ RUN set -eux; \
     npm cache clean --force
 
 #######################################
+# Python virtual environment
+# All packages live in /opt/venv (world-writable) so that non-root
+# UIDs (e.g. the fastclaw process UID on the host) can run plain
+# `pip install <pkg>` inside the sandbox without --user or sudo.
+#######################################
+
+RUN python -m venv /opt/venv
+
+ENV VIRTUAL_ENV=/opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+#######################################
 # Python analysis, document, and agent libraries
 #######################################
 
-RUN python -m pip install --upgrade pip setuptools wheel \
-    && python -m pip install \
+RUN pip install --upgrade pip setuptools wheel \
+    && pip install \
         aiofiles \
         aiohttp \
         akshare \
@@ -310,11 +322,12 @@ RUN python -m pip install --upgrade pip setuptools wheel \
         xlsxwriter \
         yfinance \
         yq \
-    && find /usr/local -depth \( \
+    && find /usr/local /opt/venv -depth \( \
         \( -type d -a \( -name __pycache__ -o -name test -o -name tests \) \) \
         -o \( -type f -a \( -name '*.pyc' -o -name '*.pyo' \) \) \
         \) -exec rm -rf '{}' + \
-    && rm -rf /root/.cache /tmp/* /var/tmp/*
+    && rm -rf /root/.cache /tmp/* /var/tmp/* \
+    && chmod -R a+w /opt/venv
 
 #######################################
 # Runtime validation
@@ -322,6 +335,7 @@ RUN python -m pip install --upgrade pip setuptools wheel \
 
 RUN python --version \
     && pip --version \
+    && python -c "import sys; assert sys.prefix == '/opt/venv', f'expected venv, got {sys.prefix}'" \
     && node --version \
     && npm --version \
     && gcc --version \
