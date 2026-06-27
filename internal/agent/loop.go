@@ -1098,6 +1098,7 @@ func (a *Agent) WebChatHistory(sessionId string) []map[string]any {
 					imageURLs = append(imageURLs, p.ImageURL.URL)
 				}
 			}
+			attachments := attachedFilesFromMessage(m)
 			// IM-routed turns store an "\[idoubi\]: hello" prefix on
 			// Content so the LLM can attribute the line in group chats
 			// when the system prompt rolls off. The web panel renders
@@ -1109,7 +1110,7 @@ func (a *Agent) WebChatHistory(sessionId string) []map[string]any {
 			if senderName != "" {
 				text = stripSenderPrefix(text, senderName)
 			}
-			if text == "" && len(imageURLs) == 0 {
+			if text == "" && len(imageURLs) == 0 && len(attachments) == 0 {
 				continue
 			}
 			entry := map[string]any{"role": "user", "content": text}
@@ -1118,6 +1119,9 @@ func (a *Agent) WebChatHistory(sessionId string) []map[string]any {
 			}
 			if len(imageURLs) > 0 {
 				entry["imageUrls"] = imageURLs
+			}
+			if len(attachments) > 0 {
+				entry["attachments"] = attachments
 			}
 			if senderName != "" {
 				entry["senderName"] = senderName
@@ -1398,6 +1402,57 @@ func stripSenderPrefix(text, senderName string) string {
 		}
 	}
 	return text
+}
+
+func attachedFilesFromMessage(m provider.Message) []map[string]any {
+	seen := make(map[string]bool)
+	var out []map[string]any
+	addFromText := func(text string) {
+		for {
+			const prefix = "[Attached: "
+			i := strings.Index(text, prefix)
+			if i < 0 {
+				return
+			}
+			text = text[i+len(prefix):]
+			j := strings.IndexByte(text, ']')
+			if j < 0 {
+				return
+			}
+			path := strings.TrimSpace(text[:j])
+			text = text[j+1:]
+			if path == "" || seen[path] {
+				continue
+			}
+			seen[path] = true
+			name := path
+			if k := strings.LastIndex(name, "/"); k >= 0 {
+				name = name[k+1:]
+			}
+			item := map[string]any{
+				"name":    name,
+				"path":    path,
+				"isImage": isImageAttachmentPath(path),
+			}
+			out = append(out, item)
+		}
+	}
+	addFromText(m.Content)
+	for _, p := range m.ContentParts {
+		if p.Type == "text" && p.Text != "" {
+			addFromText(p.Text)
+		}
+	}
+	return out
+}
+
+func isImageAttachmentPath(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".apng", ".avif", ".gif", ".jpg", ".jpeg", ".png", ".svg", ".webp", ".bmp":
+		return true
+	default:
+		return false
+	}
 }
 
 // senderMetadata extracts UI-only sender identity off an inbound IM

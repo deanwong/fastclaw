@@ -1505,7 +1505,7 @@ export function ChatScreen() {
   // history never get buttons re-rendered on them.
 
   // Hero title — same on the bare agent home and a project landing page.
-  const heroTitle = "What can I do for you?";
+  const heroTitle = t("chat.heroTitle");
   // pendingPlanId is computed inside ChatMessageList/computeRenderItems.
   const pendingPlanId: string | null = useMemo(() => {
     if (sending) return null;

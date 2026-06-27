@@ -584,7 +584,7 @@ export const ChatMessageList = memo(function ChatMessageList({
     // Empty state: show centered hero title, no list.
     return (
       <div className="flex items-center justify-center py-16">
-        <h1 className="text-2xl font-semibold tracking-tight text-foreground/70">
+        <h1 className="text-3xl font-bold tracking-tight text-foreground/80">
           {heroTitle}
         </h1>
       </div>

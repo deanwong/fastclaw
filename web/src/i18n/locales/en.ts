@@ -694,6 +694,7 @@ export const en = {
     promptLabel: "Prompt",
   },
   chat: {
+    heroTitle: "Let's Spin Ideas into Action ～",
     files: "Files",
     yourFiles: "Your files",
     showMoreFiles: "Show {count} more files",

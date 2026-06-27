@@ -28,6 +28,7 @@ export interface FileScope {
 export interface UserAttachment {
   name: string;
   isImage: boolean;
+  path?: string;
   // Local blob URL for instant in-bubble preview without a server round-trip.
   // Only set on the live-send turn; reloaded history won't carry it.
   previewUrl?: string;
