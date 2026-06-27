@@ -44,15 +44,28 @@ func (g *Gateway) runDirectFSUsageScanner(ctx context.Context) {
 		}()
 		scanCtx, cancel := context.WithTimeout(ctx, directFSUsageScanTimeout)
 		defer cancel()
+		staleBefore := time.Now().UTC().Add(-directFSUsageScanStaleAge)
+		logx.Info(ctx, "directfs usage scan batch start",
+			"lease_holder", g.leaseHolderID(),
+			"stale_before", staleBefore,
+			"limit", directFSUsageScanBatchSize,
+		)
 		start := time.Now()
 		res, err := g.usageScanner.ScanBatch(scanCtx, workspace.DirectFSUsageScanOptions{
-			StaleBefore: time.Now().UTC().Add(-directFSUsageScanStaleAge),
+			StaleBefore: staleBefore,
 			Limit:       directFSUsageScanBatchSize,
 		})
 		if err != nil {
 			logx.Warn(ctx, "directfs usage scan failed", "error", err)
 			return
 		}
+		logx.Info(ctx, "directfs usage scan batch complete",
+			"lease_holder", g.leaseHolderID(),
+			"scanned", res.Scanned,
+			"failed", res.Failed,
+			"hot_bytes", res.TotalHotBytes,
+			"duration", time.Since(start).String(),
+		)
 		if res.Scanned > 0 {
 			logx.Info(ctx, "directfs usage scan complete",
 				"scanned", res.Scanned,

@@ -15,7 +15,6 @@ import {
 import { AgentSwitcher, AgentSwitcherItem } from "@/components/team-switcher";
 import { NavMain, NavItem } from "@/components/nav-main";
 import { NavSessions, SessionItem } from "@/components/nav-projects";
-import { NavProjectsList } from "@/components/nav-projects-list";
 import { AgentSettingsDialog } from "@/components/agent-settings-dialog";
 import { useLocale } from "@/i18n";
 import {
@@ -27,6 +26,7 @@ import {
   MessagesSquareIcon,
   PlusIcon,
   ServerIcon,
+  HardDriveIcon,
   SettingsIcon,
   SparklesIcon,
   UsersIcon,
@@ -40,9 +40,7 @@ import {
   getChatSessions,
   getMe,
   getStatus,
-  listProjects,
   type MeResponse,
-  type ProjectEntry,
   type StatusResponse,
 } from "@/lib/api";
 import { routePath } from "@/lib/base-path";
@@ -122,6 +120,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
     { title: t("nav.users"), url: "/admin/users/", icon: UsersIcon },
     { title: t("nav.chats"), url: "/admin/chats/", icon: MessagesSquareIcon },
     { title: t("nav.tokenUsage"), url: "/admin/usage/", icon: CoinsIcon },
+    { title: t("nav.workspaceUsage"), url: "/admin/workspace-usage/", icon: HardDriveIcon },
     { title: t("nav.apiKeys"), url: "/apikeys/", icon: KeyRoundIcon },
   ];
 
@@ -163,7 +162,6 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
     Record<string, "owner" | "viewer">
   >({});
   const [sessions, setSessions] = React.useState<SessionItem[]>([]);
-  const [projects, setProjects] = React.useState<ProjectEntry[]>([]);
   // Single dialog state covers both entry points: the agent-scoped
   // footer button (full Agent + User tabs) and the platform-nav
   // Settings entry (User tabs only). `settingsUserOnly` picks the mode.
@@ -247,16 +245,14 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
     };
   }, [activeAgentId, agents]);
 
-  // Sessions + projects only matter while a specific agent is selected.
-  // We re-run both whenever the active agent changes *or* the chat page
+  // Sessions only matter while a specific agent is selected.
+  // We re-run whenever the active agent changes *or* the chat page
   // broadcasts a `fastclaw:sessions-changed` event (e.g. after rename /
   // new chat / project create) so the sidebar stays in sync without a
-  // page refresh. Projects are bundled with sessions because creating a
-  // chat in a project also affects which sessions appear under it.
+  // page refresh.
   React.useEffect(() => {
     if (!activeAgentId) {
       setSessions([]);
-      setProjects([]);
       return;
     }
     const refetch = () => {
@@ -272,9 +268,6 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
             })),
           ),
         )
-        .catch(() => {});
-      listProjects(activeAgentId)
-        .then(setProjects)
         .catch(() => {});
     };
     refetch();
@@ -317,20 +310,6 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
     return () => {
       window.removeEventListener("fastclaw:sessions-changed", onChange);
     };
-  }, [activeAgentId]);
-
-  // broadcastSessionsChanged fires the same custom event NavSessions
-  // listens to, so a project mutation refreshes both the projects list
-  // AND the sessions list (a new chat-in-project shows up under its
-  // project, and the project's session count drives the delete-block).
-  const broadcastSessionsChanged = React.useCallback(() => {
-    if (typeof window !== "undefined" && activeAgentId) {
-      window.dispatchEvent(
-        new CustomEvent("fastclaw:sessions-changed", {
-          detail: { agentId: activeAgentId },
-        }),
-      );
-    }
   }, [activeAgentId]);
 
   const isAdmin = status?.isAdmin ?? false;
@@ -377,22 +356,6 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
             />
           </>
         )}
-        {/* Projects are per-(user, agent), so viewers on a shared agent
-            see/create their OWN projects — the owner's projects stay
-            private. The owner-only Settings dialog below is unaffected:
-            project CRUD is read-write for whoever opened the agent, but
-            agent configuration (skills, channels, models) stays the
-            owner's. */}
-        {/* NavProjectsList temporarily hidden
-        {activeAgentId && (
-          <NavProjectsList
-            agentId={activeAgentId}
-            projects={projects}
-            sessions={sessions}
-            onChanged={broadcastSessionsChanged}
-          />
-        )}
-        */}
         <NavSessions agentId={activeAgentId} sessions={sessions} />
       </SidebarContent>
       <SidebarFooter>

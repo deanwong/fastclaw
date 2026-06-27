@@ -15,6 +15,61 @@ export interface WorkspaceFile {
   modTime: number;
 }
 
+export type WorkspaceUsageRange = "current";
+
+export interface WorkspaceUsageTotals {
+  hotSizeBytes: number;
+  fileCount: number;
+  dirCount: number;
+  sessionCount: number;
+  scannedAt?: string;
+}
+
+export interface WorkspaceUsageRank {
+  key: string;
+  hotSizeBytes: number;
+  fileCount: number;
+  dirCount: number;
+  sessionCount: number;
+  scannedAt?: string;
+  softLimitBytes?: number;
+  quotaStatus?: string;
+}
+
+export interface WorkspaceSessionUsage {
+  userId: string;
+  agentId: string;
+  sessionId: string;
+  projectId?: string;
+  scanState: string;
+  hotSizeBytes: number;
+  fileCount: number;
+  dirCount: number;
+  scannedAt: string;
+  lastSeenAt: string;
+  errorMessage?: string;
+  updatedAt: string;
+  softLimitBytes: number;
+  quotaStatus: string;
+}
+
+export interface WorkspaceUsageReport {
+  totals: WorkspaceUsageTotals;
+  topUsers: WorkspaceUsageRank[];
+  topAgents: WorkspaceUsageRank[];
+  topSessions: WorkspaceSessionUsage[];
+}
+
+export async function adminGetWorkspaceUsage(
+  range: WorkspaceUsageRange = "current",
+  limit = 20,
+): Promise<WorkspaceUsageReport> {
+  const res = await apiFetch(
+    `/api/admin/workspace-usage?range=${range}&limit=${limit}`,
+  );
+  return res.json();
+}
+
 /**
  * revealAgentWorkspace opens the workspace folder in the operator's
  * native file browser (Finder/Explorer/xdg-open).

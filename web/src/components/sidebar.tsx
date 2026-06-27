@@ -48,6 +48,7 @@ const ToolsPage         = dynamic(() => import("@/app/tools/page"),        { ssr
 const AdminUsersPage    = dynamic(() => import("@/app/admin/users/page"),  { ssr: false, loading: () => <PageSkeleton /> });
 const AdminChatsPage    = dynamic(() => import("@/app/admin/chats/page"),  { ssr: false, loading: () => <PageSkeleton /> });
 const AdminUsagePage    = dynamic(() => import("@/app/admin/usage/page"),  { ssr: false, loading: () => <PageSkeleton /> });
+const AdminWorkspaceUsagePage = dynamic(() => import("@/app/admin/workspace-usage/page"), { ssr: false, loading: () => <PageSkeleton /> });
 const ApiKeysPage       = dynamic(() => import("@/app/apikeys/page"),      { ssr: false, loading: () => <PageSkeleton /> });
 
 /** Maps canonical (trailing-slash) path → React component. */
@@ -62,6 +63,7 @@ const PLATFORM_PAGES: Record<string, React.ComponentType<any>> = {
   "/admin/users/":   AdminUsersPage,
   "/admin/chats/":   AdminChatsPage,
   "/admin/usage/":   AdminUsagePage,
+  "/admin/workspace-usage/": AdminWorkspaceUsagePage,
   "/apikeys/":       ApiKeysPage,
 };
 

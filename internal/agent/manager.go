@@ -10,6 +10,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/observability"
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
 	"github.com/fastclaw-ai/fastclaw/internal/session"
@@ -169,11 +170,12 @@ func NewManager(resolved []config.ResolvedAgent, prov provider.Provider, mb *bus
 		ag := m.buildAgent(rc, prov, mb)
 		m.agents[rc.ID] = ag
 
-		slog.Info("loaded agent",
+		logx.Info(context.Background(), "loaded agent",
 			"id", rc.ID,
 			"model", rc.Model,
 			"home", rc.Home,
-			"workspace", rc.Workspace,
+			"workspace_path", resolvedWorkspacePath(rc, m.opts.workspaceStore),
+			"runtime_root", rc.Home,
 		)
 	}
 
@@ -185,6 +187,24 @@ func NewManager(resolved []config.ResolvedAgent, prov provider.Provider, mb *bus
 	}
 
 	return m, nil
+}
+
+// resolvedWorkspacePath returns the path we want to advertise in logs for an
+// agent's active workspace root. DirectFS exposes its real on-disk scope
+// through LocalScoper; catalog-backed runtimes fall back to the resolved
+// workspace path from config, then to the agent home.
+func resolvedWorkspacePath(rc config.ResolvedAgent, ws workspace.Store) string {
+	if ws != nil {
+		if scoper, ok := ws.(workspace.LocalScoper); ok {
+			if dir, ok := scoper.LocalScopeDir(rc.ID, "", ""); ok && dir != "" {
+				return dir
+			}
+		}
+	}
+	if rc.Workspace != "" {
+		return rc.Workspace
+	}
+	return rc.Home
 }
 
 // buildAgent constructs an Agent and wires every store the Manager

@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 )
 
@@ -63,6 +63,17 @@ func (s *DirectFSUsageScanner) ScanBatch(ctx context.Context, opts DirectFSUsage
 		default:
 		}
 		rec := s.scanSession(c)
+		logx.Info(ctx, "directfs usage scanned",
+			"user_id", rec.UserID,
+			"agent_id", rec.AgentID,
+			"session_id", rec.SessionID,
+			"project_id", rec.ProjectID,
+			"state", rec.State,
+			"hot_bytes", rec.HotSizeBytes,
+			"files", rec.FileCount,
+			"dirs", rec.DirCount,
+			"error", rec.ErrorMessage,
+		)
 		if err := s.st.UpsertWorkspaceFSSessionUsage(ctx, &rec); err != nil {
 			return result, err
 		}
@@ -164,7 +175,7 @@ func scanDirectFSUsageDir(root string) (directFSUsageSummary, error) {
 		return nil
 	})
 	if err != nil {
-		slog.Debug("directfs usage scan failed", "root", cleanRoot, "error", err)
+		logx.Debug(context.Background(), "directfs usage scan failed", "root", cleanRoot, "error", err)
 	}
 	return out, err
 }
