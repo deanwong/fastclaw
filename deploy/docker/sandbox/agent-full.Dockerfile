@@ -28,7 +28,6 @@ ENV DEBIAN_FRONTEND=noninteractive \
     LC_ALL=C.UTF-8 \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_COMPILE=1 \
     PIP_ROOT_USER_ACTION=ignore \
@@ -221,23 +220,11 @@ RUN set -eux; \
     npm cache clean --force
 
 #######################################
-# Python virtual environment
-# All packages live in /opt/venv (world-writable) so that non-root
-# UIDs (e.g. the fastclaw process UID on the host) can run plain
-# `pip install <pkg>` inside the sandbox without --user or sudo.
-#######################################
-
-RUN python -m venv /opt/venv
-
-ENV VIRTUAL_ENV=/opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
-
-#######################################
 # Python analysis, document, and agent libraries
 #######################################
 
-RUN pip install --upgrade pip setuptools wheel \
-    && pip install \
+RUN python -m pip install --no-cache-dir --upgrade pip setuptools wheel \
+    && python -m pip install --no-cache-dir \
         aiofiles \
         aiohttp \
         akshare \
@@ -322,12 +309,18 @@ RUN pip install --upgrade pip setuptools wheel \
         xlsxwriter \
         yfinance \
         yq \
-    && find /usr/local /opt/venv -depth \( \
+    && find /usr/local -depth \( \
         \( -type d -a \( -name __pycache__ -o -name test -o -name tests \) \) \
         -o \( -type f -a \( -name '*.pyc' -o -name '*.pyo' \) \) \
         \) -exec rm -rf '{}' + \
-    && rm -rf /root/.cache /tmp/* /var/tmp/* \
-    && chmod -R a+w /opt/venv
+    && rm -rf /root/.cache /tmp/* /var/tmp/*
+
+#######################################
+# Workspace permissions for arbitrary --user UID:GID
+#######################################
+
+RUN mkdir -p /workspace \
+    && chmod 1777 /workspace
 
 #######################################
 # Runtime validation
@@ -335,7 +328,7 @@ RUN pip install --upgrade pip setuptools wheel \
 
 RUN python --version \
     && pip --version \
-    && python -c "import sys; assert sys.prefix == '/opt/venv', f'expected venv, got {sys.prefix}'" \
+    && python -c "import sys; assert sys.prefix == sys.base_prefix, f'unexpected active venv: {sys.prefix}'" \
     && node --version \
     && npm --version \
     && gcc --version \
