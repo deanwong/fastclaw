@@ -2,65 +2,201 @@
 
 日期：2026-06-27
 
-## 结论
+## 1. 执行摘要
 
-这个问题不能再靠前端 `AbortController`、provider 侧 sanitize、或 orphan padding 打补丁了。最正确的整改方向是六件事一起做：
+本次 session `s-1781273863009-h2tgsd` 的 400 报错：
 
-1. `Stop` 变成服务端 authoritative cancel。
-2. 同一 session 任何时刻只允许一个 top-level turn 在跑。
-3. `turn_id` 成为持久化的一等公民，每条 assistant / tool / event 都归属于某个 turn。
-4. top-level turn 一旦 terminal，旧 goroutine 不能再继续写 session。
-5. 被取消/超时打断的 sandbox 要主动回收，不能继续复用。
-6. IM channel 的 stop 不能走普通消息队列，必须走控制通道。
-
-现有 `SSE + session_events + turn_terminated` 这套机制已经够用，不需要改成 WebSocket，也不需要重写 agent loop。
-
-## 本次事故复盘与根因
-
-本次针对 session `s-1781273863009-h2tgsd` 的 sqlite 复盘表明，报错
 `Messages with role 'tool' must be a response to a preceding message with 'tool_calls'`
-并不是单纯的 OpenAI 兼容差异，而是 **session 已经被交叉写坏**。
 
-复盘中看到的具体问题有：
+不是 provider 兼容性问题，也不是单个 orphan tool 的局部问题，而是 **session 被跨 turn 交叉写坏**。根因是系统缺少 session 级 top-level turn 生命周期模型：没有统一 active-turn lease、没有持久化 `turn_id`、terminal 后旧 goroutine 仍可写 session、`sessions.messages` 同时承担 working set 和 replay truth。
 
-- assistant 刚发出 `tool_calls`，新的 user turn 就已经进入，同一 session 出现了 `assistant(tool_calls) -> user` 的非法 interleave。
-- terminal assistant / `turn_terminated` / `done` 已经发给前端后，旧 goroutine 仍继续 append `tool_result`，说明“turn 结束”和“后台执行停止”没有绑定。
-- [internal/agent/loop.go](/home/hoodee/fastclaw/internal/agent/loop.go:2616) 的 `padOrphanToolResults` 会在 session 尾部直接补 synthetic `tool`，即使前面已经插入了新的 user 或 terminal assistant，也会继续把历史写坏。
-- [internal/provider/openai.go](/home/hoodee/fastclaw/internal/provider/openai.go:140) 的 orphan 清洗只会处理“assistant 后面紧挨着的一串 tool”，对于 `assistant(tool_calls) -> user -> tool` 这种跨 turn 脏序列无能为力。
-- [internal/session/manager.go](/home/hoodee/fastclaw/internal/session/manager.go:493) 的 `turnDepth` 只是在做 steer 缓冲，并不是 top-level turn 的互斥锁；任何路径只要拿到 `sess` 就能继续 `Append(...)`。
+最终整改方向是建立一套明确的 turn 架构：
 
-这次事故归纳出的根因不是一个点，而是一条链：
+1. `Stop` 变成服务端 authoritative cancel，而不是前端本地 abort。
+2. 同一 `(user_id, agent_id, session_key)` 任一时刻最多只有一个 active top-level turn。
+3. `turn_id` 成为 durable truth 的一等字段，每条 assistant / tool / event 都归属到 turn。
+4. 所有写 session 的在线路径必须经过 `TurnWriter`，terminal 后拒绝晚到写入。
+5. LLM replay 使用按 turn 校验后的 projection，不再盲目读取脏的 `sessions.messages`。
+6. cancel / timeout 打断 sandbox 后必须回收，避免复用半脏容器。
+7. web、OpenAI-compatible API、gateway、IM、goal continuation 等 top-level 入口统一走同一个 turn controller。
+8. `delegate_task` / sub-agent 明确是 parent turn 内的子运行，不是新的 top-level turn。
+
+现有 `SSE + session_events + turn_terminated` 机制可以继续使用，不需要改成 WebSocket，也不需要重写整个 agent loop。关键是补齐 turn lifecycle、写入边界、projection 和 rollout。
+
+## 2. 事故事实与根因
+
+### 2.1 事故现象
+
+针对 sqlite 数据和代码路径复盘后，看到以下异常序列：
+
+- assistant 刚发出 `tool_calls`，新的 user turn 已经进入，形成 `assistant(tool_calls) -> user` 的非法 interleave。
+- terminal assistant / `turn_terminated` / `done` 已经发给前端后，旧 goroutine 仍继续 append `tool_result`。
+- 后续 LLM replay 重放了被污染的历史消息，provider 侧报 400。
+
+这说明系统不是“消息格式偶发错误”，而是 session 历史已经被持久化污染。
+
+### 2.2 相关代码证据
+
+关键代码路径如下：
+
+- [internal/agent/loop.go](/home/hoodee/fastclaw/internal/agent/loop.go:2616) 的 `padOrphanToolResults` 会在 session 尾部直接补 synthetic `tool`，不能识别跨 turn 脏序列。
+- [internal/provider/openai.go](/home/hoodee/fastclaw/internal/provider/openai.go:140) 的 provider sanitize 只能处理局部 orphan，无法修复 `assistant(tool_calls) -> user -> tool`。
+- [internal/session/manager.go](/home/hoodee/fastclaw/internal/session/manager.go:493) 的 `turnDepth` 用于 steer 缓冲，不是 top-level turn 互斥锁。
+- [internal/setup/handlers.go](/home/hoodee/fastclaw/internal/setup/handlers.go:1055) 只是 web stream 入口之一，不代表所有 top-level turn 入口。
+- [internal/api/openai.go](/home/hoodee/fastclaw/internal/api/openai.go:330) 和 [internal/api/openai.go](/home/hoodee/fastclaw/internal/api/openai.go:344) 也会进入 agent。
+- [internal/gateway/gateway.go](/home/hoodee/fastclaw/internal/gateway/gateway.go:439) 和 [internal/gateway/routing.go](/home/hoodee/fastclaw/internal/gateway/routing.go:200) 是 IM / gateway 入口。
+- [internal/taskqueue/queue.go](/home/hoodee/fastclaw/internal/taskqueue/queue.go:99) 只是 per-chat in-process queue，不是跨实例 session-global truth。
+
+### 2.3 根因链路
+
+本次问题由五个缺口串联触发：
 
 1. **没有 session 级 top-level turn 互斥。**
-2. **turn 不是一等持久化实体，消息和事件都没有 `turn_id`。**
-3. **terminal 事件不会冻结该 turn 的后续写入。**
-4. **`sessions.messages` 同时承担 working set 和 replay source，两种职责混在一起。**
-5. **orphan padding / provider sanitize 只是局部 guardrail，不能替代 turn 生命周期控制。**
+   前端停止后，后端旧 turn 仍在跑，新的 user turn 可以进入同一 session。
+2. **turn 不是持久化实体。**
+   `session_messages` 和 `session_events` 没有可靠 `turn_id`，无法判断 late write 属于哪个 turn。
+3. **terminal 不冻结写入。**
+   一旦发出 terminal event，旧 goroutine 仍然能 append assistant/tool/event。
+4. **working set 和 replay truth 混用。**
+   `sessions.messages` 被同时当作当前上下文和下轮 replay source，一旦污染会持续传播。
+5. **局部 sanitize 替代了生命周期控制。**
+   orphan padding 和 provider sanitize 是 guardrail，不是状态机，不能解决跨 turn interleave。
 
-## 最终约束
+## 3. 设计目标与不可违反约束
 
-这次整改完成后，系统必须满足以下不可违反约束：
+### 3.1 设计目标
+
+整改后的系统要同时解决四类问题：
+
+- **Stop correctness**：用户显式 Stop 必须取消服务端 turn，而不是只中断浏览器请求。
+- **Session consistency**：同一 session 不再出现跨 top-level turn 的 assistant/tool/user 交叉写入。
+- **Replay safety**：发给 LLM 的 messages 来自 validated projection，不包含 dangling tool。
+- **Sandbox hygiene**：cancel / timeout 打断工具执行后，下一个 turn 不复用可能半脏的 sandbox。
+
+### 3.2 不可违反约束
 
 1. 同一 `(user_id, agent_id, session_key)` 任一时刻最多只有一个 active top-level turn。
-2. 每条 assistant / tool / session_event 都必须归属于某个 `turn_id`；新写路径不允许“匿名消息”。
-3. 一旦某个 top-level turn 已 claim terminal，任何旧 goroutine 的晚到写入都必须被拒绝，而不是继续污染 session。
-4. 发给 LLM 的消息列表必须来自**按 turn 校验后的 projection**，不能盲目重放共享 slice 或脏的 `sessions.messages`。
-5. `user_cancelled` / `context_timeout` 属于异常终止，默认回收当前 sandbox。
-6. 已经中毒的历史 session 必须可检测、可修复、可隔离，不能靠用户“新开一个 session”自愈。
+2. 所有 top-level inbound source 必须经过同一个 active-turn lease。
+3. 每条 assistant / tool / session event 新写入都必须有非空 `turn_id`。
+4. top-level turn 一旦 terminal，任何晚到写入必须被拒绝。
+5. `sessions.messages` 是 projection/cache，不是 durable truth。
+6. LLM replay 必须从 durable truth 构造 validated projection。
+7. `user_cancelled` / `context_timeout` 默认触发 sandbox 回收。
+8. sub-agent terminal 不允许关闭 parent top-level turn。
+9. 历史脏 session 必须可检测、repair 或 quarantine。
 
-## 完整整改方案
+## 4. 最终架构
 
-### 1. 新增 session 级 active turn lease，作为唯一真相源
+### 4.1 核心模型
 
-参考现有 `channel_leases` 的模式，在存储层新增一张类似 `session_turn_leases` 的表，主键建议是 `(user_id, agent_id, session_key)`。字段至少包含：
-`turn_id`、`holder_id`、`status`、`stop_requested`、`stop_reason`、`started_at`、`updated_at`、`expires_at`。
+整改后的核心对象如下：
 
-这张表解决两个根问题：
+| 对象 | 职责 | 真相级别 |
+| --- | --- | --- |
+| `session_turn_leases` | 记录某 session 当前 active top-level turn | 跨实例准入真相 |
+| `TurnController` | start / stop / finish / heartbeat / status | 生命周期编排 |
+| `TurnHandle` | 当前 turn 的本地句柄，携带 `turn_id` 和 cancel func | 进程内执行上下文 |
+| `TurnWriter` | 统一写 assistant/tool/event，terminal 后拒写 | 在线写入边界 |
+| `session_messages` | 按 `turn_id` 持久化消息事实 | durable truth |
+| `session_events` | SSE / UI / replay 事件日志 | UI replay log |
+| `sessions.messages` | 可重建 projection/cache | cache |
+| `ProjectionBuilder` | 从 durable truth 构造 provider-safe messages | replay 安全层 |
 
-- 多副本下 `/api/chat/stream`、`/api/chat/stop`、下一次发送可能落到不同实例。
-- 页面刷新、网络断开、实例重启后，系统仍然知道“这个 session 现在有没有活跃 turn”。
+### 4.2 Top-level turn 生命周期
 
-存储接口建议新增：
+标准生命周期如下：
+
+1. 入口收到 top-level turn 请求。
+2. `TurnController.StartTurn` 尝试 acquire `session_turn_leases`。
+3. acquire 成功后生成 `turn_id`，创建 `TurnHandle` 和 `TurnWriter`。
+4. agent loop 所有 session 写入通过 `TurnWriter`。
+5. heartbeat 持续 renew lease，并轮询 `stop_requested`。
+6. stop / timeout / panic / iteration cap 进入统一 termination path。
+7. `TryClaimTopLevelTurnTermination` 保证只有一个 terminal。
+8. terminal claim 成功后 `TurnWriter` immutable，后续 late write 返回 `ErrTurnClosed`。
+9. 根据 termination reason 处理 sandbox recycle。
+10. release lease，前端或 gateway 收到 terminal / done。
+
+### 4.3 Top-level 入口统一准入
+
+active-turn gate 不能只放在 `/api/chat/stream`。任何会创建 top-level turn 的入口，在进入 `HandleMessage` / `HandleMessageStream` 前，都必须经过同一个 turn controller。
+
+必须覆盖：
+
+- web `/api/chat/stream`
+- OpenAI-compatible non-stream API
+- OpenAI-compatible stream API
+- gateway task queue 普通消息
+- gateway routing / steer 后进入 agent 的路径
+- future webhook / scheduled / goal continuation
+
+入口语义：
+
+- acquire 成功：启动 turn。
+- 已有 active top-level turn：web/API 返回 `409 turn_active`，IM 返回 channel 等价 ack。
+- stop 控制命令不走普通消息队列，直接进入 stop control plane。
+
+### 4.4 Stop 控制面
+
+Stop 必须是服务端 authoritative cancel。
+
+新增接口：
+
+- `POST /api/chat/stop`
+
+请求字段：
+
+- `agentId`
+- `sessionId`
+
+返回语义：
+
+- `202 accepted`：已标记 stopping。
+- `409 no_active_turn`：当前没有 active turn。
+- `401/404`：沿用现有鉴权和资源语义。
+
+实现路径：
+
+1. handler 调用 `TurnController.RequestStop`。
+2. store 标记 `stop_requested=true` 和 `stop_reason=user_cancelled`。
+3. 如果 stop 打到持有实例，直接调用本地 cancel func。
+4. 如果 stop 打到非持有实例，由 heartbeat 在 1 到 2 个周期内感知并 cancel。
+5. agent loop 走标准 `turn_terminated(user_cancelled)` 和 `done`。
+
+### 4.5 浏览器断连语义
+
+保留 web 侧 `WithoutCancel` 的方向：浏览器刷新、断网、关页不应自动取消后端 turn。
+
+必须区分两件事：
+
+- 浏览器断连：detached turn 继续跑。
+- 用户显式 Stop：服务端 cancel 当前 turn。
+
+前端不能把 `AbortController.abort()` 当作停止成功。Abort 只代表浏览器不再消费当前 stream，不代表后端 turn 停止。
+
+## 5. 数据模型与存储设计
+
+### 5.1 `session_turn_leases`
+
+建议新增表 `session_turn_leases`，主键为 `(user_id, agent_id, session_key)`。
+
+字段建议：
+
+| 字段 | 说明 |
+| --- | --- |
+| `user_id` | 用户 ID |
+| `agent_id` | agent ID |
+| `session_key` | session 标识 |
+| `turn_id` | 当前 active top-level turn |
+| `holder_id` | 持有实例 ID |
+| `status` | `active` / `stopping` / `finished` |
+| `stop_requested` | 是否请求停止 |
+| `stop_reason` | 停止原因 |
+| `started_at` | turn 开始时间 |
+| `updated_at` | lease 更新时间 |
+| `expires_at` | 过期时间 |
+
+存储接口：
 
 - `AcquireSessionTurnLease(...)`
 - `RenewSessionTurnLease(...)`
@@ -68,706 +204,512 @@
 - `GetSessionTurnLease(...)`
 - `ReleaseSessionTurnLease(...)`
 
-直接落点：
-[internal/store/store.go](/home/hoodee/fastclaw/internal/store/store.go), [internal/store/database.go](/home/hoodee/fastclaw/internal/store/database.go:1610)
+### 5.2 `turn_id` 持久化
 
-### 2. 引入 Turn Controller，不再把 `turnDepth` 当 stop 机制用
-
-当前 [internal/session/manager.go](/home/hoodee/fastclaw/internal/session/manager.go:52) 里的 `turnDepth` 只适合 steer 缓冲，不适合做“唯一活跃 turn + 可取消句柄”。
-
-应该单独加一个 turn controller，职责是：
-
-- `StartTurn`
-- `RequestStop`
-- `FinishTurn`
-- `GetTurnStatus`
-
-实现上建议两层：
-
-- **DB lease** 是跨进程真相源。
-- **进程内 map** 保存本实例持有的 `turn_id -> cancel func`，作为同实例 stop 的快速路径。
-
-运行中的 turn 启动一个 heartbeat goroutine：
-
-- 定期 `RenewSessionTurnLease`
-- 同时检查 `stop_requested`
-- 一旦看到 stop 标记，就调用本地 `cancel()`
-
-这样 stop 请求即使打到别的副本，也能在 1 到 2 个 heartbeat 周期内生效。
-
-### 2.1 让 `turn_id` 成为持久化的一等公民
-
-仅有 active lease 还不够。要彻底消掉这类
-`assistant(tool_calls) -> user -> tool`
-污染，必须让每条 assistant / tool / event 都带 `turn_id`。
-
-建议：
+`turn_id` 必须成为 durable data 的一等字段：
 
 - `session_messages` 增加 `turn_id TEXT NOT NULL DEFAULT ''`
 - `session_events` 增加 `turn_id TEXT NOT NULL DEFAULT ''`
-- 新 top-level turn 启动时生成 `turn_id`
-- 当前 turn 内所有 `sess.Append` 和 `emitEvent` 都从 `TurnHandle` / ctx 自动带出 `turn_id`
-- 新增索引 `(user_id, agent_id, session_key, turn_id, seq)`
-- 新写路径禁止空 `turn_id`；空值只用于历史旧数据兼容
+- 新写路径强制非空 `turn_id`
+- 空 `turn_id` 只允许历史兼容和 repair/backfill 读取
+- 增加索引 `(user_id, agent_id, session_key, turn_id, seq)`
 
-这一步解决三个关键问题：
+这一步解决：
 
-- 晚到的 `tool_result` 可以判断是不是旧 turn 的脏写
-- session repair / projection 可以按 turn 分组做一致性校验
-- support / observability 可以明确看到“一个 turn 的开始、终止和残留写入”
+- late write 能识别是否属于旧 turn。
+- repair / projection 能按 turn 分组校验。
+- observability 能定位一个 turn 的完整生命周期。
 
-直接落点：
-[internal/store/store.go](/home/hoodee/fastclaw/internal/store/store.go), [internal/store/database.go](/home/hoodee/fastclaw/internal/store/database.go), [internal/agent/event_hub.go](/home/hoodee/fastclaw/internal/agent/event_hub.go), [internal/agent/loop.go](/home/hoodee/fastclaw/internal/agent/loop.go)
+### 5.3 `session_events` 作用域与可靠性
 
-### 2.2 引入 Turn Writer，terminal 后冻结写入
+`session_events` 继续服务 SSE、UI replay 和历史状态恢复，但不应在没有额外保障时被当作唯一 durable truth。
 
-当前系统里存在大量“拿到 `sess` 就能直接 `Append(...)`”的路径，包括：
+新增或等价表达以下字段：
 
-- 普通 assistant/tool append
-- terminal assistant append
-- orphan padding
-- steer flush
-- stream goroutine 的最终 assistant append
+- `turn_id`
+- `event_scope`: `top_level` / `subagent`
+- `parent_turn_id`
+- `subagent_run_id`
+- `event_id` 或幂等 key
 
-这类自由写入必须收口成 `TurnWriter` / `TurnHandle`：
+可靠性要求：
 
-- `StartTurn(...)` 返回 `TurnHandle`
-- 所有 `AppendAssistant` / `AppendTool` / `EmitEvent` 必须经过 `TurnHandle.Writer`
-- writer 内部检查：
-  - 当前 lease 仍然归自己持有
-  - 当前 `turn_id` 尚未 terminal
-  - ctx 未被 stop / timeout 取消
-- terminal claim 成功后，writer 立即进入 immutable 状态
-- terminal 后任何晚到写入返回 `ErrTurnClosed`，并记指标/日志
+- durable truth 以 `session_messages + turn_id` 为核心。
+- `session_events` 是 UI/replay log。
+- 如果 append 仍使用 `MAX(seq)+1`，必须增加冲突 retry。
+- 更稳妥方案是增加 per-session sequence table 或数据库原子 sequence。
+- 如果未来要从 events 完整重建 turn state，需要补缺口检测和 replay 校验。
 
-这一步的目标非常明确：**让旧 goroutine 的晚到 tool_result 变成“被拒绝的脏写”，而不是“被接纳的历史污染”。**
+### 5.4 `sessions.messages` 降级为 projection
 
-直接落点：
-[internal/agent/loop.go](/home/hoodee/fastclaw/internal/agent/loop.go), [internal/session/manager.go](/home/hoodee/fastclaw/internal/session/manager.go), [internal/agent/event_hub.go](/home/hoodee/fastclaw/internal/agent/event_hub.go)
+`sessions.messages` 不再作为 truth，只作为可重建 cache。
 
-### 2.3 `sessions.messages` 降级为 projection，不再作为真相源
+规则：
 
-当前 `sessions.messages` 既是 LLM working set，又被当作下 turn 的 replay source。一旦 working set 被交叉写坏，后续任意新消息都会持续重放这段脏历史。
+- `session_messages + turn_id` 是 durable truth。
+- `sessions.messages` 由 `ProjectionBuilder` 重建。
+- compaction / `ReplaceMessages` 只能更新 projection cache，不能删除或改写 durable `session_messages`。
+- projection rebuild 必须支持 shadow-run，与现有 `sessions.messages` 做差异比较后再切读路径。
 
-整改后应改成：
+## 6. 写入与 Replay 设计
 
-- `session_messages` + `turn_id` 是 durable truth
-- `sessions.messages` 只是可重建的 projection / cache
-- 下一次发给 LLM 前，先从 durable truth 构造 validated projection
+### 6.1 `TurnWriter`
 
-projection 构造时至少要保证：
+所有在线写入必须收口到 `TurnWriter`。
 
-- 不允许以 `tool` 作为一个 turn fragment 的开头
-- `assistant.tool_calls` 只能跟随同一 `turn_id` 内对应的 `tool` 结果
-- terminal 之后的 stale rows 不进入 projection
-- orphan / malformed turn fragment 可以被截断、修复或整 turn 隔离
+`TurnWriter` 写入前检查：
 
-provider 侧的 sanitize 逻辑仍然保留，但它的职责应降级为最后一道 guardrail，而不是主状态修复器。
+- 当前 lease 仍由本 turn 持有。
+- `turn_id` 与当前 handle 匹配。
+- 当前 top-level turn 尚未 terminal。
+- ctx 未因 stop / timeout 取消。
 
-直接落点：
-[internal/session/store_adapter.go](/home/hoodee/fastclaw/internal/session/store_adapter.go), [internal/session/manager.go](/home/hoodee/fastclaw/internal/session/manager.go), [internal/provider/openai.go](/home/hoodee/fastclaw/internal/provider/openai.go), [internal/provider/anthropic.go](/home/hoodee/fastclaw/internal/provider/anthropic.go)
+terminal claim 成功后：
 
-### 2.4 一次性修复历史脏 session
+- writer 进入 immutable 状态。
+- assistant/tool/event late write 返回 `ErrTurnClosed`。
+- 记录 `stale_turn_write_rejected_total` 和结构化日志。
 
-新代码上线并不能自动修复已经中毒的历史 session，因此必须补一轮 repair / backfill。
+### 6.2 必须迁移的写路径
 
-建议增加一个 repair job：
+迁移范围不能只覆盖 happy path。以下路径都必须纳入 audit：
 
-- 扫描 `sessions.messages` 与 `session_messages`
-- 识别以下坏形态：
-  - `assistant(tool_calls) -> user`
-  - `assistant(error/terminal) -> tool`
-  - terminal 后继续 append
-  - duplicate terminal
-  - tool 无法找到同 turn 的 parent assistant
-- 对新 schema 下的数据，按 `turn_id` 重建合法 projection
-- 对旧 schema 下的数据，按启发式回填 `turn_id`
-- 无法自动修的 session 标记为 `corrupted/quarantined`，避免继续发给 LLM
+- user append：non-stream、stream start、gateway/API 入口。
+- assistant append：普通最终回复、stream 收口、forced final delivery。
+- tool append：正常 tool result、tool error、synthetic/orphan padding。
+- terminal append：stop、timeout、panic recovery、iteration cap、forced final failure。
+- event emit：`turn_terminated`、`done`、tool progress、sub-agent progress。
+- buffer flush：`flushLeftoverSteer`。
+- post-turn cleanup：defer/finalizer、panic helper、清理 goroutine。
 
-这一步不是“锦上添花”，而是这次事故的必要收尾。否则像 `s-1781273863009-h2tgsd` 这样的 session 仍会持续 400。
+验收要求：
 
-### 3. 保留“浏览器断开不取消”，但显式 Stop 必须取消
+- 新在线主路径不再直接绕过 `TurnWriter` 调用 `sess.Append`、`AppendSessionMessage` 或 `AppendSessionEvent`。
+- repair job 可以直接写 store，但必须标记来源，不复用在线 turn writer。
 
-现在 [internal/setup/handlers.go](/home/hoodee/fastclaw/internal/setup/handlers.go:1109) 的 `WithoutCancel` 逻辑本身没错，它解决的是刷新、关页、网络抖动不应白白浪费一次已付费 LLM 调用。
+### 6.3 ProjectionBuilder
 
-不要把这条逻辑删掉。正确做法是：
+LLM replay 必须从 durable truth 构造 validated projection。
 
-- 浏览器断开：继续保留 detached turn。
-- 用户显式点 Stop：通过新的 stop 控制面触发服务端 cancel。
+projection 至少保证：
 
-也就是说，“断连继续跑”和“显式 Stop 终止”要分开处理。
+- 不允许 projection fragment 以 `tool` 开头。
+- `assistant.tool_calls` 只接受同一 `turn_id` 内对应 tool result。
+- terminal 后 stale rows 不进入 projection。
+- malformed turn 可以截断、repair 或整 turn quarantine。
+- provider sanitize 保留为最后 guardrail，而不是主修复器。
 
-### 4. 给 turn termination 新增标准 reason：`user_cancelled`
+## 7. Sub-agent / `delegate_task` 设计
 
-不要再造一套 stop event。直接复用现有 `turn_terminated`。
+### 7.1 边界定义
 
-在 [internal/agent/events.go](/home/hoodee/fastclaw/internal/agent/events.go:18) 增加：
+`delegate_task` / sub-agent 是 parent top-level turn 内的子运行，不是新的 top-level turn。
 
-- `TurnTerminationReasonUserCancelled = "user_cancelled"`
+语义：
 
-在终止路径里继续复用 [internal/agent/event_hub.go](/home/hoodee/fastclaw/internal/agent/event_hub.go:132) 的 `TryClaimTopLevelTurnTermination()`，避免 stop、timeout、panic recovery 竞争时重复写 terminal event。
+- sub-agent 不 acquire `session_turn_leases`。
+- sub-agent 不直接写 `session_messages`。
+- sub-agent 私有 messages 只存在于 sub-agent loop 内。
+- sub-agent 可以 emit parent session event，但必须带 scope。
+- sub-agent terminal 不 claim parent top-level terminal。
 
-这会天然打通：
+### 7.2 Event scope
 
-- SSE
-- `session_events`
-- 历史回放
-- 前端 termination notice
+sub-agent event 写入建议：
 
-### 5. `/api/chat/stream` 入口增加 active-turn 准入保护
+- `turn_id = parent_turn_id`
+- `event_scope = "subagent"`
+- `parent_turn_id`
+- `subagent_run_id`
 
-在真正启动 agent goroutine 之前先尝试 acquire session turn lease。
+前端和 replay 规则：
 
-语义建议：
+- `event_scope=top_level` 的 terminal 才能驱动主输入框进入 `idle`。
+- `event_scope=subagent` 的 terminal 只能更新子任务状态。
+- sub-agent timeout/error/loop/cap 不能 release parent lease。
 
-- 成功 acquire：正常开始 turn
-- 已有活跃 turn：返回 `409 turn_active`
+### 7.3 Sandbox interrupted 传播
 
-这样可以彻底挡住“web 点了 Stop，但后台还没停，用户又发了第二条”的并发重入问题。
+sub-agent 继承 parent 的 workspace/session/sandbox scope。若 sub-agent 内 sandbox tool 因 cancel/timeout 被打断：
 
-这一步非常关键，因为当前前端本地把 `sending=false` 后，实际上后端 turn 还在跑。
+- 设置 parent turn 的 `sandboxInterrupted=true`。
+- sub-agent run 可以结束为 failure/timeout。
+- parent top-level turn 最终 terminal 后统一执行 sandbox recycle。
 
-直接落点：
-[internal/setup/handlers.go](/home/hoodee/fastclaw/internal/setup/handlers.go:1055), [internal/agent/loop.go](/home/hoodee/fastclaw/internal/agent/loop.go:1988)
+## 8. Termination 与 Sandbox 回收
 
-### 6. 新增服务端 stop API，前端只调用它，不再把本地 abort 当“停止成功”
+### 8.1 标准 termination reason
 
-建议新增：
+建议扩展并统一使用：
 
-- `POST /api/chat/stop`
+- `user_cancelled`
+- `context_timeout`
+- `iteration_cap`
+- `panic_recovered`
+- `model_error`
+- `completed`
 
-请求体：
+`user_cancelled` 直接复用现有 `turn_terminated` 事件模型，不另造 stop event。
 
-- `agentId`
-- `sessionId`
+### 8.2 Stop / timeout / cap 的区别
 
-返回建议：
+`user_cancelled`：
 
-- `202 accepted`：已标记 stopping
-- `409 no_active_turn`：当前没有活跃 turn
-- `404/401`：沿用现有权限语义
+- 用户显式 Stop。
+- 服务端 cancel 当前 turn。
+- 默认回收 sandbox。
 
-前端改法：
+`context_timeout`：
 
-- `handleStop` 不再只做 `abort?.abort()`，[chat-screen.tsx:1193](/home/hoodee/fastclaw/web/src/components/chat-screen.tsx:1193)
-- 改为先请求 `/api/chat/stop`
-- 收到 `202` 后，把 UI 状态从 `sending` 切到 `stopping`
-- 继续依赖 subscribe SSE 等待 `turn_terminated(user_cancelled)` / `done`
-- **不要**本地追加 `(Stopped)`，也不要本地把 tool result 改成 `(stopped)`
+- 服务端 timeout 触发。
+- 如果发生在 sandbox exec 中，可能留下半安装、锁文件或后台残留。
+- 默认回收 sandbox。
 
-这能消掉现在最误导人的 UI 假象。
+`iteration_cap`：
 
-### 7. 前端状态从布尔 `sending` 升级为小状态机
+- 达到 tool call 轮次上限。
+- 当前行为是停止继续工具调用，进入 forced final delivery。
+- 通常不是打断正在执行的工具。
+- 默认不强制回收 sandbox，除非产品决定“所有非 completed 都冷启动”。
 
-当前只有 `sending: boolean` 不够，至少应拆成：
+特殊边界：
+
+- 如果达到 `iteration_cap` 后 forced final delivery 又超时，最终 reason 应是 `context_timeout`。
+- `iteration_cap` 表示工具预算耗尽后成功收口。
+- `context_timeout` 表示连收口也未在时限内完成。
+
+### 8.3 Sandbox recycle policy
+
+最低策略：
+
+- `user_cancelled` 后 release sandbox。
+- `context_timeout` 后 release sandbox。
+- sub-agent interrupted 后，在 parent terminal 时 release sandbox。
+- `iteration_cap` 默认不 release，除非 `sandboxInterrupted=true`。
+
+落点：
+
+- [internal/sandbox/docker_executor.go](/home/hoodee/fastclaw/internal/sandbox/docker_executor.go:47)
+- [internal/sandbox/docker_executor.go](/home/hoodee/fastclaw/internal/sandbox/docker_executor.go:56)
+
+## 9. 前端与 IM 行为
+
+### 9.1 Web 前端状态机
+
+前端不能继续只用 `sending: boolean`。建议改为：
 
 - `idle`
 - `running`
 - `stopping`
 
-规则建议：
+状态规则：
 
-- `running` 时显示 Stop
-- `stopping` 时仍禁用输入框和发送按钮，但按钮呈“停止中”态
-- 只有收到服务端 terminal event 后，才回到 `idle`
+- `running` 显示 Stop。
+- 点击 Stop 后调用 `POST /api/chat/stop`。
+- 收到 `202 accepted` 后进入 `stopping`。
+- `stopping` 期间禁用输入和发送。
+- 只有收到 top-level `turn_terminated` / `done` 后回到 `idle`。
+- 不再本地插入 `(Stopped)`，也不本地伪造 tool result。
 
-这样就不会再出现：
+### 9.2 页面刷新与恢复
 
-- UI 以为已经停了
-- 实际后端还在跑
-- 用户又发起新 turn
+刷新页面或重新进入 session 时，前端要能恢复 active-turn 状态。
 
-直接落点：
-[web/src/components/chat-screen.tsx](/home/hoodee/fastclaw/web/src/components/chat-screen.tsx:1100), [web/src/hooks/useChatStream.ts](/home/hoodee/fastclaw/web/src/hooks/useChatStream.ts:401), [web/src/lib/turn-termination.ts](/home/hoodee/fastclaw/web/src/lib/turn-termination.ts:26)
+可选实现：
 
-### 8. 刷新页面 / 重新进入 session 时，要能恢复 active-turn 状态
+- session list / history 接口返回 `hasActiveTurn` 和 `activeTurnStatus`。
+- 或新增 `GET /api/chat/turn-status`。
 
-这是 web 端体验完整性的关键补丁。否则刷新后前端会丢掉“这个 turn 仍在运行”的上下文。
+### 9.3 IM `/stop`
 
-两种实现都可以，推荐二选一：
+IM channel 的 stop 不能走普通消息队列。
 
-- 在 session list / history 接口里带 `hasActiveTurn`、`activeTurnStatus`
-- 或新增一个 `GET /api/chat/turn-status`
+正确路径：
 
-当前 web 页面只有 `web` channel 可编辑，[chat-screen.tsx:189](/home/hoodee/fastclaw/web/src/components/chat-screen.tsx:189)，所以这一步先服务于 web 即可；后端实现仍然按通用 session 做。
+1. 在 gateway routing 层识别 `/stop`。
+2. 在 `trySteer` 和 `taskQueue.Submit` 之前拦截。
+3. 调用同一个 stop service。
+4. active turn 时立即 ack，例如 “Stopping current turn...”
+5. 无 active turn 时返回 noop ack，例如 “No running turn.”
 
-### 9. sandbox 取消后必须主动回收，不能继续复用
+不要依赖 agent 内部 slash 分发，因为 slash 只有进入新 turn 后才会执行，那时已经太晚。
 
-这是后端 correctness 的第二个核心点。
+## 10. 历史数据修复
 
-当前 [internal/sandbox/docker_executor.go](/home/hoodee/fastclaw/internal/sandbox/docker_executor.go:47) 已经能在 ctx cancel 时 best-effort 杀掉容器内前台进程组，但它刻意保留 container 继续复用，[docker_executor.go:56](/home/hoodee/fastclaw/internal/sandbox/docker_executor.go:56)。
+新代码上线不能自动修复已中毒 session。必须提供 repair / backfill。
 
-对 `apt-get`/`dpkg`/`pip install` 这类场景，这个策略不够安全。最稳妥的整改是：
+### 10.1 检测规则
 
-- 任何 sandboxed `Exec` 只要因为 `ctx cancel` 或 `ctx timeout` 结束，就给当前 turn 打 `sandboxInterrupted=true`
-- turn 结束后，无论是 `user_cancelled` 还是 `context_timeout`，都执行 `sandboxPool.Release(agentID, projectID, sessionID)`
+检测以下坏形态：
 
-这样有三个好处：
+- `assistant(tool_calls) -> user`
+- `assistant(error/terminal) -> tool`
+- terminal 后继续 append
+- duplicate terminal
+- tool 找不到同 turn parent assistant
+- projection 以 `tool` 开头
 
-- 清掉包管理器锁和半安装状态
-- 清掉通过 `tmux`/daemon 化残留的后台进程
-- 下一个 turn 一定拿到干净 sandbox
+### 10.2 修复策略
 
-这一步比做命令黑名单/包管理器特判更正确，也更容易保证边界完整。
+策略：
 
-### 9.1 补充：turn 超时 / tool call 轮次上限的当前行为
+- 新 schema 数据按 `turn_id` 重建合法 projection。
+- 旧 schema 数据按启发式回填 `turn_id`。
+- 可修复 session 重建 projection。
+- 不可修复 session 标记 `corrupted/quarantined`。
+- repair 首先 dry-run，确认样本后再 mutating repair。
 
-这两类终止路径需要和“用户点击 Stop”分开看。它们当前都会让 turn 结束，但 sandbox 回收语义并不完整。
+这一步对 session `s-1781273863009-h2tgsd` 这类历史脏数据是必要收尾。否则即使新代码正确，旧 session 仍可能继续 400。
 
-#### A. turn 超时
+## 11. Rollout 与 Feature Flags
 
-当前代码里有几层 timeout：
+### 11.1 灰度顺序
 
-- web `/api/chat/stream` 的 detached turn 上限是 45 分钟。
-- IM / gateway `taskQueue` 默认是 5 分钟。
-- `exec` 工具本身默认还有 120 秒工具级 timeout。
+1. Additive schema migration：新增 lease 表、`turn_id`、event scope、索引。
+2. Dual-write：新 turn 写 `turn_id`，读路径仍使用旧 projection。
+3. Shadow projection：后台构造 validated projection，与 `sessions.messages` 做 diff。
+4. Repair dry-run：只输出统计和样本，不改数据。
+5. Gate warn-only：接入所有 top-level 入口，但先只记录 would-block。
+6. Enforce turn lease：开启 active-turn 阻断。
+7. Enforce writer：terminal 后拒绝 late write。
+8. Projection read switch：LLM replay 切到 validated projection。
+9. Repair mutation：开启可控修复和 quarantine。
+10. Strict turn_id：新写路径强制非空 `turn_id`。
 
-现状结论：
+### 11.2 Feature flags
 
-- **会正常 stop 吗？**
-  - 大体上会。turn ctx 到期后，会进入 `context_timeout` 终止路径，写入 `turn_terminated` 和 `done`。
-  - 如果超时发生在 sandbox `exec` 期间，sandbox 执行链会收到 ctx cancel，Docker executor 会 best-effort 杀掉容器内当前前台进程组。
-  - 如果超时发生在 LLM 调用、流式输出或非 exec 阶段，则不会有容器内进程需要 kill，但 turn 仍会以 `context_timeout` 结束。
+建议 flags：
 
-- **sandbox 会回收吗？**
-  - **不会立即回收。**
-  - 当前没有“turn 因 timeout 结束就 `sandboxPool.Release(...)`”的逻辑。
-  - sandbox 只会在会话迁移/删除，或者后续 idle eviction 时被动回收。
+- `chat.stop_v2_enabled`
+- `chat.turn_lease_enabled`
+- `chat.turn_lease_enforce`
+- `chat.turn_writer_enforce`
+- `chat.projection_shadow_enabled`
+- `chat.projection_read_enabled`
+- `chat.repair_dry_run_enabled`
+- `chat.repair_mutation_enabled`
+- `chat.subagent_event_scope_enabled`
 
-- **会有和 Stop 一样的问题吗？**
-  - **不会有 web Stop 的“前端假停、后端继续跑”问题。** timeout 是服务端真实取消。
-  - **会有“中断中的安装/变更把 sandbox 留脏”的问题。**
-    - 如果 timeout 打在 `apt-get` / `dpkg` / `pip install` / `npm install` 这类命令执行中，虽然前台进程会被杀，但 container 继续复用，仍可能留下锁文件、半安装状态、损坏 cache、后台残留进程。
-  - 如果 timeout 发生时没有正在跑 exec，则不会产生“中断中的包管理器脏状态”，但 sandbox 仍不会被立即回收。
+### 11.3 回滚原则
 
-#### B. 超出 tool call 轮次上限（`maxToolIterations`）
+- store migration 只新增表/列，避免破坏旧路径。
+- projection read switch 独立开关，出问题可退回旧读路径。
+- repair mutation 独立开关，误修风险出现时立即关闭。
+- IM `/stop` 独立开关，不影响 web P0。
+- turn lease enforce 可短期退回 warn-only，但保留指标。
 
-当前不是“硬取消”，而是“停止继续调用工具，并强制做最后一次无工具总结”。
+## 12. 观测与告警
 
-现状结论：
-
-- **会正常 stop 吗？**
-  - 会。达到 `maxToolIterations` 后，主循环不会再进入下一轮工具调用，而是转入 forced final delivery：
-    - 追加一个禁止继续调工具的 nudge
-    - 再做一次纯总结型 LLM 调用
-    - 最终写入 `iteration_cap` 的 termination metadata / event
-  - 这是一条**正常收口路径**，不是中途打断执行中的工具。
-
-- **sandbox 会回收吗？**
-  - **不会立即回收。**
-  - 当前这条路径也没有显式 `sandboxPool.Release(...)`。
-  - sandbox 仍然保留给后续 turn 复用，或者等待 idle eviction。
-
-- **会有和 Stop / timeout 一样的问题吗？**
-  - **不会有“前端假停、后端继续跑”的问题。**
-  - **通常不会有“中断中的安装导致半脏状态”的问题。**
-    - 因为 iteration cap 发生在一个完整 tool round 结束之后，不是在某个 exec 还跑着的时候把它掐断。
-  - 但它仍然会保留之前轮次中**已经成功执行**的环境变更。例如前几轮已经成功 `apt-get install`，这些变更会继续留在 sandbox 里供后续 turn 复用。这是当前设计的既有行为，不是 timeout/cancel 特有问题。
-
-#### C. 一个需要特别说明的边界
-
-如果 turn 先达到 `maxToolIterations`，然后进入 forced final delivery，但**最后这次总结型 LLM 调用本身又超时了**，那么终止原因会落到 `context_timeout`，而不是 `iteration_cap`。
-
-也就是说：
-
-- `iteration_cap` 表示“工具轮次预算耗尽后，最终总结成功收口”。
-- `context_timeout` 表示“连最后的总结收口也没在时限内完成”。
-
-#### D. 对整改方案的影响
-
-这部分会直接影响回收策略设计：
-
-- `user_cancelled` 和 `context_timeout` 都应视为**异常终止**，默认回收当前 session sandbox。
-- 纯 `iteration_cap` 不一定要强制回收，因为它本身不是中断中的工具执行；但如果产品目标是“所有非成功收口 turn 一律冷启动下个 sandbox”，也可以把它纳入统一回收策略。
-- 最低限度，必须先保证：
-  - timeout / cancel 后立即回收
-  - iteration cap 至少不会再继续发新 tool call
-  - web / IM / 多副本下终止语义一致
-
-### 10. IM channel 的 stop 必须在 gateway 路由层拦截，不能走普通 slash / queue
-
-这是 Feishu / WeChat 侧最容易做错的地方。
-
-现在线路是：
-
-- 先 `trySteer`
-- 否则 `taskQueue.Submit`
-
-如果用户发 `/stop` 也走这条路，它要么被 steer 成普通用户消息，要么排队等当前 turn 结束，完全起不到停止作用。
-
-正确做法是：
-
-- 在 [internal/gateway/routing.go](/home/hoodee/fastclaw/internal/gateway/routing.go:200) 这层识别保留控制命令，比如 `/stop`
-- **在 `trySteer` 和 `taskQueue.Submit` 之前** 直接调用同一个 stop service
-- 成功时立刻回一条 ack，例如 “Stopping current turn…”
-- 没有活跃 turn 时回 “No running turn.”
-
-不要指望现有 [internal/agent/slash.go](/home/hoodee/fastclaw/internal/agent/slash.go:26) 里的 slash 分发，因为它只有在新 turn 真正进入 `HandleMessage` 之后才会执行，那时已经太晚了。
-
-### 11. IM channel 的能力边界要明确
-
-对 Feishu / WeChat / Telegram / Discord 这类直接 IM 入站：
-
-- 它们不会有 web 那种“浏览器 abort 但后端继续跑”的假停问题
-- 但它们会有“如何提供真正 stop 控制”的问题
-- 还会共享“被中断的 sandbox 可能污染后续 turn”的问题
-
-所以建议分两层做：
-
-- **P0**：统一支持文本控制命令 `/stop`
-- **P1**：对支持 callback/button 的平台再补 UI 按钮，Telegram/Discord 可以后加，WeChat/Feishu 不强求
-
-### 12. 观测与告警必须补齐
-
-至少加这些指标/日志：
+至少增加以下指标：
 
 - `active_turn_count`
 - `stop_request_total`
 - `stop_request_accepted_total`
 - `stop_request_noop_total`
 - `turn_cancel_latency_ms`
-- `sandbox_recycle_after_cancel_total`
 - `turn_active_409_total`
 - `stale_turn_lease_takeover_total`
 - `stale_turn_write_rejected_total`
+- `sandbox_recycle_after_cancel_total`
+- `projection_rebuild_total`
+- `projection_shadow_diff_total`
+- `orphan_tool_fragment_detected_total`
 - `dirty_session_repaired_total`
 - `dirty_session_quarantined_total`
-- `projection_rebuild_total`
-- `orphan_tool_fragment_detected_total`
+- `event_append_retry_total`
+- `event_append_failed_total`
+- `subagent_terminal_seen_total`
+- `subagent_terminal_misclassified_total`
 
-否则上线后你很难判断 stop 是否真的生效，还是只是 UI 看起来没问题。
+没有这些指标，上线后无法判断 stop 是真正生效，还是 UI 看起来正常但后端仍在污染 session。
 
-## 建议的实施顺序
+## 13. 验收标准
 
-1. 先做存储层 `session_turn_leases` + `turn_id` schema。
-2. 再做 turn controller + `TurnWriter` + validated projection builder。
-3. 接着做 `/api/chat/stream` 准入保护和 `/api/chat/stop`。
-4. 然后做历史脏 session repair / backfill。
-5. 再改 web 前端状态机，去掉本地假 `(Stopped)`。
-6. 然后做 sandbox interrupted 后的 `Release()` 回收。
-7. 最后做 gateway 层 `/stop` 拦截，覆盖 Feishu / WeChat / Telegram 等 direct IM。
+### 13.1 Backend
 
-## 验收标准
+- web/API/gateway 任一入口都不能绕过 active-turn lease。
+- 同一 session 并发创建 top-level turn 时，只有一个成功。
+- stop 请求打到非持有实例，也能在 heartbeat 周期内 cancel。
+- terminal 后 late `tool_result` 被拒绝，不污染 `session_messages`。
+- `TurnWriter` 覆盖 user/assistant/tool/terminal/orphan/steer/forced-final/post-turn 写路径。
+- projection 不包含 dangling tool。
+- compaction / `ReplaceMessages` 只更新 cache，不改 durable truth。
+- `session_events` 并发 append 有 retry 或明确降级错误。
+- sub-agent terminal 不关闭 parent top-level turn。
+- sub-agent cancel/timeout 能让 parent turn 标记 `sandboxInterrupted=true`。
+- `user_cancelled` / `context_timeout` 后 sandbox 被 release。
+- repair/backfill 能修复已知脏 session，无法修复的 session 被 quarantine。
 
-1. web 点击 Stop 时，当前 turn 一定收到服务端 `user_cancelled`，而不是只有前端中断。
-2. Stop 后直到收到 terminal event 前，同一 session 不能再发第二个 top-level turn。
-3. terminal 之后旧 goroutine 的晚到 `tool_result` 不会再落入 session。
-4. 发给 LLM 的下一次 replay 中，不会出现 `tool` 缺失同 turn parent `assistant.tool_calls` 的情况。
-5. `apt-get` 被 stop/timeout 打断后，下一轮一定是全新 sandbox，不会继承 `dpkg` 锁或半安装状态。
-6. `/stop` 在 Feishu/WeChat 等 direct IM 中不会排队到当前 turn 后面，而是能立即触发取消。
-7. 多副本部署下，stop 请求打到非执行副本也能在 lease heartbeat 周期内生效。
-8. 同一 turn 不会同时出现 `user_cancelled` 和 `context_timeout` 两个 terminal event。
-9. 已知脏 session 能被自动 repair，无法 repair 的会被 quarantine，而不是继续 400。
+### 13.2 Frontend
 
-## 涉及文件范围
+- 点击 Stop 后进入 `stopping`。
+- `stopping` 期间不能发送新消息。
+- 只有 top-level terminal / done 能让主输入框回到 `idle`。
+- 刷新页面后能恢复 active-turn 状态。
+- 不再本地插入 `(Stopped)` 伪消息。
+- sub-agent terminal 不会让主输入框错误进入 `idle`。
 
-主要会落在这些位置：
-[internal/store/database.go](/home/hoodee/fastclaw/internal/store/database.go), [internal/store/store.go](/home/hoodee/fastclaw/internal/store/store.go), [internal/setup/server.go](/home/hoodee/fastclaw/internal/setup/server.go), [internal/setup/handlers.go](/home/hoodee/fastclaw/internal/setup/handlers.go), [internal/agent/loop.go](/home/hoodee/fastclaw/internal/agent/loop.go), [internal/agent/events.go](/home/hoodee/fastclaw/internal/agent/events.go), [internal/agent/event_hub.go](/home/hoodee/fastclaw/internal/agent/event_hub.go), [internal/session/manager.go](/home/hoodee/fastclaw/internal/session/manager.go), [internal/session/store_adapter.go](/home/hoodee/fastclaw/internal/session/store_adapter.go), [internal/provider/openai.go](/home/hoodee/fastclaw/internal/provider/openai.go), [internal/provider/anthropic.go](/home/hoodee/fastclaw/internal/provider/anthropic.go), [internal/sandbox/docker_executor.go](/home/hoodee/fastclaw/internal/sandbox/docker_executor.go), [internal/gateway/routing.go](/home/hoodee/fastclaw/internal/gateway/routing.go), [web/src/components/chat-screen.tsx](/home/hoodee/fastclaw/web/src/components/chat-screen.tsx), [web/src/hooks/useChatStream.ts](/home/hoodee/fastclaw/web/src/hooks/useChatStream.ts), [web/src/lib/turn-termination.ts](/home/hoodee/fastclaw/web/src/lib/turn-termination.ts)
+### 13.3 IM
 
-## 13. WBS 与推进计划
+- direct IM `/stop` 不进入普通消息队列。
+- active turn 时 `/stop` 立即触发 cancel。
+- 无 active turn 时返回 noop ack。
+- IM 普通消息不能绕过 session-level active-turn lease。
 
-### 13.1 规划前提
+## 14. WBS 与推进计划
 
-以下 WBS 和排期基于这组假设：
+### 14.1 规划前提
 
-- 人力配置：`2 Backend + 1 Frontend + 1 QA/测试兼职 + 1 产品/架构 reviewer`
-- 发布策略：先交付 **Web P0**，再补 **IM P1**
-- 发布策略补充：**Web P0 必须同时带上 turn 一致性修复**，不能只上 stop API 而不做 `turn_id` / stale write gate
-- 风险偏好：优先保证 stop/cancel 的 correctness，其次才是交互细节
-- 代码组织：尽量复用现有 `channel_leases`、`turn_terminated`、`LifecyclePool.Release()` 机制，不引入新中间件
-- 历史兼容：允许旧 session 短期内存在空 `turn_id`，但必须提供 repair/backfill 路径
+- 人力：`2 Backend + 1 Frontend + 1 QA/测试兼职 + 1 产品/架构 reviewer`
+- 发布策略：P0 先覆盖 web stop + turn 一致性 + sandbox 回收；P1 覆盖 IM `/stop`
+- 技术策略：复用现有 `channel_leases` 思路、`turn_terminated`、`LifecyclePool.Release()`
+- 数据策略：允许旧数据短期空 `turn_id`，但必须提供 repair/backfill
+- 风险策略：优先 correctness，再优化交互体验
 
-如果实际人力少于上述配置，建议保持 WBS 不变，只拉长排期，不要压缩测试和灰度环节。
+### 14.2 工作包
 
-### 13.2 分阶段交付策略
-
-建议拆成两个可上线阶段：
-
-- **P0: Web 真正 Stop + turn 一致性修复 + sandbox 及时回收**
-  - 解决当前最严重的 correctness 问题
-  - 覆盖 web channel
-  - 建立 stop 的统一控制面
-  - 引入 `turn_id`、stale write gate、validated projection
-- **P1: IM `/stop` + 跨 channel 统一终止控制**
-  - 覆盖 Feishu / WeChat / Telegram / Discord 等 direct IM
-  - 在 gateway 路由层补控制命令拦截
-
-这样做的原因很直接：web 的 Stop 问题当前最紧迫，而 IM 的 stop 入口是增量能力，不应阻塞 P0 上线。
-
-### 13.3 WBS 详细拆解
-
-| WBS ID | 工作包 | 关键任务 | 主要交付物 | Owner | 估算 |
+| WBS ID | 工作包 | 关键任务 | 交付物 | Owner | 估算 |
 | --- | --- | --- | --- | --- | --- |
-| W0.1 | 范围冻结 | 确认 P0/P1 范围、回收策略、API 语义 | 设计冻结记录 | Backend Lead | 0.5d |
-| W0.2 | 技术对齐 | 明确 `holder_id` 复用方式、实例 ID 来源、lease TTL/heartbeat 周期 | 技术决策清单 | Backend Lead | 0.5d |
-| W1.1 | Store Schema | 新增 `session_turn_leases` 表、索引、迁移脚本 | DB migration | Backend | 1d |
-| W1.2 | Store Interface | 新增 acquire/renew/request_stop/get/release 接口 | store interface 变更 | Backend | 0.5d |
-| W1.3 | DB 实现 | Postgres/SQLite 双实现、冲突语义与 TTL 续租 | DBStore implementation | Backend | 1.5d |
-| W1.4 | Store Tests | 竞争 acquire、stop 标记、lease 过期接管测试 | store 单测 | Backend | 1d |
-| W1.5 | TurnID Schema | `session_messages/session_events` 增加 `turn_id`、索引、兼容迁移 | message/event schema | Backend | 1d |
-| W2.1 | Turn Controller Core | turn 生命周期、in-memory cancel registry、turn_id 管理 | turn controller | Backend | 1d |
-| W2.2 | Heartbeat & Poll | 续租 goroutine、stop_requested 轮询、掉租处理 | heartbeat module | Backend | 1d |
-| W2.3 | Termination Guard | 统一 finish/release，接 `TryClaimTopLevelTurnTermination` | 终止收口逻辑 | Backend | 0.5d |
-| W2.4 | Controller Tests | 本实例 stop、跨实例 stop、掉租、重复 finish | controller 单测 | Backend | 1d |
-| W2.5 | Turn Writer | 收口 `sess.Append` / `emitEvent`，terminal 后拒绝晚到写入 | writer/gate | Backend | 1d |
-| W2.6 | Projection Builder | 从 durable truth 重建 validated projection，重写 `sessions.messages` cache | projection builder | Backend | 1d |
-| W3.1 | Stream Acquire Gate | `/api/chat/stream` 开始前 acquire lease，活跃 turn 返回 `409` | stream handler 改造 | Backend | 1d |
-| W3.2 | Stop API | 新增 `POST /api/chat/stop`，鉴权、请求体验证、返回码约定 | stop handler | Backend | 1d |
-| W3.3 | Turn Status API | 新增 `GET /api/chat/turn-status` 或扩展 history/session list | status API | Backend | 0.5d |
-| W3.4 | Handler Tests | 409、202、无活跃 turn、跨实例 stop 模拟 | handler 单测 | Backend | 1d |
-| W3.5 | Repair / Backfill | 历史脏 session 检测、repair、quarantine、回填 `turn_id` | repair job | Backend | 1d |
-| W4.1 | 终止原因扩展 | 新增 `user_cancelled`，前后端 termination metadata 对齐 | reason 扩展 | Backend + Frontend | 0.5d |
-| W4.2 | Agent Loop 接入 | turn start/finish 钩子、ctx cancel 传播、done 事件对齐 | loop integration | Backend | 1d |
-| W4.3 | Timeout/Cap 归一 | timeout、iteration cap、panic recovery 和 stop 的统一终止语义 | 终止语义收敛 | Backend | 1d |
-| W4.4 | Late-Write Rejection | 旧 goroutine terminal 后继续写入的拒绝逻辑 | stale write rejection | Backend | 0.5d |
-| W4.5 | Loop Tests | stop、timeout、iteration cap、双终止竞争、late write 测试 | loop 单测 | Backend | 1.5d |
-| W5.1 | Interrupted 标记 | sandbox exec 因 ctx cancel/timeout 退出时打 `sandboxInterrupted` | interrupted signal | Backend | 0.5d |
-| W5.2 | Recycle Policy | `user_cancelled` / `context_timeout` 后 `sandboxPool.Release(...)` | recycle hook | Backend | 1d |
-| W5.3 | Backend-Specific Checks | Docker/E2B/Boxlite 的回收行为核验 | backend 校验记录 | Backend | 1d |
-| W5.4 | Sandbox Tests | 中断中的 exec、包管理器脏状态、release 后重建 | sandbox 测试 | Backend | 1d |
-| W6.1 | Frontend API Client | 新增 `stopChat`、`getTurnStatus` 调用 | web API client | Frontend | 0.5d |
-| W6.2 | 状态机改造 | `idle/running/stopping`、按钮与输入框禁用规则 | chat store/state 更新 | Frontend | 1d |
-| W6.3 | 停止 UI 收口 | 去掉本地 `(Stopped)` 伪消息，改为等待服务端 terminal event | stop UX 修正 | Frontend | 0.5d |
-| W6.4 | Session 恢复态 | 页面刷新/重新进入 session 时恢复 active-turn 状态 | hydration/status 恢复 | Frontend | 1d |
-| W6.5 | Frontend Tests | store、状态跳转、SSE stop 收口测试 | FE 单测 / 集成测 | Frontend | 1d |
-| W7.1 | Metrics & Logs | active turn、stop latency、409、sandbox recycle 指标 | metrics/logging | Backend | 0.5d |
-| W7.2 | Runbook | 排障手册、灰度观察项、回滚说明 | ops runbook | Backend + QA | 0.5d |
-| W8.1 | P0 联调 | web 端到端联调：stop、timeout、cap、刷新恢复 | 联调记录 | Backend + Frontend | 1d |
-| W8.2 | P0 验收 | 冒烟、回归、异常用例、灰度 checklist | 验收报告 | QA | 1d |
-| W9.1 | IM Stop Routing | gateway 层 `/stop` 拦截，绕过 `trySteer/Submit` | routing patch | Backend | 1d |
-| W9.2 | IM Ack | Feishu/WeChat 等 stop 回执文案与发送 | IM ack | Backend | 0.5d |
-| W9.3 | IM Tests | direct IM stop、无活跃 turn、与 active turn 竞争 | IM 测试 | Backend + QA | 1d |
-| W9.4 | Optional Buttons | Telegram/Discord callback/button 方案 | P1 optional UX | Backend | 1d |
+| W0.1 | 范围冻结 | 确认 P0/P1、回收策略、API 语义 | 设计冻结记录 | Backend Lead | 0.5d |
+| W0.2 | 技术决策 | `holder_id`、实例 ID、TTL、heartbeat、turn taxonomy | 决策清单 | Backend Lead | 0.5d |
+| W1.1 | Store Schema | `session_turn_leases`、`turn_id`、event scope、索引 | DB migration | Backend | 1d |
+| W1.2 | Store Interface | acquire/renew/request_stop/get/release | store interface | Backend | 0.5d |
+| W1.3 | DB 实现 | SQLite/Postgres 冲突语义、TTL、stop 标记 | DB implementation | Backend | 1.5d |
+| W1.4 | Event Sequence | event seq retry 或 sequence table | event reliability | Backend | 0.5d |
+| W1.5 | Store Tests | acquire 竞争、stop、lease 过期、event seq | store tests | Backend | 1d |
+| W2.1 | Turn Controller | start/stop/finish/status、cancel registry | controller | Backend | 1d |
+| W2.2 | Heartbeat | renew lease、poll stop、掉租处理 | heartbeat | Backend | 1d |
+| W2.3 | TurnWriter | 写入收口、terminal 后拒写 | writer | Backend | 1d |
+| W2.4 | Direct Write Audit | 清理直接 `sess.Append` 和 event append | migration audit | Backend | 0.5d |
+| W2.5 | ProjectionBuilder | durable truth 到 validated projection | projection | Backend | 1d |
+| W2.6 | Sub-agent Scope | `delegate_task` event scope、parent boundary | sub-agent boundary | Backend | 1d |
+| W3.1 | Top-level Gate | web/API/gateway/goal continuation 统一准入 | entrance gate | Backend | 1.5d |
+| W3.2 | Stop API | `POST /api/chat/stop`、鉴权、返回码 | stop handler | Backend | 1d |
+| W3.3 | Turn Status | status API 或扩展 history/session | status API | Backend | 0.5d |
+| W3.4 | Repair Job | dry-run、backfill、repair、quarantine | repair job | Backend | 1d |
+| W3.5 | Rollout Flags | lease/writer/projection/repair/subagent flags | flags | Backend | 0.5d |
+| W4.1 | Loop Integration | start/finish hooks、ctx cancel、done 对齐 | loop integration | Backend | 1d |
+| W4.2 | Termination | `user_cancelled`、timeout/cap/panic 统一收口 | termination | Backend | 1d |
+| W4.3 | Loop Tests | stop、timeout、cap、late write、sub-agent | loop tests | Backend | 1.5d |
+| W5.1 | Sandbox Interrupted | exec cancel/timeout 标记 interrupted | interrupted signal | Backend | 0.5d |
+| W5.2 | Recycle Policy | cancel/timeout/sub-agent interrupted 后 release | recycle hook | Backend | 1d |
+| W5.3 | Sandbox Tests | 包管理器锁、半安装、release 后重建 | sandbox tests | Backend | 1d |
+| W6.1 | Frontend API | stop/status API client | web client | Frontend | 0.5d |
+| W6.2 | 状态机 | `idle/running/stopping` | chat state | Frontend | 1d |
+| W6.3 | Stop UX | 去掉本地 `(Stopped)`，等待 terminal | UX fix | Frontend | 0.5d |
+| W6.4 | 恢复态 | 刷新/重进 session 恢复 active turn | hydration | Frontend | 1d |
+| W6.5 | FE Tests | 状态跳转、SSE terminal、sub-agent scope | FE tests | Frontend | 1d |
+| W7.1 | Metrics | stop、lease、writer、projection、sandbox 指标 | metrics | Backend | 0.5d |
+| W7.2 | Runbook | 灰度、回滚、排障、flag 依赖 | runbook | Backend + QA | 0.5d |
+| W8.1 | P0 联调 | web stop、timeout、cap、刷新、repair | 联调记录 | Team | 1d |
+| W8.2 | P0 验收 | 冒烟、回归、灰度 checklist | 验收报告 | QA | 1d |
+| W9.1 | IM Stop Routing | gateway `/stop` 拦截 | routing patch | Backend | 1d |
+| W9.2 | IM Ack | Feishu/WeChat/Telegram/Discord ack | IM ack | Backend | 0.5d |
+| W9.3 | IM Tests | active/noop/竞争/queue bypass | IM tests | Backend + QA | 1d |
 
-### 13.4 WBS 依赖关系
+### 14.3 依赖关系
 
-关键依赖如下：
-
-- `W1.*` 是整个方案的基础，没有 lease store 和 `turn_id` schema，就没有 authoritative stop 和 durable turn identity。
-- `W2.*` 依赖 `W1.*`，因为 turn controller 需要基于 lease 接口实现。
-- `W2.5 ~ W2.6` 依赖 `W1.5`，因为 writer/projection 要以 `turn_id` 为基础。
-- `W3.*` 依赖 `W2.*`，因为 stream/stop/status handler 都需要 controller 和 writer。
-- `W3.5` 依赖 `W1.5 + W2.6`，因为 repair/backfill 需要 turn-aware projection builder。
-- `W4.*` 依赖 `W2.* + W3.*`，因为 loop 需要接入 turn lifecycle、writer 和 stop 语义。
-- `W5.*` 依赖 `W4.*`，因为是否回收 sandbox 需要拿到标准化 termination reason。
-- `W6.*` 依赖 `W3.* + W4.1`，因为前端要调用 stop/status API，并识别 `user_cancelled`。
-- `W8.*` 依赖 `W3.* ~ W7.*` 完成，且必须包含 repair/backfill 完整跑通。
-- `W9.*` 依赖 `W2.* + W4.*`，因为 IM stop 应复用同一个 stop control plane。
+- `W1.*` 是基础，没有 schema 和 store interface 就没有 authoritative stop。
+- `W2.*` 依赖 `W1.*`，因为 controller、writer、projection 都依赖 `turn_id`。
+- `W3.*` 依赖 `W2.*`，入口和 stop API 要复用 controller。
+- `W4.*` 依赖 `W2.* + W3.*`，agent loop 需要接入生命周期和写入边界。
+- `W5.*` 依赖 `W4.*`，sandbox 回收需要标准 termination reason。
+- `W6.*` 依赖 `W3.* + W4.*`，前端依赖 stop/status API 和 terminal event。
+- `W8.*` 依赖 `W3.* ~ W7.*`，且必须包含 repair/backfill。
+- `W9.*` 依赖 `W2.* + W4.*`，IM stop 复用同一控制面。
 
 关键路径：
 
 `W1 -> W2 -> W3 -> W4 -> W5 -> W6 -> W8`
 
-这条路径决定 P0 何时可以进入灰度。
+### 14.4 推荐排期
 
-### 13.5 推荐推进节奏
+Week 1：
 
-以下是按 `2 Backend + 1 Frontend + 1 QA` 配置给出的推荐排期。总工期按 **3 周** 估算，其中第 3 周后半段用于灰度和问题回补。
+- Backend A：完成 `W1.1 ~ W1.5`
+- Backend B：完成 `W2.1 ~ W2.2`
+- Frontend：完成 API 契约和状态机设计
+- 里程碑：schema + store + controller skeleton 跑通
 
-#### Week 1
+Week 2：
 
-- Backend A
-  - 完成 `W1.1 ~ W1.5`
-  - 输出 lease schema、`turn_id` schema、store interface、DB 实现和单测
-- Backend B
-  - 并行完成 `W2.1 ~ W2.4`
-  - 初版 turn controller、heartbeat、cancel registry
-- Frontend
-  - 不开大改，先完成 API 契约对齐和状态机设计稿
-- 里程碑
-  - **M1：lease store + `turn_id` schema + turn controller skeleton 可本地跑通**
+- Backend A：完成 `W2.3 ~ W2.6` 和 `W3.1 ~ W3.3`
+- Backend B：完成 `W3.4 ~ W4.3`
+- Frontend：完成 `W6.1 ~ W6.3`
+- 里程碑：web stop + turn 一致性主链路打通
 
-#### Week 2
+Week 3 上半周：
 
-- Backend A
-  - 完成 `W2.5 ~ W2.6` 与 `W3.1 ~ W3.4`
-  - `TurnWriter`
-  - validated projection builder
-  - `/api/chat/stream` 409 gate
-  - `/api/chat/stop`
-  - `/api/chat/turn-status`
-- Backend B
-  - 完成 `W3.5` 与 `W4.1 ~ W4.5`
-  - 历史 session repair / backfill
-  - 接 `user_cancelled`
-  - 整理 timeout / iteration cap / panic recovery 的终止收口
-  - late write rejection
-- Frontend
-  - 完成 `W6.1 ~ W6.3`
-  - stop API client
-  - `idle/running/stopping` 状态机
-  - 去掉本地假 `(Stopped)`
-- 里程碑
-  - **M2：web Stop + turn 一致性修复打通，旧 goroutine 不再污染 session**
+- Backend：完成 `W5.*`、`W7.*`
+- Frontend：完成 `W6.4 ~ W6.5`
+- QA：开始 `W8.1`
+- 里程碑：P0 可提测
 
-#### Week 3 上半周
+Week 3 下半周：
 
-- Backend A
-  - 完成 `W5.1 ~ W5.4`
-  - 中断 exec 后 recycle sandbox
-- Backend B
-  - 完成 `W7.1 ~ W7.2`
-  - metrics、logs、runbook
-- Frontend
-  - 完成 `W6.4 ~ W6.5`
-  - session 刷新恢复 active-turn 状态
-- QA
-  - 开始 `W8.1`
-  - 联调 stop、timeout、iteration cap、刷新恢复、并发提交、repair/backfill
-- 里程碑
-  - **M3：P0 可提测**
+- QA：完成 `W8.2`
+- Backend/Frontend：修复提测问题
+- 可选并行：启动 `W9.*`
+- 里程碑：P0 灰度上线
 
-#### Week 3 下半周
+Week 4：
 
-- QA
-  - 完成 `W8.2`
-- Backend
-  - 修复提测问题
-- 可选并行
-  - 开始 `W9.1 ~ W9.3` 的 IM `/stop`
-- 里程碑
-  - **M4：P0 灰度上线**
+- 完成 IM `/stop`
+- 里程碑：P1 覆盖 direct IM stop
 
-#### Week 4（P1，可并入下个迭代）
+## 15. PR 拆分建议
 
-- Backend
-  - 完成 `W9.1 ~ W9.3`
-  - direct IM `/stop`
-- 可选
-  - `W9.4` Telegram/Discord callback/button
-- 里程碑
-  - **M5：P1 覆盖 IM stop**
+1. `PR-1`: schema + store interface + DB implementation + event seq reliability
+2. `PR-2`: turn controller + heartbeat + cancel registry
+3. `PR-3`: `TurnWriter` + direct write audit + late-write rejection
+4. `PR-4`: projection builder + `sessions.messages` cache rewrite
+5. `PR-5`: web/API/gateway top-level active-turn gate + stop/status API
+6. `PR-6`: termination reason + agent loop integration + loop tests
+7. `PR-7`: sub-agent event scope + parent turn boundary + interrupted propagation
+8. `PR-8`: repair/backfill + quarantine + metrics
+9. `PR-9`: sandbox recycle policy
+10. `PR-10`: web frontend stop state machine
+11. `PR-11`: gateway `/stop` for IM + runbook
 
-### 13.6 Issue / PR 拆分建议
+## 16. 风险与待决策项
 
-建议按下面的粒度拆 issue 和 PR，避免一个大分支同时改 store、loop、web、gateway：
+### 16.1 高风险
 
-1. `PR-1`：`session_turn_leases` + `turn_id` schema + store 接口 + DB 实现
-2. `PR-2`：turn controller + heartbeat + cancel registry
-3. `PR-3`：`TurnWriter` + stale write rejection + turn-aware `emitEvent`
-4. `PR-4`：validated projection builder + `sessions.messages` cache rewrite
-5. `PR-5`：`/api/chat/stream` active-turn gate + `/api/chat/stop` + `turn-status`
-6. `PR-6`：`user_cancelled` + agent loop termination integration + late-write tests
-7. `PR-7`：dirty-session repair/backfill + quarantine + metrics
-8. `PR-8`：sandbox interrupted recycle policy
-9. `PR-9`：web frontend stop 状态机 + stop/status API 接入
-10. `PR-10`：gateway `/stop` for IM + runbook/联调修复
+- active-turn gate 只覆盖 web，漏掉 API / gateway / goal continuation。
+- lease 语义实现不严谨，导致多副本双活 turn。
+- `TurnWriter` 漏掉 direct write path，late write 仍污染 session。
+- sub-agent terminal 被误判为 parent terminal。
+- projection builder 与旧 working-set 行为差异过大。
+- repair/backfill 误修历史 session。
+- sandbox recycle 误伤正常 completed turn。
 
-这样做的好处：
+### 16.2 中风险
 
-- review 面更清晰
-- 回滚粒度更小
-- 前后端能在中途并行
+- `session_events` seq 冲突只在高并发下暴露。
+- rollout flag 过多，需要 runbook 明确依赖关系。
+- IM `/stop` 命令与未来 slash/机器人命令体系冲突。
+- Boxlite / E2B / Docker recycle 语义不完全一致。
+- 少量 quarantined session 需要 UI 告知策略。
 
-### 13.7 测试与验收矩阵
+### 16.3 待决策项
 
-#### Backend 必测
+1. `turn_kind` taxonomy 是否固定为 `top_level`、`subagent`、`goal_continuation`。
+2. `iteration_cap` 是否默认 recycle sandbox。
+3. `turn-status` 独立接口还是并入 session/history。
+4. 旧 session 回填失败时 quarantine 还是只读降级。
+5. `session_events` 是否需要强 durable sequencing。
+6. web Stop 后是否允许立即 Retry。
+7. IM `/stop` 是否需要本地化别名。
+8. feature flag 命名和默认值。
 
-- 同一 session 两次并发 `/api/chat/stream`
-  - 第一次成功
-  - 第二次 `409 turn_active`
-- terminal 后旧 goroutine 晚到写入
-  - `tool_result` 被拒绝
-  - 不污染 `session_messages` / `sessions.messages`
-- web `Stop`
-  - 运行中 exec 被取消
-  - 收到 `turn_terminated(user_cancelled)` 和 `done`
-- projection 重建
-  - 下一轮发给 LLM 的 messages 不包含 dangling tool
-  - `sessions.messages` 能从 durable truth 重建
-- turn timeout
-  - 收到 `context_timeout`
-  - sandbox 被 release
-- iteration cap
-  - 不再继续 tool loop
-  - forced final delivery 生效
-  - 默认不误判为 `user_cancelled`
-- stop / timeout 竞争
-  - 只允许一个 terminal event
-- 多副本模拟
-  - stop 请求打到非持有实例
-  - heartbeat 周期内生效
-- repair/backfill
-  - 已知脏 session 被修复
-  - 无法修复的 session 被 quarantine，不再继续 400
+## 17. 推荐下一步
 
-#### Frontend 必测
+第一步不应该先改前端，也不应该继续加强 provider sanitize。应该先启动五个后端基础 issue：
 
-- 点击 Stop 后按钮进入 `stopping`
-- `stopping` 期间不能继续发新消息
-- 刷新页面后能恢复 turn 状态
-- session 切换回来后不会错误显示 `idle`
-- 不再插入本地 `(Stopped)` 假消息
+1. `session_turn_leases` + `turn_id` + event scope schema。
+2. turn controller + heartbeat + cancel registry。
+3. `TurnWriter` + direct write audit。
+4. validated projection builder + shadow diff。
+5. web/API/gateway top-level gate + stop API。
 
-#### IM 必测
-
-- direct IM `/stop` 不进入普通消息队列
-- active turn 时 `/stop` 立即触发取消
-- 无 active turn 时返回 noop ack
-
-### 13.8 灰度与回滚计划
-
-#### 灰度顺序
-
-1. 本地 + CI 单测全部通过
-2. dev 环境只开 web P0
-3. 小流量灰度真实 web session
-4. 观察 1 到 2 天后，再开全量 web
-5. 再进入 IM P1 灰度
-
-#### 重点观察项
-
-- `turn_active_409_total`
-- `stop_request_accepted_total / stop_request_noop_total`
-- `turn_cancel_latency_ms`
-- `sandbox_recycle_after_cancel_total`
-- `context_timeout` 比例是否异常上升
-- 是否出现 stuck active turn / orphan lease
-- `stale_turn_write_rejected_total`
-- `dirty_session_repaired_total / dirty_session_quarantined_total`
-
-#### 回滚策略
-
-- 保留旧前端 UI 兼容：即使 stop API 暂时回滚，前端仍能退回只 abort 的兼容模式
-- 后端 store migration 尽量只新增表/列，不动旧表主路径
-- IM `/stop` 路由单独 feature flag，出现问题可只关闭 IM stop，不影响 web P0
-- repair job 单独 feature flag，出现误修风险时可先停 repair、保留 writer/gate
-
-### 13.9 风险与阻塞项
-
-#### 高风险
-
-- 多副本 lease 语义实现不严谨，导致双活 turn
-- stop / timeout / panic recovery 竞争导致重复 terminal event
-- `turn_id` 回填启发式不稳，导致旧 session 被误分组
-- projection builder 与原 working-set 行为不一致，产生兼容回归
-- sandbox recycle 触发太早，误伤非异常收口 turn
-- 前端状态机切换不完整，出现 `stopping` 卡死
-
-#### 中风险
-
-- 历史 session/status 接口契约变更影响现有页面
-- repair/quarantine 后，少量历史 session 在 UI 上可能需要显示“已修复/已隔离”状态
-- IM `/stop` 文本命令与未来 slash/机器人命令体系冲突
-- Boxlite / E2B 的 recycle 行为与 Docker 不完全一致
-
-#### 需要提前确认的决策
-
-1. `iteration_cap` 是否也默认回收 sandbox
-2. `turn-status` 独立接口还是并入现有 session/history 接口
-3. `sessions.messages` 是否继续长期保留，还是逐步降级为纯 cache
-4. 旧 session `turn_id` 回填失败时是 quarantine 还是只读降级
-5. web 前端是否允许“Stop 后立即 Retry”
-6. IM `/stop` 的命令字是否统一为 `/stop`，是否需要本地化别名
-7. 是否需要 feature flag：`chat.stop_v2_enabled`
-
-### 13.10 推荐下一步
-
-如果按这个 WBS 执行，第一步不应该先改前端，而是先起四个后端 issue：
-
-1. `session_turn_leases` + `turn_id` schema + store 接口
-2. turn controller + heartbeat + cancel registry
-3. `TurnWriter` + late-write rejection + projection builder
-4. `/api/chat/stream` 409 gate + `/api/chat/stop`
-
-这四项完成后，整个方案的骨架才算稳定：它们不仅解决“怎么 stop”，还解决“stop 不干净时旧 goroutine 为什么还能把 session 写坏”。在这之前，只改前端或只改 provider sanitize 都不算真正收敛。
+这五项完成后，系统才具备真正的 turn lifecycle 骨架。之后再接入前端状态机、sandbox recycle、repair job 和 IM `/stop`，风险会更可控。
