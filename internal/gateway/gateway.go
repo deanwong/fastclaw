@@ -251,7 +251,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 	wsCfg := readWorkspaceStoreCfg(st, env)
 	archiveCfg := readSessionArchiveCfg(st, env)
 	slog.Info("workspace blob backend", "type", defaultStr(osCfg.Type, "local"))
-	slog.Info("workspace store backend", "type", defaultStr(wsCfg.Type, "catalog"))
+	slog.Info("workspace store backend", "type", defaultStr(wsCfg.Type, "directfs"))
 
 	// LLM token metering: SQLMeter UPSERTs into token_usage_daily on the
 	// same DB the Store opened, so admin reports survive restart. Falls

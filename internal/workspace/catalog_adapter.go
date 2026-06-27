@@ -349,14 +349,14 @@ func NewRuntimeFromConfig(
 ) (*WorkspaceRuntime, error) {
 	_ = ctx
 	switch strings.ToLower(strings.TrimSpace(cfg.Type)) {
-	case "", "catalog":
+	case "catalog":
 		blobStore, err := NewConfiguredBlobStore(objectStoreCfg, filepath.Join(homeDir, "blobs"))
 		if err != nil {
 			return nil, fmt.Errorf("open workspace blob store: %w", err)
 		}
 		materializedRoot := filepath.Join(homeDir, "workspace-materialized")
 		return NewRuntime(st, blobStore, materializedRoot)
-	case "directfs":
+	case "", "directfs":
 		if strings.TrimSpace(cfg.Root) == "" {
 			cfg.Root = filepath.Join(homeDir, "workspace-store")
 		}

@@ -71,9 +71,12 @@ func TestNewRuntimeFromConfigPhase1StoreSelection(t *testing.T) {
 	}
 	directRT.Close()
 
-	defaultDirectRT, err := NewRuntimeFromConfig(ctx, db, config.WorkspaceStoreCfg{Type: "directfs"}, config.ObjectStoreCfg{}, root)
+	defaultDirectRT, err := NewRuntimeFromConfig(ctx, db, config.WorkspaceStoreCfg{}, config.ObjectStoreCfg{}, root)
 	if err != nil {
-		t.Fatalf("NewRuntimeFromConfig(directfs default root): %v", err)
+		t.Fatalf("NewRuntimeFromConfig(default directfs): %v", err)
+	}
+	if defaultDirectRT.Backend == nil || defaultDirectRT.Backend.BackendName() != "directfs" {
+		t.Fatalf("default backend = %#v, want directfs", defaultDirectRT.Backend)
 	}
 	if _, err := os.Stat(filepath.Join(root, "workspace-store")); err != nil {
 		t.Fatalf("default directfs root not created: %v", err)

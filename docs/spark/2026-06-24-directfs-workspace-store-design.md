@@ -126,22 +126,23 @@ DirectFS has one hard invariant:
 Add a workspace store selector separate from the existing object-store selector:
 
 ```text
-FASTCLAW_WORKSPACE_STORE_TYPE=catalog
+FASTCLAW_WORKSPACE_STORE_TYPE=directfs
 FASTCLAW_WORKSPACE_STORE_ROOT=/mnt/directfs/fastclaw/workspace
 ```
 
 Allowed values:
 
-- `catalog`: current behavior, using SQL catalog metadata and `BlobStore`
-- `directfs`: direct directory tree backend
+- `directfs`: direct directory tree backend, default
+- `catalog`: deprecated compatibility behavior, using SQL catalog metadata and
+  `BlobStore`
 
 `FASTCLAW_OBJECT_STORE_*` remains catalog-backend configuration only. In
 `directfs` mode, workspace files and skill bundles do not use
 `BlobStore`.
 
-If `FASTCLAW_WORKSPACE_STORE_TYPE=directfs`, `FASTCLAW_WORKSPACE_STORE_ROOT`
-is required and must point to an existing writable filesystem path or to a
-parent directory FastClaw can create.
+If `FASTCLAW_WORKSPACE_STORE_ROOT` is unset in DirectFS mode, FastClaw uses
+`$FASTCLAW_HOME/workspace-store`. A configured root must point to an existing
+writable filesystem path or to a parent directory FastClaw can create.
 
 ## Phase 1: Workspace Runtime Abstraction
 
@@ -424,9 +425,11 @@ does not write workspace catalog rows.
 
 ### Phase 1 Implementation Plan
 
-Phase 1 should be implemented as compatibility-preserving refactors. Keep
-`FASTCLAW_WORKSPACE_STORE_TYPE` defaulting to `catalog`, and do not introduce
-`directfs` startup support until phase 2.
+Phase 1 was implemented as compatibility-preserving refactors. The original
+phase-1 plan kept the startup default on `catalog`; the current product
+direction is DirectFS-first, so an unset `FASTCLAW_WORKSPACE_STORE_TYPE` now
+selects `directfs` while explicit `catalog` remains available for deprecated
+compatibility.
 
 #### Step 1: Capture Current Coupling
 
