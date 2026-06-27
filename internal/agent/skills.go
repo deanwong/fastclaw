@@ -854,22 +854,17 @@ func checkGating(meta *SkillMetadata) (bool, string) {
 	return false, ""
 }
 
-// fastclawBaseDir returns $FASTCLAW_HOME or $HOME/.fastclaw. Used as
-// the parent for skills/, users/<uid>/skills/, etc. Honors FASTCLAW_HOME
-// so multi-instance dev (one stack per product) stays isolated.
+// fastclawBaseDir returns the shared FastClaw root. Used as the parent for
+// skills/, users/<uid>/skills/, etc.
 func fastclawBaseDir() string {
-	if h := os.Getenv("FASTCLAW_HOME"); h != "" {
-		return h
-	}
-	home, err := os.UserHomeDir()
+	home, err := config.WorkspaceRootDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".fastclaw")
+	return home
 }
 
-// fastclawManagedDir returns the FastClaw managed skills directory
-// (~/.fastclaw/skills/, host-shared).
+// fastclawManagedDir returns the FastClaw managed global skills directory.
 func fastclawManagedDir() string {
 	base := fastclawBaseDir()
 	if base == "" {

@@ -144,7 +144,7 @@ func runGateway(port int) error {
 	baseLogHandler := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
 		Level: level,
 	})
-	apmLogger, flushAPM, apmErr := apmlog.NewLoggerFromEnv(level)
+	apmLogger, flushAPM, apmErr := initializeAPMLogger(env, level)
 	defer flushAPM()
 	logHandler := observability.NewLogContextHandler(
 		apmlog.NewHandler(baseLogHandler, apmLogger),
@@ -214,29 +214,29 @@ func runGateway(port int) error {
 	webSrv.SetAuth(authResolver)
 	webSrv.SetWebChannel(gw.WebChannel())
 	webSrv.SetShutdownState(shutdownState)
-	if apmLogger != nil {
-		if !env.APM.HTTPTraceEnabled {
+	if !env.APM.HTTPTraceEnabled {
+		if apmLogger != nil {
 			slog.Info("ht-apm http tracing disabled by env",
 				"var", "FASTCLAW_APM_HTTP_TRACE_ENABLED")
+		}
+	} else {
+		traceSkipPaths := apmtrace.SkipPathsWithBasePath(env.Gateway.BasePath, []string{
+			"/health",
+			"/healthz",
+			"/livez",
+			"/metrics",
+			"/readyz",
+			"/api/chat/stream",
+			"/api/chat/subscribe",
+			"/v1/chat/completions",
+			"/ws",
+		})
+		traceMiddleware, traceErr := apmtrace.NewHTTPMiddleware("fastclaw-http", traceSkipPaths)
+		if traceErr != nil {
+			slog.Warn("ht-apm http tracing disabled", "error", traceErr)
 		} else {
-			traceSkipPaths := apmtrace.SkipPathsWithBasePath(env.Gateway.BasePath, []string{
-				"/health",
-				"/healthz",
-				"/livez",
-				"/metrics",
-				"/readyz",
-				"/api/chat/stream",
-				"/api/chat/subscribe",
-				"/v1/chat/completions",
-				"/ws",
-			})
-			traceMiddleware, traceErr := apmtrace.NewHTTPMiddleware("fastclaw-http", traceSkipPaths)
-			if traceErr != nil {
-				slog.Warn("ht-apm http tracing disabled", "error", traceErr)
-			} else {
-				webSrv.UseHTTPMiddleware(traceMiddleware)
-				slog.Info("ht-apm http tracing enabled")
-			}
+			webSrv.UseHTTPMiddleware(traceMiddleware)
+			slog.Info("ht-apm http tracing enabled")
 		}
 	}
 	// Share the chat-event hub so bus-fired web turns (cron / goal
@@ -291,6 +291,13 @@ func parseLogLevel(raw string) (slog.Level, bool) {
 	default:
 		return slog.LevelInfo, false
 	}
+}
+
+func initializeAPMLogger(env *config.EnvConfig, level slog.Level) (apmlog.Logger, func(), error) {
+	if !env.APM.LoggerEnabled {
+		return nil, func() {}, nil
+	}
+	return apmlog.NewLoggerFromEnv(level)
 }
 
 func countUsersSafe(gw *gateway.Gateway) (int, error) {

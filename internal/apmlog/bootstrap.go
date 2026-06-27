@@ -7,17 +7,18 @@ import (
 	"strings"
 
 	apm "gitlab.htzq.htsc.com.cn/pub/ht-apm/v2"
-	"gitlab.htzq.htsc.com.cn/pub/ht-apm/v2/apmcore"
 	htapmlog "gitlab.htzq.htsc.com.cn/pub/ht-apm/v2/log"
+
+	"github.com/fastclaw-ai/fastclaw/internal/apmsdk"
 )
 
 // NewLoggerFromEnv initializes the ht-apm logger when HTAPM config exists.
 func NewLoggerFromEnv(level slog.Level) (*htapmlog.Logger, func(), error) {
-	if !hasHTAPMEnv() {
+	if !apmsdk.HasConfigEnv() {
 		return nil, func() {}, nil
 	}
 
-	if _, err := apmcore.NewConfigManager(); err != nil {
+	if err := apmsdk.EnsureConfigured(); err != nil {
 		return nil, func() {}, fmt.Errorf("initialize ht-apm config: %w", err)
 	}
 
@@ -40,11 +41,6 @@ func NewLoggerFromEnv(level slog.Level) (*htapmlog.Logger, func(), error) {
 	return logger, func() {
 		apm.FlushAndShutdown()
 	}, nil
-}
-
-func hasHTAPMEnv() bool {
-	return strings.TrimSpace(os.Getenv("HTAPM_APOLLO_ENV")) != "" ||
-		strings.TrimSpace(os.Getenv("HTAPM_SYSNO")) != ""
 }
 
 func hasHTAPMLogEnv(name string) bool {

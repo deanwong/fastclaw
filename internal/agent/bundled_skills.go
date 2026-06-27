@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/fastclaw-ai/fastclaw/internal/config"
 	"github.com/fastclaw-ai/fastclaw/internal/observability"
 )
 
@@ -294,17 +295,12 @@ func writeBundledHash(targetDir, hash string) error {
 }
 
 // managedSkillsDir is the per-FastClaw-instance global skills location.
-// Mirrors fastclawManagedDir in internal/agent/skills.go but kept local
-// here so this file's only dependency is os/filepath.
 func managedSkillsDir() string {
-	if h := os.Getenv("FASTCLAW_HOME"); h != "" {
-		return filepath.Join(h, "skills")
-	}
-	home, err := os.UserHomeDir()
+	dir, err := config.SkillsDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".fastclaw", "skills")
+	return dir
 }
 
 // copyEmbedTree walks src in the embed.FS and writes every regular file under

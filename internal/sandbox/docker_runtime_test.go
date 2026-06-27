@@ -38,6 +38,19 @@ func TestDockerRuntimeResolverUsesConfiguredRootWithoutNodeID(t *testing.T) {
 	}
 }
 
+func TestDockerRuntimeResolverDefaultsToRuntimeRoot(t *testing.T) {
+	runtimeRoot := filepath.Join(t.TempDir(), "runtime")
+	t.Setenv("FASTCLAW_RUNTIME_ROOT", runtimeRoot)
+	r := newDockerRuntimeResolver("/legacy-home")
+	view := workspace2.ViewRef{Kind: workspace2.ViewKindAgentTree, AgentID: "agt"}
+
+	got := filepath.ToSlash(r.runtimeRoot(view))
+	want := filepath.ToSlash(filepath.Join(runtimeRoot, "workspace-runtime", "docker", "agent_tree_view", "agt"))
+	if got != want {
+		t.Fatalf("runtime root = %q want %q", got, want)
+	}
+}
+
 func TestDockerRuntimeManagerPrepareRuntimeCopiesToStableRoot(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()

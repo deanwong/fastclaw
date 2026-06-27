@@ -352,6 +352,9 @@ func NewRuntimeFromConfig(
 		materializedRoot := filepath.Join(homeDir, "workspace-materialized")
 		return NewRuntime(st, blobStore, materializedRoot)
 	case "directfs":
+		if strings.TrimSpace(cfg.Root) == "" {
+			cfg.Root = filepath.Join(homeDir, "workspace-store")
+		}
 		backend, err := NewDirectFSStore(cfg.Root)
 		if err != nil {
 			return nil, fmt.Errorf("open directfs workspace store: %w", err)

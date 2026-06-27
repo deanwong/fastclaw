@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fastclaw-ai/fastclaw/internal/config"
 	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	workspace2 "github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
@@ -385,14 +386,8 @@ func (p *DockerExecutorPool) Get(ctx context.Context, agentID, projectID, sessio
 	// (set by HandleMessage / HandleMessageStream); empty just skips
 	// the mount, which is the right fallback for non-chat callers.
 	if uid := UserIDFromContext(ctx); uid != "" {
-		base := os.Getenv("FASTCLAW_HOME")
-		if base == "" {
-			if h, err := os.UserHomeDir(); err == nil {
-				base = filepath.Join(h, ".fastclaw")
-			}
-		}
-		if base != "" {
-			sb.SetUserSkillsHostDir(filepath.Join(base, "users", uid, "skills"))
+		if dir, err := config.UserSkillsDir(uid); err == nil {
+			sb.SetUserSkillsHostDir(dir)
 		}
 	}
 	if err := sb.CreateContext(ctx); err != nil {

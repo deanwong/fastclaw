@@ -52,11 +52,11 @@ on the basis of the UNIQUE (type, account_id) constraint.`,
 			}
 
 			env := config.LoadEnv()
-			homeDir, err := config.HomeDir()
+			sqliteDir, err := config.SQLiteDir()
 			if err != nil {
 				return err
 			}
-			st, err := store.New(migrationStorageConfig(env), homeDir)
+			st, err := store.New(migrationStorageConfig(env), sqliteDir)
 			if err != nil {
 				return fmt.Errorf("open store: %w", err)
 			}

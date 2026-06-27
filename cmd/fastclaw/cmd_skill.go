@@ -33,7 +33,7 @@ func skillListCmd() *cobra.Command {
 		Use:   "list",
 		Short: "List all discovered skills with source",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			homeDir, err := config.HomeDir()
+			homeDir, err := config.WorkspaceRootDir()
 			if err != nil {
 				return err
 			}
@@ -101,12 +101,10 @@ func skillInstallCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			slug := args[0]
-			homeDir, err := config.HomeDir()
+			targetDir, err := config.SkillsDir()
 			if err != nil {
 				return err
 			}
-
-			targetDir := filepath.Join(homeDir, "skills")
 			if err := os.MkdirAll(targetDir, 0o755); err != nil {
 				return fmt.Errorf("create skills dir: %w", err)
 			}
@@ -131,12 +129,10 @@ func skillUpdateCmd() *cobra.Command {
 		Use:   "update [slug]",
 		Short: "Update installed skills",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			homeDir, err := config.HomeDir()
+			targetDir, err := config.SkillsDir()
 			if err != nil {
 				return err
 			}
-
-			targetDir := filepath.Join(homeDir, "skills")
 			client := skills.NewClawHubClient()
 
 			if all {
@@ -183,12 +179,12 @@ func skillRemoveCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
-			homeDir, err := config.HomeDir()
+			skillsDir, err := config.SkillsDir()
 			if err != nil {
 				return err
 			}
 
-			skillDir := filepath.Join(homeDir, "skills", name)
+			skillDir := filepath.Join(skillsDir, name)
 			if _, err := os.Stat(skillDir); os.IsNotExist(err) {
 				return fmt.Errorf("skill %q not found at %s", name, skillDir)
 			}

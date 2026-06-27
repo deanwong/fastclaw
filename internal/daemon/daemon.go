@@ -19,9 +19,9 @@ const (
 	defaultLogRotateBackups  = 5
 )
 
-// Paths returns the daemon directory paths under FASTCLAW_HOME.
+// Paths returns the daemon directory paths under the runtime root.
 func Paths() (pidFile, logFile, logDir string, err error) {
-	home, err := config.HomeDir()
+	home, err := config.RuntimeRootDir()
 	if err != nil {
 		return "", "", "", err
 	}

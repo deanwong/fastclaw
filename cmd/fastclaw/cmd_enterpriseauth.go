@@ -133,11 +133,11 @@ func openEnterpriseSourceDB(sourceType, sourceDSN string, defaultDB *store.DBSto
 		return defaultDB, false, nil
 	}
 	env := config.LoadEnv()
-	homeDir, err := config.HomeDir()
+	sqliteDir, err := config.SQLiteDir()
 	if err != nil {
-		return nil, false, fmt.Errorf("resolve fastclaw home: %w", err)
+		return nil, false, fmt.Errorf("resolve sqlite dir: %w", err)
 	}
-	st, err := store.New(migrationStorageConfig(env), homeDir)
+	st, err := store.New(migrationStorageConfig(env), sqliteDir)
 	if err != nil {
 		return nil, false, fmt.Errorf("open default source db: %w", err)
 	}

@@ -28,11 +28,11 @@ func adminCmd() *cobra.Command {
 
 func openStoreFromEnv() (store.Store, error) {
 	env := config.LoadEnv()
-	homeDir, err := config.HomeDir()
+	sqliteDir, err := config.SQLiteDir()
 	if err != nil {
 		return nil, err
 	}
-	return store.New(cliStorageConfig(env), homeDir)
+	return store.New(cliStorageConfig(env), sqliteDir)
 }
 
 func adminCreateUserCmd() *cobra.Command {

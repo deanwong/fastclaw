@@ -14,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/fastclaw-ai/fastclaw/internal/config"
 	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
@@ -260,15 +261,13 @@ func (s *DockerSandbox) CreateContext(ctx context.Context) error {
 	// Mount each skill dir read-only at /skills/<basename>/. The LLM
 	// is told to invoke skills via `python /skills/<name>/main.py`,
 	// so without these mounts the script files don't exist in the
-	// container. Auto-default to FASTCLAW_HOME/skills/ when no dirs
+	// container. Auto-default to the configured global skills dir when no dirs
 	// are explicitly set, so a freshly-installed product agent works
 	// without operators having to wire SetSkillDirs themselves.
 	dirs := s.skillDirs
 	if len(dirs) == 0 {
-		if h := os.Getenv("FASTCLAW_HOME"); h != "" {
-			dirs = []string{filepath.Join(h, "skills")}
-		} else if home, err := os.UserHomeDir(); err == nil {
-			dirs = []string{filepath.Join(home, ".fastclaw", "skills")}
+		if dir, err := config.SkillsDir(); err == nil {
+			dirs = []string{dir}
 		}
 	}
 	mounted := make(map[string]bool)

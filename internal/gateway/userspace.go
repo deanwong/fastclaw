@@ -70,13 +70,9 @@ func ensureAgentHome(rc config.ResolvedAgent) {
 	}
 }
 
-// globalSkillsDirPath returns ~/.fastclaw/skills.
+// globalSkillsDirPath returns the configured global skills directory.
 func globalSkillsDirPath() (string, error) {
-	home, err := config.HomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, "skills"), nil
+	return config.SkillsDir()
 }
 
 // buildSystemSandboxPool constructs the gateway-wide sandbox pool from
@@ -99,7 +95,11 @@ func buildSystemSandboxPool(cfg config.SandboxCfg, ws *workspace.WorkspaceRuntim
 		return nil
 	}
 	var inner sandbox.ExecutorPool
-	home, _ := config.HomeDir()
+	home, err := config.WorkspaceRootDir()
+	if err != nil {
+		slog.Warn("system sandbox disabled: resolve workspace root failed", "error", err)
+		return nil
+	}
 	// Prefer the per-backend image field (DockerImage / E2BTemplate /
 	// BoxliteSnapshot); fall back to the legacy shared Image slot for
 	// configs predating the split.

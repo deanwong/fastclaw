@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fastclaw-ai/fastclaw/internal/config"
 	workspace2 "github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
@@ -68,6 +69,9 @@ type dockerRuntimeResolver struct {
 func newDockerRuntimeResolver(home string) dockerRuntimeResolver {
 	root := strings.TrimSpace(os.Getenv(envFastclawWorkspaceRuntimeRoot))
 	if root == "" {
+		if runtimeRoot, err := config.RuntimeRootDir(); err == nil {
+			home = runtimeRoot
+		}
 		root = filepath.Join(home, "workspace-runtime")
 	}
 	return dockerRuntimeResolver{root: root}
