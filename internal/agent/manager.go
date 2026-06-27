@@ -10,6 +10,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/observability"
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
 	"github.com/fastclaw-ai/fastclaw/internal/session"
@@ -49,6 +50,7 @@ type managerOpts struct {
 	sessionStore    session.SessionStore
 	memoryStore     MemoryStore
 	workspaceStore  workspace.Store
+	archiveRestorer session.ArchiveRestorer
 	dataStore       store.Store
 	meter           usage.Meter
 	userID          string
@@ -79,6 +81,10 @@ func WithUserID(userID string) ManagerOption {
 // shared storage instead of pod-local filesystem.
 func WithWorkspaceStore(ws workspace.Store) ManagerOption {
 	return func(o *managerOpts) { o.workspaceStore = ws }
+}
+
+func WithSessionArchiveRestorer(restorer session.ArchiveRestorer) ManagerOption {
+	return func(o *managerOpts) { o.archiveRestorer = restorer }
 }
 
 // WithDataStore exposes the platform's relational store to agents. The
@@ -164,11 +170,12 @@ func NewManager(resolved []config.ResolvedAgent, prov provider.Provider, mb *bus
 		ag := m.buildAgent(rc, prov, mb)
 		m.agents[rc.ID] = ag
 
-		slog.Info("loaded agent",
+		logx.Info(context.Background(), "loaded agent",
 			"id", rc.ID,
 			"model", rc.Model,
 			"home", rc.Home,
-			"workspace", rc.Workspace,
+			"workspace_path", resolvedWorkspacePath(rc, m.opts.workspaceStore),
+			"runtime_root", rc.Home,
 		)
 	}
 
@@ -180,6 +187,24 @@ func NewManager(resolved []config.ResolvedAgent, prov provider.Provider, mb *bus
 	}
 
 	return m, nil
+}
+
+// resolvedWorkspacePath returns the path we want to advertise in logs for an
+// agent's active workspace root. DirectFS exposes its real on-disk scope
+// through LocalScoper; catalog-backed runtimes fall back to the resolved
+// workspace path from config, then to the agent home.
+func resolvedWorkspacePath(rc config.ResolvedAgent, ws workspace.Store) string {
+	if ws != nil {
+		if scoper, ok := ws.(workspace.LocalScoper); ok {
+			if dir, ok := scoper.LocalScopeDir(rc.ID, "", ""); ok && dir != "" {
+				return dir
+			}
+		}
+	}
+	if rc.Workspace != "" {
+		return rc.Workspace
+	}
+	return rc.Home
 }
 
 // buildAgent constructs an Agent and wires every store the Manager
@@ -244,6 +269,7 @@ func (m *Manager) buildAgent(rc config.ResolvedAgent, prov provider.Provider, mb
 	}
 	if m.opts.sessionStore != nil {
 		ag.sessions = session.NewManagerWithStoreForUser(rc.Home+"/sessions", m.opts.sessionStore, m.uid, rc.ID)
+		ag.sessions.SetArchiveRestorer(m.opts.archiveRestorer)
 	}
 	if m.opts.memoryStore != nil {
 		ag.memory = NewMemoryWithStoreForUser(rc.Home, m.opts.memoryStore, m.uid, rc.ID)

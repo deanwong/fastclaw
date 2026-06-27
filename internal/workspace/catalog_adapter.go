@@ -178,6 +178,10 @@ func (s *CatalogBackedStore) SignedURL(ctx context.Context, agentID, projectID, 
 	return "", ErrSignedURLUnsupported
 }
 
+func (s *CatalogBackedStore) SkillStorageMode() SkillStorageMode {
+	return SkillStorageWorkspaceBundles
+}
+
 func (s *CatalogBackedStore) openAgentTreePath(ctx context.Context, agentID, p string) (*FileRecord, io.ReadCloser, error) {
 	file, err := s.resolveAgentTreePath(ctx, agentID, p)
 	if err != nil {
@@ -310,6 +314,7 @@ type WorkspaceRuntime struct {
 	Files        *FileService
 	Store        Store
 	Materializer *Materializer
+	Archive      *SessionArchiveManager
 	snapshots    *snapshotWorker
 }
 
@@ -344,14 +349,14 @@ func NewRuntimeFromConfig(
 ) (*WorkspaceRuntime, error) {
 	_ = ctx
 	switch strings.ToLower(strings.TrimSpace(cfg.Type)) {
-	case "", "catalog":
+	case "catalog":
 		blobStore, err := NewConfiguredBlobStore(objectStoreCfg, filepath.Join(homeDir, "blobs"))
 		if err != nil {
 			return nil, fmt.Errorf("open workspace blob store: %w", err)
 		}
 		materializedRoot := filepath.Join(homeDir, "workspace-materialized")
 		return NewRuntime(st, blobStore, materializedRoot)
-	case "directfs":
+	case "", "directfs":
 		if strings.TrimSpace(cfg.Root) == "" {
 			cfg.Root = filepath.Join(homeDir, "workspace-store")
 		}
@@ -366,6 +371,31 @@ func NewRuntimeFromConfig(
 	default:
 		return nil, fmt.Errorf("unsupported workspace store type %q", cfg.Type)
 	}
+}
+
+func (r *WorkspaceRuntime) ConfigureSessionArchive(
+	cfg config.SessionArchiveCfg,
+	workspaceRoot string,
+	st store.Store,
+	objectStore BlobStore,
+	bucket string,
+) error {
+	if r == nil {
+		return nil
+	}
+	scoper, _ := r.Store.(SessionScoper)
+	if err := validateArchiveConfig(cfg, workspaceRoot, objectStore, scoper); err != nil {
+		return err
+	}
+	r.Archive = NewSessionArchiveManager(SessionArchiveOptions{
+		Config:        cfg,
+		WorkspaceRoot: workspaceRoot,
+		Store:         st,
+		Scoper:        scoper,
+		BlobStore:     objectStore,
+		Bucket:        bucket,
+	})
+	return nil
 }
 
 func (r *WorkspaceRuntime) Close() {

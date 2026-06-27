@@ -162,20 +162,22 @@ func buildToolChainFromResolved(resolved config.ResolvedAgent, category string) 
 // per-UserSpace `SandboxPool` field is just a borrowed reference;
 // shutdown closes this single pool.
 type Gateway struct {
-	bus         *bus.MessageBus
-	users       *userSpaceRegistry
-	chanMgr     *channels.Manager
-	webChan     *channels.WebChannel
-	scheduler   *cron.Scheduler
-	webhookSrv  *webhook.Server
-	pluginMgr   *plugin.Manager
-	taskQueue   *taskqueue.Queue
-	store       store.Store
-	accounts    *users.Accounts
-	workspace   *workspace.WorkspaceRuntime
-	sandboxPool sandbox.ExecutorPool
-	usage       usage.Meter
-	envCfg      *config.EnvConfig
+	bus          *bus.MessageBus
+	users        *userSpaceRegistry
+	chanMgr      *channels.Manager
+	webChan      *channels.WebChannel
+	scheduler    *cron.Scheduler
+	webhookSrv   *webhook.Server
+	pluginMgr    *plugin.Manager
+	taskQueue    *taskqueue.Queue
+	store        store.Store
+	accounts     *users.Accounts
+	holderID     string
+	workspace    *workspace.WorkspaceRuntime
+	usageScanner *workspace.DirectFSUsageScanner
+	sandboxPool  sandbox.ExecutorPool
+	usage        usage.Meter
+	envCfg       *config.EnvConfig
 	// chatEvents, when set, lets bus-fired web turns (cron / goal
 	// continuation / heartbeat / sub-agent) stream through the same
 	// SSE hub a user-typed POST /api/chat turn uses. Nil-safe: unset
@@ -247,8 +249,9 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 	// this config only selects where authoritative file bytes are stored.
 	osCfg := readObjectStoreCfg(st, env)
 	wsCfg := readWorkspaceStoreCfg(st, env)
+	archiveCfg := readSessionArchiveCfg(st, env)
 	slog.Info("workspace blob backend", "type", defaultStr(osCfg.Type, "local"))
-	slog.Info("workspace store backend", "type", defaultStr(wsCfg.Type, "catalog"))
+	slog.Info("workspace store backend", "type", defaultStr(wsCfg.Type, "directfs"))
 
 	// LLM token metering: SQLMeter UPSERTs into token_usage_daily on the
 	// same DB the Store opened, so admin reports survive restart. Falls
@@ -261,6 +264,34 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 	wsRuntime, err := workspace.NewRuntimeFromConfig(context.Background(), st, wsCfg, osCfg, workspaceRoot)
 	if err != nil {
 		return nil, fmt.Errorf("open workspace runtime: %w", err)
+	}
+	if archiveCfg.Enabled {
+		archiveBlobs, err := workspace.NewConfiguredBlobStore(osCfg, filepath.Join(workspaceRoot, "session-archives"))
+		if err != nil {
+			return nil, fmt.Errorf("open session archive object store: %w", err)
+		}
+		if err := wsRuntime.ConfigureSessionArchive(archiveCfg, wsCfg.Root, st, archiveBlobs, osCfg.S3.Bucket); err != nil {
+			return nil, fmt.Errorf("configure session archive: %w", err)
+		}
+		slog.Info("session archive enabled", "idleDays", archiveCfg.IdleDays)
+	}
+	var usageScanner *workspace.DirectFSUsageScanner
+	if wsRuntime.Backend != nil && wsRuntime.Backend.BackendName() == "directfs" {
+		usageStore, usageOK := st.(store.WorkspaceFSUsageStore)
+		scoper, scoperOK := wsRuntime.Store.(workspace.SessionScoper)
+		if usageOK && scoperOK {
+			scanner, err := workspace.NewDirectFSUsageScanner(workspace.DirectFSUsageScannerOptions{
+				Store:  usageStore,
+				Scoper: scoper,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("configure directfs usage scanner: %w", err)
+			}
+			usageScanner = scanner
+			slog.Info("directfs workspace usage scanner enabled")
+		} else {
+			slog.Warn("directfs workspace usage scanner disabled", "usageStore", usageOK, "scoper", scoperOK)
+		}
 	}
 
 	// holderID is the per-process identifier stamped into
@@ -361,20 +392,22 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 	}
 
 	g := &Gateway{
-		bus:         mb,
-		store:       st,
-		accounts:    accts,
-		workspace:   wsRuntime,
-		usage:       meter,
-		sandboxPool: systemSandboxPool,
-		users:       newUserSpaceRegistry(mb, st, wsRuntime.Store, meter, systemSandboxPool, pluginMgr, env),
-		chanMgr:     chanMgr,
-		webChan:     webChan,
-		scheduler:   scheduler,
-		webhookSrv:  webhookSrv,
-		pluginMgr:   pluginMgr,
-		envCfg:      env,
-		tracer:      tracer,
+		bus:          mb,
+		store:        st,
+		accounts:     accts,
+		holderID:     holderID,
+		workspace:    wsRuntime,
+		usageScanner: usageScanner,
+		usage:        meter,
+		sandboxPool:  systemSandboxPool,
+		users:        newUserSpaceRegistry(mb, st, wsRuntime.Store, wsRuntime.Archive, meter, systemSandboxPool, pluginMgr, env),
+		chanMgr:      chanMgr,
+		webChan:      webChan,
+		scheduler:    scheduler,
+		webhookSrv:   webhookSrv,
+		pluginMgr:    pluginMgr,
+		envCfg:       env,
+		tracer:       tracer,
 	}
 	// Wire tracer into user space registry so newly loaded agents
 	// receive the OTel instrumentation.
@@ -566,6 +599,14 @@ func (g *Gateway) Run(ctx context.Context) error {
 	go func() { defer wg.Done(); g.users.startEvictor(runCtx) }()
 	wg.Add(1)
 	go func() { defer wg.Done(); g.cleanupDedup(runCtx) }()
+	if g.workspace != nil && g.workspace.Archive != nil && g.workspace.Archive.Enabled() {
+		wg.Add(1)
+		go func() { defer wg.Done(); g.runSessionArchiveManager(runCtx) }()
+	}
+	if g.usageScanner != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); g.runDirectFSUsageScanner(runCtx) }()
+	}
 	wg.Add(1)
 	go func() { defer wg.Done(); g.processInbound(runCtx) }()
 	wg.Add(1)
@@ -637,6 +678,29 @@ func (g *Gateway) drainTimeout() time.Duration {
 	return 25 * time.Second
 }
 
+func (g *Gateway) runSessionArchiveManager(ctx context.Context) {
+	ticker := time.NewTicker(1 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if g.workspace == nil || g.workspace.Archive == nil {
+				continue
+			}
+			n, err := g.workspace.Archive.ArchiveIdleSessions(ctx, 100)
+			if err != nil {
+				logx.Warn(ctx, "session archive scan failed", "error", err)
+				continue
+			}
+			if n > 0 {
+				logx.Info(ctx, "session archive scan complete", "archived", n)
+			}
+		}
+	}
+}
+
 // makeStoreFirstAgentFileLoader returns a loader that reads per-agent
 // config from the agents.config column.
 func makeStoreFirstAgentFileLoader(st store.Store) func(string, string) (config.AgentFileConfig, bool) {
@@ -698,6 +762,21 @@ func readWorkspaceStoreCfg(st store.Store, env *config.EnvConfig) config.Workspa
 	}
 	env.ApplyToConfig(cfg)
 	return cfg.WorkspaceStore
+}
+
+func readSessionArchiveCfg(st store.Store, env *config.EnvConfig) config.SessionArchiveCfg {
+	cfg := &config.Config{SessionArchive: config.SessionArchiveCfg{IdleDays: 7}}
+	if st != nil {
+		_ = scope.SettingInto(context.Background(), st, "sessionArchive", "", "", &cfg.SessionArchive)
+	}
+	if env == nil {
+		env = config.LoadEnv()
+	}
+	env.ApplyToConfig(cfg)
+	if cfg.SessionArchive.IdleDays <= 0 {
+		cfg.SessionArchive.IdleDays = 7
+	}
+	return cfg.SessionArchive
 }
 
 func readSystemHooks(st store.Store) config.HooksCfg {

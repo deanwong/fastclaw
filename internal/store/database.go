@@ -154,6 +154,85 @@ func (d *DBStore) Migrate(ctx context.Context) error {
 	if err := d.migrateSessionsAddChatterUserID(ctx); err != nil {
 		return fmt.Errorf("migrate sessions chatter_user_id: %w", err)
 	}
+	if err := d.migrateSessionArchiveIdentity(ctx); err != nil {
+		return fmt.Errorf("migrate session_archive identity: %w", err)
+	}
+	return nil
+}
+
+func (d *DBStore) migrateSessionArchiveIdentity(ctx context.Context) error {
+	exists, err := d.tableExists(ctx, "session_archive")
+	if err != nil || !exists {
+		return err
+	}
+	if d.dialect == "postgres" {
+		var constraint string
+		err := d.db.QueryRowContext(ctx, `
+			SELECT tc.constraint_name
+			FROM information_schema.table_constraints tc
+			JOIN information_schema.key_column_usage kcu
+			  ON tc.constraint_name = kcu.constraint_name AND tc.table_name = kcu.table_name
+			WHERE tc.table_name = 'session_archive'
+			  AND tc.constraint_type = 'PRIMARY KEY'
+			GROUP BY tc.constraint_name
+			HAVING COUNT(*) = 1 AND MAX(kcu.column_name) = 'session_id'
+			LIMIT 1`).Scan(&constraint)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		for _, stmt := range []string{
+			fmt.Sprintf(`ALTER TABLE session_archive DROP CONSTRAINT %s`, quoteSQLIdent(constraint)),
+			`ALTER TABLE session_archive ADD PRIMARY KEY (user_id, agent_id, session_id)`,
+		} {
+			if _, err := d.db.ExecContext(ctx, stmt); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	singleSessionPK, err := d.sqliteSingleColumnPrimaryKey(ctx, "session_archive", "session_id")
+	if err != nil || !singleSessionPK {
+		return err
+	}
+	stmts := []string{
+		`DROP INDEX IF EXISTS idx_session_archive_status`,
+		`DROP INDEX IF EXISTS idx_session_archive_agent`,
+		`CREATE TABLE session_archive_new (
+			session_id TEXT NOT NULL,
+			agent_id TEXT NOT NULL,
+			user_id TEXT NOT NULL,
+			archive_status TEXT NOT NULL DEFAULT 'pending',
+			archive_key TEXT NOT NULL DEFAULT '',
+			archive_bucket TEXT NOT NULL DEFAULT '',
+			archive_size_bytes INTEGER NOT NULL DEFAULT 0,
+			archive_sha256 TEXT NOT NULL DEFAULT '',
+			last_active_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			archived_at TIMESTAMP,
+			restored_at TIMESTAMP,
+			error_message TEXT NOT NULL DEFAULT '',
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (user_id, agent_id, session_id)
+		)`,
+		`INSERT OR REPLACE INTO session_archive_new
+			(session_id, agent_id, user_id, archive_status, archive_key, archive_bucket,
+			 archive_size_bytes, archive_sha256, last_active_at, archived_at, restored_at, error_message, updated_at)
+		 SELECT session_id, agent_id, user_id, archive_status, archive_key, archive_bucket,
+			archive_size_bytes, archive_sha256, last_active_at, archived_at, restored_at, error_message, updated_at
+		 FROM session_archive`,
+		`DROP TABLE session_archive`,
+		`ALTER TABLE session_archive_new RENAME TO session_archive`,
+		`CREATE INDEX IF NOT EXISTS idx_session_archive_status ON session_archive (archive_status, last_active_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_session_archive_agent ON session_archive (agent_id, user_id)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := d.db.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("sqlite rebuild session_archive: %w\nSQL: %s", err, stmt)
+		}
+	}
 	return nil
 }
 
@@ -1216,6 +1295,38 @@ func (d *DBStore) tableHasColumn(ctx context.Context, table, column string) (boo
 	return false, rows.Err()
 }
 
+func (d *DBStore) sqliteSingleColumnPrimaryKey(ctx context.Context, table, column string) (bool, error) {
+	rows, err := d.db.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	totalPK := 0
+	matchesColumn := false
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if pk > 0 {
+			totalPK++
+			matchesColumn = name == column
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	return totalPK == 1 && matchesColumn, nil
+}
+
+func quoteSQLIdent(s string) string {
+	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+}
+
 func (d *DBStore) migrationSQL() []string {
 	return []string{
 		// users holds first-party humans (role=super_admin/user) AND
@@ -1365,6 +1476,24 @@ func (d *DBStore) migrationSQL() []string {
 			chatter_user_id TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (user_id, agent_id, session_key)
 		)`,
+		`CREATE TABLE IF NOT EXISTS session_archive (
+			session_id TEXT NOT NULL,
+			agent_id TEXT NOT NULL,
+			user_id TEXT NOT NULL,
+			archive_status TEXT NOT NULL DEFAULT 'pending',
+			archive_key TEXT NOT NULL DEFAULT '',
+			archive_bucket TEXT NOT NULL DEFAULT '',
+			archive_size_bytes INTEGER NOT NULL DEFAULT 0,
+			archive_sha256 TEXT NOT NULL DEFAULT '',
+			last_active_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			archived_at TIMESTAMP,
+			restored_at TIMESTAMP,
+			error_message TEXT NOT NULL DEFAULT '',
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (user_id, agent_id, session_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_session_archive_status ON session_archive (archive_status, last_active_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_session_archive_agent ON session_archive (agent_id, user_id)`,
 		// Index creation is moved to migrateSessionsAddChannelTriple so
 		// it runs *after* the column-add ALTERs on legacy databases. If
 		// it lived here, an upgrade install would try to create an index
@@ -1607,6 +1736,36 @@ func (d *DBStore) migrationSQL() []string {
 		// all time") when the table grows.
 		`CREATE INDEX IF NOT EXISTS idx_token_usage_agent ON token_usage_daily (agent_id, day)`,
 		`CREATE INDEX IF NOT EXISTS idx_token_usage_user ON token_usage_daily (user_id, day)`,
+		`CREATE TABLE IF NOT EXISTS workspace_fs_usage_session (
+			user_id TEXT NOT NULL,
+			agent_id TEXT NOT NULL,
+			session_id TEXT NOT NULL,
+			project_id TEXT NOT NULL DEFAULT '',
+			state TEXT NOT NULL DEFAULT 'hot',
+			hot_size_bytes BIGINT NOT NULL DEFAULT 0,
+			file_count BIGINT NOT NULL DEFAULT 0,
+			dir_count BIGINT NOT NULL DEFAULT 0,
+			scanned_at TIMESTAMP NOT NULL,
+			last_seen_at TIMESTAMP NOT NULL,
+			error_message TEXT NOT NULL DEFAULT '',
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (user_id, agent_id, session_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_workspace_fs_usage_user ON workspace_fs_usage_session (user_id, hot_size_bytes DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_workspace_fs_usage_agent ON workspace_fs_usage_session (agent_id, hot_size_bytes DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_workspace_fs_usage_hot_size ON workspace_fs_usage_session (hot_size_bytes DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_workspace_fs_usage_scanned ON workspace_fs_usage_session (scanned_at)`,
+		`CREATE TABLE IF NOT EXISTS workspace_fs_quota_user (
+			user_id TEXT PRIMARY KEY,
+			soft_limit_bytes BIGINT NOT NULL,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_by TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS system_leases (
+			name TEXT PRIMARY KEY,
+			holder_id TEXT NOT NULL,
+			expires_at TIMESTAMP NOT NULL
+		)`,
 		// channel_leases gates polling / persistent-connection channel
 		// adapters (WeChat, Telegram, Discord, Slack, Feishu long-conn)
 		// to one process at a time. Without it, two cloud replicas
@@ -2548,7 +2707,7 @@ func (d *DBStore) DeleteAgent(ctx context.Context, agentID string) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, t := range []string{"agent_files", "sessions", "session_messages", "session_events", "cron_jobs"} {
+	for _, t := range []string{"agent_files", "sessions", "session_messages", "session_events", "cron_jobs", "workspace_fs_usage_session"} {
 		if _, err := tx.ExecContext(ctx,
 			fmt.Sprintf(`DELETE FROM %s WHERE agent_id = %s`, t, d.ph(1)), agentID); err != nil {
 			return err
@@ -2797,6 +2956,126 @@ func (d *DBStore) ResolveActiveSessionKey(ctx context.Context, userID, agentID, 
 	return key, nil
 }
 
+func (d *DBStore) GetSessionArchive(ctx context.Context, userID, agentID, sessionID string) (*SessionArchiveRecord, error) {
+	row := d.db.QueryRowContext(ctx,
+		fmt.Sprintf(`SELECT session_id, agent_id, user_id, archive_status, archive_key, archive_bucket,
+			archive_size_bytes, archive_sha256, last_active_at, archived_at, restored_at, error_message, updated_at
+			FROM session_archive WHERE user_id = %s AND agent_id = %s AND session_id = %s`, d.ph(1), d.ph(2), d.ph(3)),
+		userID, agentID, sessionID)
+	return scanSessionArchive(row)
+}
+
+func (d *DBStore) SaveSessionArchive(ctx context.Context, rec *SessionArchiveRecord) error {
+	if rec == nil {
+		return errors.New("store: SaveSessionArchive requires record")
+	}
+	if rec.SessionID == "" || rec.AgentID == "" || rec.UserID == "" {
+		return errors.New("store: SaveSessionArchive requires session_id, agent_id, user_id")
+	}
+	if rec.ArchiveStatus == "" {
+		rec.ArchiveStatus = SessionArchiveStatusPending
+	}
+	now := time.Now().UTC()
+	if rec.LastActiveAt.IsZero() {
+		rec.LastActiveAt = now
+	}
+	if d.dialect == "postgres" {
+		_, err := d.db.ExecContext(ctx,
+			`INSERT INTO session_archive
+					(session_id, agent_id, user_id, archive_status, archive_key, archive_bucket,
+					 archive_size_bytes, archive_sha256, last_active_at, archived_at, restored_at, error_message, updated_at)
+				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+				 ON CONFLICT (user_id, agent_id, session_id) DO UPDATE SET
+					agent_id=$2, user_id=$3, archive_status=$4, archive_key=$5, archive_bucket=$6,
+					archive_size_bytes=$7, archive_sha256=$8, last_active_at=$9, archived_at=$10,
+					restored_at=$11, error_message=$12, updated_at=$13`,
+			rec.SessionID, rec.AgentID, rec.UserID, rec.ArchiveStatus, rec.ArchiveKey, rec.ArchiveBucket,
+			rec.ArchiveSizeBytes, rec.ArchiveSHA256, rec.LastActiveAt, rec.ArchivedAt, rec.RestoredAt, rec.ErrorMessage, now)
+		return err
+	}
+	_, err := d.db.ExecContext(ctx,
+		`INSERT INTO session_archive
+				(session_id, agent_id, user_id, archive_status, archive_key, archive_bucket,
+				 archive_size_bytes, archive_sha256, last_active_at, archived_at, restored_at, error_message, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT (user_id, agent_id, session_id) DO UPDATE SET
+				agent_id=excluded.agent_id, user_id=excluded.user_id, archive_status=excluded.archive_status,
+				archive_key=excluded.archive_key, archive_bucket=excluded.archive_bucket,
+			archive_size_bytes=excluded.archive_size_bytes, archive_sha256=excluded.archive_sha256,
+			last_active_at=excluded.last_active_at, archived_at=excluded.archived_at,
+			restored_at=excluded.restored_at, error_message=excluded.error_message,
+			updated_at=excluded.updated_at`,
+		rec.SessionID, rec.AgentID, rec.UserID, rec.ArchiveStatus, rec.ArchiveKey, rec.ArchiveBucket,
+		rec.ArchiveSizeBytes, rec.ArchiveSHA256, rec.LastActiveAt, rec.ArchivedAt, rec.RestoredAt, rec.ErrorMessage, now)
+	return err
+}
+
+func (d *DBStore) ListSessionArchiveCandidates(ctx context.Context, before time.Time, limit int) ([]SessionArchiveCandidate, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := d.db.QueryContext(ctx,
+		fmt.Sprintf(`SELECT s.user_id, s.agent_id, s.session_key, s.project_id, s.updated_at
+				FROM sessions s
+				LEFT JOIN session_archive a
+				  ON a.user_id = s.user_id AND a.agent_id = s.agent_id AND a.session_id = s.session_key
+				WHERE s.updated_at < %s
+				  AND (
+				    a.archive_status IS NULL
+				    OR a.archive_status NOT IN (%s, %s, %s, %s)
+				    OR (a.archive_status IN (%s, %s) AND a.updated_at < %s)
+				  )
+				ORDER BY s.updated_at ASC
+				LIMIT %d`, d.ph(1), d.ph(2), d.ph(3), d.ph(4), d.ph(5), d.ph(6), d.ph(7), d.ph(8), limit),
+		before, SessionArchiveStatusArchived, SessionArchiveStatusActive, SessionArchiveStatusArchiving, SessionArchiveStatusRestoring,
+		SessionArchiveStatusArchiving, SessionArchiveStatusRestoring, time.Now().UTC().Add(-1*time.Hour))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SessionArchiveCandidate
+	for rows.Next() {
+		var c SessionArchiveCandidate
+		if err := rows.Scan(&c.UserID, &c.AgentID, &c.SessionID, &c.ProjectID, &c.LastActiveAt); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func scanSessionArchive(scanner interface{ Scan(dest ...any) error }) (*SessionArchiveRecord, error) {
+	var rec SessionArchiveRecord
+	var archivedAt, restoredAt sql.NullTime
+	err := scanner.Scan(
+		&rec.SessionID,
+		&rec.AgentID,
+		&rec.UserID,
+		&rec.ArchiveStatus,
+		&rec.ArchiveKey,
+		&rec.ArchiveBucket,
+		&rec.ArchiveSizeBytes,
+		&rec.ArchiveSHA256,
+		&rec.LastActiveAt,
+		&archivedAt,
+		&restoredAt,
+		&rec.ErrorMessage,
+		&rec.UpdatedAt,
+	)
+	if err != nil {
+		return nil, scanErr(err)
+	}
+	if archivedAt.Valid {
+		t := archivedAt.Time
+		rec.ArchivedAt = &t
+	}
+	if restoredAt.Valid {
+		t := restoredAt.Time
+		rec.RestoredAt = &t
+	}
+	return &rec, nil
+}
+
 func (d *DBStore) DeleteSession(ctx context.Context, userID, agentID, sessionKey string) error {
 	for _, t := range []string{"session_messages", "session_events"} {
 		if _, err := d.db.ExecContext(ctx,
@@ -2805,6 +3084,12 @@ func (d *DBStore) DeleteSession(ctx context.Context, userID, agentID, sessionKey
 			userID, agentID, sessionKey); err != nil {
 			return err
 		}
+	}
+	if _, err := d.db.ExecContext(ctx,
+		fmt.Sprintf(`DELETE FROM workspace_fs_usage_session WHERE user_id = %s AND agent_id = %s AND session_id = %s`,
+			d.ph(1), d.ph(2), d.ph(3)),
+		userID, agentID, sessionKey); err != nil {
+		return err
 	}
 	_, err := d.db.ExecContext(ctx,
 		fmt.Sprintf(`DELETE FROM sessions WHERE user_id = %s AND agent_id = %s AND session_key = %s`,

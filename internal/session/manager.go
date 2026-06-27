@@ -58,6 +58,7 @@ type Session struct {
 	// pending steer.
 	turnDepth int
 	steerBuf  []provider.Message
+	loadErr   error
 }
 
 // SessionKey returns the opaque session_key this Session is bound to.
@@ -65,6 +66,12 @@ type Session struct {
 // goal-scoped tools) can address the right row without re-resolving
 // the (channel, account, chat) quadruple every time.
 func (s *Session) SessionKey() string { return s.sessionKey }
+
+func (s *Session) LoadError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loadErr
+}
 
 // ctx returns a context tagged with this Session's user so the store layer
 // can scope SQL by user_id. Falls back to context.Background() when no
@@ -141,11 +148,16 @@ type SessionStore interface {
 	LookupSessionProject(ctx context.Context, agentID, sessionKey string) (string, error)
 }
 
+type ArchiveRestorer interface {
+	RestoreOnAccess(ctx context.Context, userID, agentID, projectID, sessionID string) error
+}
+
 type Manager struct {
 	mu       sync.Mutex
 	sessions map[string]*Session
 	dataDir  string
 	store    SessionStore
+	archive  ArchiveRestorer
 	userID   string
 	agentID  string
 }
@@ -172,6 +184,12 @@ func NewManagerWithStoreForUser(dataDir string, st SessionStore, userID, agentID
 		userID:   userID,
 		agentID:  agentID,
 	}
+}
+
+func (m *Manager) SetArchiveRestorer(restorer ArchiveRestorer) {
+	m.mu.Lock()
+	m.archive = restorer
+	m.mu.Unlock()
 }
 
 // ctx returns a context tagged with this Manager's user for store calls.
@@ -362,6 +380,20 @@ func (m *Manager) OpenNewSession(channel, accountID, chatID string) string {
 }
 
 func (m *Manager) getByKey(key, channel, accountID, chatID, projectID string) *Session {
+	if err := m.restoreArchivedSession(key, projectID); err != nil {
+		return &Session{
+			filePath:   filepath.Join(m.dataDir, key+".jsonl"),
+			store:      m.store,
+			userID:     m.userID,
+			agentID:    m.agentID,
+			sessionKey: key,
+			channel:    channel,
+			accountID:  accountID,
+			chatID:     chatID,
+			projectID:  projectID,
+			loadErr:    err,
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -416,6 +448,19 @@ func (m *Manager) getByKey(key, channel, accountID, chatID, projectID string) *S
 
 	m.sessions[key] = s
 	return s
+}
+
+func (m *Manager) restoreArchivedSession(sessionKey, projectID string) error {
+	m.mu.Lock()
+	archive := m.archive
+	m.mu.Unlock()
+	if archive == nil || sessionKey == "" {
+		return nil
+	}
+	if projectID == "" {
+		projectID = m.LookupSessionProject(sessionKey)
+	}
+	return archive.RestoreOnAccess(m.ctx(), m.userID, m.agentID, projectID, sessionKey)
 }
 
 // Append adds a message to the session and persists it.
@@ -888,6 +933,9 @@ func (m *Manager) RenameSessionByID(sessionId, title string) error {
 // only run dev mode shouldn't reach this path.
 func (m *Manager) MoveSessionByID(sessionId, projectID string) error {
 	key := m.ResolveSessionKey(sessionId)
+	if err := m.restoreArchivedSession(key, ""); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	if s, ok := m.sessions[key]; ok {
 		s.mu.Lock()

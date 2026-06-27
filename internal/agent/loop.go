@@ -1057,6 +1057,12 @@ func (a *Agent) WebChatHistory(sessionId string) []map[string]any {
 	}
 	resolved := a.sessions.ResolveSessionKey(sessionId)
 	sess := a.sessions.GetByKey(resolved)
+	if err := sess.LoadError(); err != nil {
+		return []map[string]any{{
+			"role":    "assistant",
+			"content": "session archive restore failed: " + err.Error(),
+		}}
+	}
 	msgs := sess.ArchivedMessages()
 	var history []map[string]any
 	for _, m := range msgs {
@@ -1259,16 +1265,11 @@ func dumpLLMRequest(agentName, model string, messages []provider.Message, tools 
 	}
 	path := os.Getenv("FASTCLAW_DUMP_LLM_FILE")
 	if path == "" {
-		home := os.Getenv("FASTCLAW_HOME")
-		if home == "" {
-			if h, err := os.UserHomeDir(); err == nil {
-				home = h + "/.fastclaw"
-			}
-		}
-		if home == "" {
+		logsDir, err := config.RuntimeLogsDir()
+		if err != nil {
 			return
 		}
-		path = home + "/logs/llm-dump.log"
+		path = logsDir + "/llm-dump.log"
 	}
 	_ = os.MkdirAll(filepathDir(path), 0o755)
 
@@ -1855,6 +1856,11 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	// --- Observability: start turn trace ---
 	tracer := a.runtimeTracerOrNoop()
 	sess0 := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
+	if err := sess0.LoadError(); err != nil {
+		reply = "session archive restore failed: " + err.Error()
+		emitEvent(ctx, ChatEvent{Type: "content", Data: map[string]any{"content": reply}})
+		return reply
+	}
 	chatterUID := a.chatterUserID(msg)
 	sess0.SetChatter(chatterUID)
 	ctx = store.WithChatterUserID(ctx, chatterUID)
@@ -2782,6 +2788,11 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	// shows a coherent turn view.
 	tracer := a.runtimeTracerOrNoop()
 	sess0 := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
+	if err := sess0.LoadError(); err != nil {
+		text := "session archive restore failed: " + err.Error()
+		emitEvent(ctx, ChatEvent{Type: "content", Data: map[string]any{"content": text}})
+		return a.stringStream(text)
+	}
 	chatterUID := a.chatterUserID(msg)
 	sess0.SetChatter(chatterUID)
 	ctx = store.WithChatterUserID(ctx, chatterUID)

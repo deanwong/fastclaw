@@ -23,6 +23,7 @@ type EnvConfig struct {
 	EnterpriseAuth EnvEnterpriseAuth
 	Storage        EnvStorage
 	WorkspaceStore EnvWorkspaceStore
+	SessionArchive EnvSessionArchive
 	Sandbox        EnvSandbox
 	LLM            EnvLLM
 	Log            EnvLog
@@ -50,6 +51,11 @@ type EnvStorage struct {
 	Type        string // FASTCLAW_STORAGE_TYPE  — "sqlite" (default) or "postgres"
 	DSN         string // FASTCLAW_STORAGE_DSN   — empty = sqlite at $FASTCLAW_HOME/fastclaw.db
 	AutoMigrate bool   // FASTCLAW_STORAGE_AUTO_MIGRATE — default true
+}
+
+type EnvSessionArchive struct {
+	Enabled  bool // FASTCLAW_SESSION_ARCHIVE_ENABLED — default false
+	IdleDays int  // FASTCLAW_SESSION_ARCHIVE_IDLE_DAYS — default 7
 }
 
 type EnvSandbox struct {
@@ -115,6 +121,7 @@ func LoadEnv() *EnvConfig {
 		// makes a fresh sqlite install boot without manual schema steps.
 		EnterpriseAuth: EnvEnterpriseAuth{HRSyncStrategy: "hr_sync_v1"},
 		Storage:        EnvStorage{AutoMigrate: true},
+		SessionArchive: EnvSessionArchive{IdleDays: 7},
 	}
 
 	if v := os.Getenv("FASTCLAW_PORT"); v != "" {
@@ -158,6 +165,14 @@ func LoadEnv() *EnvConfig {
 	}
 	if v := os.Getenv("FASTCLAW_WORKSPACE_STORE_ROOT"); v != "" {
 		cfg.WorkspaceStore.Root = v
+	}
+	if v := os.Getenv("FASTCLAW_SESSION_ARCHIVE_ENABLED"); v != "" {
+		cfg.SessionArchive.Enabled = v == "true" || v == "1"
+	}
+	if v := os.Getenv("FASTCLAW_SESSION_ARCHIVE_IDLE_DAYS"); v != "" {
+		if days, err := strconv.Atoi(v); err == nil {
+			cfg.SessionArchive.IdleDays = days
+		}
 	}
 
 	if v := os.Getenv("FASTCLAW_SANDBOX_ENABLED"); v != "" {
@@ -495,6 +510,12 @@ func (e *EnvConfig) ApplyToConfig(cfg *Config) {
 	}
 	if e.WorkspaceStore.Root != "" {
 		cfg.WorkspaceStore.Root = e.WorkspaceStore.Root
+	}
+	if e.SessionArchive.Enabled {
+		cfg.SessionArchive.Enabled = true
+	}
+	if e.SessionArchive.IdleDays > 0 {
+		cfg.SessionArchive.IdleDays = e.SessionArchive.IdleDays
 	}
 	if e.Sandbox.Enabled {
 		cfg.Sandbox.Enabled = true

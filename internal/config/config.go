@@ -87,6 +87,11 @@ type StorageCfg struct {
 	AutoMigrate bool   `json:"autoMigrate,omitempty"`
 }
 
+type SessionArchiveCfg struct {
+	Enabled  bool `json:"enabled,omitempty"`
+	IdleDays int  `json:"idleDays,omitempty"`
+}
+
 // ObjectStoreCfg controls where authoritative workspace blob bytes are stored.
 // It does not configure the runtime-visible materialized workspace tree.
 type ObjectStoreCfg struct {
@@ -317,6 +322,7 @@ type Config struct {
 	Tools          map[string]ToolCategoryCfg `json:"tools,omitempty"`
 	ObjectStore    ObjectStoreCfg             `json:"objectStore,omitempty"`
 	WorkspaceStore WorkspaceStoreCfg          `json:"workspaceStore,omitempty"`
+	SessionArchive SessionArchiveCfg          `json:"sessionArchive,omitempty"`
 	Hooks          HooksCfg                   `json:"hooks,omitempty"`
 	Plugins        PluginsCfg                 `json:"plugins,omitempty"`
 	Gateway        GatewayCfg                 `json:"gateway,omitempty"`

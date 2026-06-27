@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/fastclaw-ai/fastclaw/internal/skills"
+	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
 func TestInstallSkillDefaultsToUserScope(t *testing.T) {
@@ -43,6 +44,38 @@ func TestInstallSkillDefaultsToUserScope(t *testing.T) {
 		t.Fatalf("agent skill should not be installed, stat err=%v", err)
 	}
 	assertSkillBundleObjects(t, ws, skills.UserSkillOwner("u-1"), "demo")
+}
+
+func TestInstallSkillSharedHomeSkipsWorkspaceBundle(t *testing.T) {
+	t.Setenv("FASTCLAW_SKILL_REGISTRY", "skillhub")
+	restore := stubSkillInstaller(t)
+	defer restore()
+
+	root := t.TempDir()
+	agentSkills := filepath.Join(root, "agent", "skills")
+	userRoot := filepath.Join(root, "users", "u-1")
+	directRoot := filepath.Join(root, "directfs")
+	ws, err := workspace.NewDirectFSStore(directRoot)
+	if err != nil {
+		t.Fatalf("NewDirectFSStore: %v", err)
+	}
+	r := NewRegistry(filepath.Join(root, "agent"), filepath.Join(root, "workspace"))
+	r.SetOwnerUserID("u-1")
+	r.SetUserSkillsRoot(userRoot)
+	r.SetWorkspaceStore(ws, "agent-1")
+	RegisterSkillInstallWithWorkcodeResolver(r, agentSkills, nil, testWorkcodeResolver)
+
+	ctx := WithTurnState(context.Background(), &TurnState{
+		ChatterUserID: "u-1",
+		failures:      &turnFailureState{},
+	})
+	if _, err := callToolWithContext(t, r, ctx, "install_skill", `{"name":"demo"}`); err != nil {
+		t.Fatalf("install_skill: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(userRoot, "skills", "demo", "SKILL.md")); err != nil {
+		t.Fatalf("user skill not installed: %v", err)
+	}
+	assertNoDirectFSSkillSyncPath(t, directRoot, "agent-1", "u-1")
 }
 
 func TestInstallSkillAgentScopeRequiresAdmin(t *testing.T) {
@@ -138,6 +171,50 @@ func TestPublishSkillPublishesConversationDraft(t *testing.T) {
 		t.Fatalf("published skill content mismatch: %s", string(data))
 	}
 	assertSkillBundleObjects(t, ws, skills.UserSkillOwner("u-1"), "demo")
+}
+
+func TestPublishSkillSharedHomeSkipsWorkspaceDraftAndBundle(t *testing.T) {
+	t.Setenv("FASTCLAW_SKILL_REGISTRY", "skillhub")
+	root := t.TempDir()
+	userRoot := filepath.Join(root, "users", "u-1")
+	agentSkills := filepath.Join(root, "agent", "skills")
+	directRoot := filepath.Join(root, "directfs")
+	ws, err := workspace.NewDirectFSStore(directRoot)
+	if err != nil {
+		t.Fatalf("NewDirectFSStore: %v", err)
+	}
+	r := NewRegistry(filepath.Join(root, "agent"), filepath.Join(root, "workspace"))
+	r.SetOwnerUserID("u-1")
+	r.SetUserSkillsRoot(userRoot)
+	r.SetWorkspaceStore(ws, "agent-1")
+	RegisterSkillInstallWithWorkcodeResolver(r, agentSkills, nil, testWorkcodeResolver)
+	registerFile(r)
+
+	ctx := WithTurnState(context.Background(), &TurnState{
+		ChatterUserID: "u-1",
+		failures:      &turnFailureState{},
+	})
+	if _, err := callToolWithContext(t, r, ctx, "write_file", `{"path":"skills/demo/SKILL.md","content":"# demo\nupdated"}`); err != nil {
+		t.Fatalf("write_file: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(userRoot, ".skill-drafts", "demo", "files", "SKILL.md")); err != nil {
+		t.Fatalf("local skill draft not written: %v", err)
+	}
+	assertNoDirectFSSkillSyncPath(t, directRoot, "agent-1", "u-1")
+
+	out, err := callToolWithContext(t, r, ctx, "publish_skill", `{"name":"demo"}`)
+	if err != nil {
+		t.Fatalf("publish_skill: %v", err)
+	}
+	if strings.Contains(out, "bundle") {
+		t.Fatalf("shared-home publish output leaked bundle wording: %s", out)
+	}
+	if data, err := os.ReadFile(filepath.Join(userRoot, "skills", "demo", "SKILL.md")); err != nil {
+		t.Fatalf("published skill missing: %v", err)
+	} else if !strings.Contains(string(data), "updated") {
+		t.Fatalf("published skill content mismatch: %s", string(data))
+	}
+	assertNoDirectFSSkillSyncPath(t, directRoot, "agent-1", "u-1")
 }
 
 func TestInstallSkillInternetModeUsesPublicRegistryInstaller(t *testing.T) {
@@ -304,6 +381,20 @@ func assertSkillBundleObjects(t *testing.T, ws *memoryWorkspaceStore, owner, ski
 		key := ws.key(owner, "", "", path)
 		if _, ok := ws.objects[key]; !ok {
 			t.Fatalf("skill bundle object %s missing, keys=%v", path, skillInstallObjectKeys(ws.objects))
+		}
+	}
+}
+
+func assertNoDirectFSSkillSyncPath(t *testing.T, directRoot, agentID, userID string) {
+	t.Helper()
+	for _, p := range []string{
+		filepath.Join(directRoot, "agents", "_global"),
+		filepath.Join(directRoot, "agents", "_user_"+userID),
+		filepath.Join(directRoot, "agents", agentID, "skill-bundles"),
+		filepath.Join(directRoot, "agents", agentID, "skill-drafts"),
+	} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("directfs skill sync path %s stat err=%v, want not exist", p, err)
 		}
 	}
 }

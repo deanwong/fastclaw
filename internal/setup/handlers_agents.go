@@ -998,7 +998,7 @@ func (s *Server) handleAgentFileList(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	headRevision, files, err := s.listWorkspaceFiles(r.Context(), view)
+	headRevision, files, err := s.listWorkspaceFiles(r.Context(), s.effectiveUserID(r), view)
 	if err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1272,7 +1272,7 @@ func (s *Server) handleAgentFile(w http.ResponseWriter, r *http.Request) {
 		}
 		firstErr := workspace.ErrNotFound
 		for _, candidate := range fileIDs {
-			rc, displayName, err := s.openWorkspaceFile(r.Context(), view, candidate)
+			rc, displayName, err := s.openWorkspaceFile(r.Context(), s.effectiveUserID(r), view, candidate)
 			if err == nil {
 				defer rc.Close()
 				setFileResponseHeaders(w, r, displayName)
@@ -1285,7 +1285,7 @@ func (s *Server) handleAgentFile(w http.ResponseWriter, r *http.Request) {
 		}
 		if view.Kind == workspace.ViewKindAgentTree {
 			for _, candidate := range fileIDs {
-				rc, displayName, err := s.openUniqueAgentTreeLogicalFile(r.Context(), view, candidate)
+				rc, displayName, err := s.openUniqueAgentTreeLogicalFile(r.Context(), s.effectiveUserID(r), view, candidate)
 				if err == nil {
 					defer rc.Close()
 					setFileResponseHeaders(w, r, displayName)
@@ -1356,16 +1356,22 @@ func (s *Server) tryReadSkillFileForRequest(r *http.Request, agentID, logicalPat
 		return nil, "", false
 	}
 	for _, candidate := range s.skillFileCandidates(r, agentID, skillName) {
-		if s.workspaceStore != nil {
-			if err := skills.HydrateSkillsDown(r.Context(), s.workspaceStore, candidate.owner, candidate.rootDir); err != nil {
+		ws := s.workspaceStore
+		owner := candidate.owner
+		if s.usesSharedHomeSkills() {
+			ws = nil
+			owner = ""
+		}
+		if ws != nil {
+			if err := skills.HydrateSkillsDown(r.Context(), ws, owner, candidate.rootDir); err != nil {
 				slog.Debug("skill bundle hydrate before file read failed",
-					"agent", agentID, "owner", candidate.owner, "skill", skillName, "error", err)
+					"agent", agentID, "owner", owner, "skill", skillName, "error", err)
 			}
 		}
 		data, _, err := skills.ReadSkillDraftOrPublishedFile(
 			r.Context(),
-			s.workspaceStore,
-			candidate.owner,
+			ws,
+			owner,
 			skillName,
 			candidate.rootDir,
 			rel,
@@ -1399,7 +1405,7 @@ func (s *Server) skillFileCandidates(r *http.Request, agentID, skillName string)
 		if err != nil {
 			return out
 		}
-		if hasLocalSkillFile(userRoot, skillName) || hasRemoteSkill(s.workspaceStore, skills.UserSkillOwner(uid), skillName, r.Context()) {
+		if hasLocalSkillFile(userRoot, skillName) || (!s.usesSharedHomeSkills() && hasRemoteSkill(s.workspaceStore, skills.UserSkillOwner(uid), skillName, r.Context())) {
 			out = append(out, skillFileCandidate{
 				owner:   skills.UserSkillOwner(uid),
 				rootDir: userRoot,
@@ -1408,7 +1414,7 @@ func (s *Server) skillFileCandidates(r *http.Request, agentID, skillName string)
 	}
 	if agentHome, err := config.AgentHomeDir(agentID); err == nil {
 		agentRoot := filepath.Join(agentHome, "skills")
-		if hasLocalSkillFile(agentRoot, skillName) || hasRemoteSkill(s.workspaceStore, agentID, skillName, r.Context()) {
+		if hasLocalSkillFile(agentRoot, skillName) || (!s.usesSharedHomeSkills() && hasRemoteSkill(s.workspaceStore, agentID, skillName, r.Context())) {
 			out = append(out, skillFileCandidate{owner: agentID, rootDir: agentRoot})
 		}
 	}
@@ -1550,6 +1556,10 @@ func (s *Server) handleAgentFileDelete(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	if err := s.restoreArchivedWorkspaceView(r.Context(), s.effectiveUserID(r), view); err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
 	err = s.workspace.Store.Delete(r.Context(), view.AgentID, view.ProjectID, view.SessionID, fileID)
 	if err != nil {
 		if s.workspace.Files == nil || !errors.Is(err, workspace.ErrNotFound) {
@@ -1605,6 +1615,10 @@ func (s *Server) handleAgentFileUpload(w http.ResponseWriter, r *http.Request) {
 	case projectID != "":
 		view = workspace.ViewRef{Kind: workspace.ViewKindProjectTree, AgentID: id, ProjectID: projectID}
 	}
+	if err := s.restoreArchivedWorkspaceView(r.Context(), s.effectiveUserID(r), view); err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
 	saved := make([]map[string]any, 0, len(headers))
 	for _, h := range headers {
 		fh, err := h.Open()
@@ -1655,7 +1669,7 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	_, files, err := s.listWorkspaceFiles(r.Context(), view)
+	_, files, err := s.listWorkspaceFiles(r.Context(), s.effectiveUserID(r), view)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1701,7 +1715,7 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 			failed++
 			continue
 		}
-		rc, _, err := s.openWorkspaceFile(r.Context(), view, file.Path)
+		rc, _, err := s.openWorkspaceFile(r.Context(), s.effectiveUserID(r), view, file.Path)
 		if err != nil {
 			slog.Warn("zip: open object failed", "agent", id, "path", entryName, "err", err)
 			failed++

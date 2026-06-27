@@ -31,7 +31,7 @@ func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
 	// names as the keep-local list so an empty OSS response never causes
 	// us to prune builtin skills. No-op when no workspace store is configured
 	// (local mode) or nothing is mirrored yet.
-	if s.workspaceStore != nil {
+	if s.usesWorkspaceSkillBundles() {
 		if err := skills.HydrateSkillsDown(
 			r.Context(), s.workspaceStore, skills.GlobalSkillOwner, skillsDir,
 			agent.BundledSkillNames()...,
@@ -61,7 +61,7 @@ func (s *Server) handleListUserSkills(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusOK, []any{})
 		return
 	}
-	if s.workspaceStore != nil {
+	if s.usesWorkspaceSkillBundles() {
 		if err := skills.HydrateSkillsDown(r.Context(), s.workspaceStore, skills.UserSkillOwner(uid), userSkillsDir); err != nil {
 			logx.Warn(r.Context(), "failed to hydrate user skills from workspace store",
 				"user", uid, "error", err)
@@ -231,7 +231,7 @@ func (s *Server) installedSkillLayers(r *http.Request, agentID string) []install
 	if agentID != "" {
 		if homePath, err := config.AgentHomeDir(agentID); err == nil {
 			dir := filepath.Join(homePath, "skills")
-			if s.workspaceStore != nil {
+			if s.usesWorkspaceSkillBundles() {
 				if err := skills.HydrateSkillsDown(r.Context(), s.workspaceStore, agentID, dir); err != nil {
 					logx.Warn(r.Context(), "failed to hydrate agent skills from workspace store",
 						"agent", agentID, "error", err)
@@ -245,7 +245,7 @@ func (s *Server) installedSkillLayers(r *http.Request, agentID string) []install
 		if err != nil {
 			return layers
 		}
-		if s.workspaceStore != nil {
+		if s.usesWorkspaceSkillBundles() {
 			if err := skills.HydrateSkillsDown(r.Context(), s.workspaceStore, skills.UserSkillOwner(uid), dir); err != nil {
 				logx.Warn(r.Context(), "failed to hydrate user skills from workspace store",
 					"user", uid, "error", err)
@@ -254,7 +254,7 @@ func (s *Server) installedSkillLayers(r *http.Request, agentID string) []install
 		layers = append(layers, installedSkillLayer{scope: "user", dir: dir})
 	}
 	if dir, err := config.SkillsDir(); err == nil {
-		if s.workspaceStore != nil {
+		if s.usesWorkspaceSkillBundles() {
 			if err := skills.HydrateSkillsDown(
 				r.Context(), s.workspaceStore, skills.GlobalSkillOwner, dir,
 				agent.BundledSkillNames()...,
@@ -364,7 +364,7 @@ func (s *Server) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
 	}
 	// Remove from the workspace store first so a failed remote delete cannot
 	// rehydrate the skill after this pod drops its local cache.
-	if s.workspaceStore != nil {
+	if s.usesWorkspaceSkillBundles() {
 		if derr := skills.DeleteSkill(r.Context(), s.workspaceStore, skills.GlobalSkillOwner, name); derr != nil {
 			jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": derr.Error()})
 			return
@@ -401,7 +401,7 @@ func (s *Server) handleDeleteUserSkill(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	if s.workspaceStore != nil {
+	if s.usesWorkspaceSkillBundles() {
 		if derr := skills.DeleteSkill(r.Context(), s.workspaceStore, skills.UserSkillOwner(uid), name); derr != nil {
 			jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": derr.Error()})
 			return
@@ -541,7 +541,7 @@ func (s *Server) handleDeleteAgentSkill(w http.ResponseWriter, r *http.Request) 
 	}
 	// Delete from the workspace store first so other pods cannot rehydrate a
 	// skill this pod already removed locally.
-	if s.workspaceStore != nil {
+	if s.usesWorkspaceSkillBundles() {
 		if derr := skills.DeleteSkill(r.Context(), s.workspaceStore, id, name); derr != nil {
 			jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": derr.Error()})
 			return

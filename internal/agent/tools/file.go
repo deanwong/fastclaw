@@ -321,7 +321,8 @@ func (r *Registry) writeSkillToHost(ctx context.Context, path, content string) (
 	if !ok {
 		return "", fmt.Errorf("write_file: invalid skill path %q", path)
 	}
-	full, err := skills.WriteSkillDraftFile(ctx, r.workspaceStore, r.skillStoreOwnerFor(ctx), skillName, filepath.Join(root, "skills"), rel, []byte(content))
+	ws, owner := r.skillDraftStore(ctx)
+	full, err := skills.WriteSkillDraftFile(ctx, ws, owner, skillName, filepath.Join(root, "skills"), rel, []byte(content))
 	if err != nil {
 		return "", fmt.Errorf("write skill draft: %w", err)
 	}
@@ -337,7 +338,8 @@ func (r *Registry) readSkillFile(ctx context.Context, path string) ([]byte, stri
 	if !ok {
 		return nil, "", fmt.Errorf("read_file: invalid skill path %q", path)
 	}
-	return skills.ReadSkillDraftOrPublishedFile(ctx, r.workspaceStore, r.skillStoreOwnerFor(ctx), skillName, filepath.Join(root, "skills"), rel)
+	ws, owner := r.skillDraftStore(ctx)
+	return skills.ReadSkillDraftOrPublishedFile(ctx, ws, owner, skillName, filepath.Join(root, "skills"), rel)
 }
 
 func (r *Registry) editSkillFile(ctx context.Context, args editFileArgs) (string, error) {

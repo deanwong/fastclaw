@@ -20,6 +20,16 @@ func RuntimeRootDir() (string, error) {
 	return HomeDir()
 }
 
+// RuntimeLogsDir returns the node-local logs directory under the runtime root.
+// It falls back to FASTCLAW_HOME/logs for legacy deployments.
+func RuntimeLogsDir() (string, error) {
+	root, err := RuntimeRootDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, "logs"), nil
+}
+
 // WorkspaceRootDir returns the shared FastClaw root for skills, users,
 // agents, and workspace views. It falls back to FASTCLAW_HOME.
 func WorkspaceRootDir() (string, error) {

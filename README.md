@@ -192,7 +192,7 @@ through the dashboard or `fastclaw agents config`.
 | `FASTCLAW_STORAGE_TYPE` | `sqlite` | `sqlite` or `postgres`. |
 | `FASTCLAW_STORAGE_DSN` | empty | Postgres DSN, e.g. `postgres://u:p@host:5432/db?sslmode=disable`. Empty = sqlite at `$FASTCLAW_HOME/fastclaw.db`. |
 | `FASTCLAW_STORAGE_AUTO_MIGRATE` | `true` | Apply schema migrations on boot. In production set to `false` and run `fastclaw migrate-db` during deployment. |
-| `FASTCLAW_WORKSPACE_STORE_TYPE` | `catalog` | `catalog` (SQL metadata + object store bytes) or `directfs` (local filesystem, single-node only). |
+| `FASTCLAW_WORKSPACE_STORE_TYPE` | `directfs` | `directfs` (filesystem-native workspace store) or deprecated `catalog` (SQL metadata + object store bytes). |
 | `FASTCLAW_WORKSPACE_STORE_ROOT` | `$FASTCLAW_WORKSPACE_ROOT/workspace-store` for `directfs` | Root path for the `directfs` workspace backend. Use a dedicated subdirectory, not the workspace root itself. |
 | `FASTCLAW_WORKSPACE_RUNTIME_ROOT` | `$FASTCLAW_RUNTIME_ROOT/workspace-runtime` when set, otherwise `$FASTCLAW_HOME/workspace-runtime` | Host directory mounted as Docker `/workspace`. Keep this on node-local storage in NAS-backed deployments. |
 | `FASTCLAW_NODE_ID` | hostname | Node identity for shared maintenance jobs (workspace GC, etc.). |
@@ -250,6 +250,9 @@ fastclaw daemon install     # register as a launchd / systemd service
 overrides the daemon log path. In daemon mode, the wrapper also rotates logs
 locally with defaults of `50MB` per file and `5` backups; override with
 `FASTCLAW_LOG_MAX_SIZE_MB` and `FASTCLAW_LOG_MAX_BACKUPS`.
+
+LLM debug dumps (`FASTCLAW_DUMP_LLM*`) also default under
+`$FASTCLAW_RUNTIME_ROOT/logs/` and can be overridden per file.
 
 ### Manage agents from the CLI (`fastclaw agents …`)
 

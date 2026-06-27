@@ -199,7 +199,7 @@ func (sl *SkillsLoader) LoadSkillsContext(ctx context.Context) []Skill {
 	// uploaded on another replica is visible here this turn, not on next
 	// pod restart. Cheap idempotent hydrate; the store does "skip if size
 	// matches" per object.
-	if sl.workspaceStore != nil {
+	if sl.workspaceStore != nil && !workspace.UsesSharedHomeSkills(sl.workspaceStore) {
 		managedDir := fastclawManagedDir()
 		if managedDir != "" {
 			keep := BundledSkillNames()
