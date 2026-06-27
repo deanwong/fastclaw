@@ -50,7 +50,7 @@ import {
   type UserSummary,
   type ProviderRow,
 } from "@/lib/api";
-import { absoluteAppURL, appPath } from "@/lib/base-path";
+import { absoluteAppURL, apiURL, appPath } from "@/lib/base-path";
 import { useLocale } from "@/i18n";
 import {
   Select,
@@ -92,7 +92,7 @@ function AgentAvatar({
       </div>
     );
   }
-  const url = bust ? `${agent.avatarUrl}?v=${bust}` : agent.avatarUrl;
+  const url = bust ? `${apiURL(agent.avatarUrl)}?v=${bust}` : apiURL(agent.avatarUrl);
   return (
     // eslint-disable-next-line @next/next/no-img-element
     <img
