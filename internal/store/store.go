@@ -120,6 +120,11 @@ type Store interface {
 	// mounting the sandbox.
 	LookupSessionProject(ctx context.Context, userID, agentID, sessionKey string) (string, error)
 
+	// --- Session archives ---
+	GetSessionArchive(ctx context.Context, userID, agentID, sessionID string) (*SessionArchiveRecord, error)
+	SaveSessionArchive(ctx context.Context, rec *SessionArchiveRecord) error
+	ListSessionArchiveCandidates(ctx context.Context, before time.Time, limit int) ([]SessionArchiveCandidate, error)
+
 	// --- Projects (per user, per agent — workspace folder grouping) ---
 	//
 	// A project is just (name, description) plus a stable id; the
@@ -515,6 +520,39 @@ type SessionMeta struct {
 	Title        string    `json:"title,omitempty"`
 	MessageCount int       `json:"messageCount"`
 	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+const (
+	SessionArchiveStatusPending   = "pending"
+	SessionArchiveStatusArchiving = "archiving"
+	SessionArchiveStatusArchived  = "archived"
+	SessionArchiveStatusRestoring = "restoring"
+	SessionArchiveStatusFailed    = "failed"
+	SessionArchiveStatusActive    = "active"
+)
+
+type SessionArchiveRecord struct {
+	SessionID        string     `json:"sessionId"`
+	AgentID          string     `json:"agentId"`
+	UserID           string     `json:"userId"`
+	ArchiveStatus    string     `json:"archiveStatus"`
+	ArchiveKey       string     `json:"archiveKey,omitempty"`
+	ArchiveBucket    string     `json:"archiveBucket,omitempty"`
+	ArchiveSizeBytes int64      `json:"archiveSizeBytes,omitempty"`
+	ArchiveSHA256    string     `json:"archiveSha256,omitempty"`
+	LastActiveAt     time.Time  `json:"lastActiveAt"`
+	ArchivedAt       *time.Time `json:"archivedAt,omitempty"`
+	RestoredAt       *time.Time `json:"restoredAt,omitempty"`
+	ErrorMessage     string     `json:"errorMessage,omitempty"`
+	UpdatedAt        time.Time  `json:"updatedAt"`
+}
+
+type SessionArchiveCandidate struct {
+	UserID       string
+	AgentID      string
+	SessionID    string
+	ProjectID    string
+	LastActiveAt time.Time
 }
 
 // AdminChatSessionRecord is a cross-tenant session listing row joined with

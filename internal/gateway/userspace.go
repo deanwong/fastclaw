@@ -609,7 +609,7 @@ func (sp *UserSpace) EnsureAgent(ctx context.Context, st store.Store, mb *bus.Me
 // by the resulting UserSpace. Pass nil when sandbox is disabled at
 // system scope; agents will run with path-only file roots in that
 // case.
-func loadUserSpace(ctx context.Context, userID string, mb *bus.MessageBus, st store.Store, ws workspace.Store, meter usage.Meter, systemSandboxPool sandbox.ExecutorPool, pluginMgr *plugin.Manager, tracer observability.RuntimeTracer, obsCfg observability.Config, env *config.EnvConfig) (*UserSpace, error) {
+func loadUserSpace(ctx context.Context, userID string, mb *bus.MessageBus, st store.Store, ws workspace.Store, archive session.ArchiveRestorer, meter usage.Meter, systemSandboxPool sandbox.ExecutorPool, pluginMgr *plugin.Manager, tracer observability.RuntimeTracer, obsCfg observability.Config, env *config.EnvConfig) (*UserSpace, error) {
 	if userID == "" {
 		return nil, fmt.Errorf("loadUserSpace: userID required")
 	}
@@ -762,6 +762,9 @@ func loadUserSpace(ctx context.Context, userID string, mb *bus.MessageBus, st st
 	}
 	if ws != nil {
 		managerOpts = append(managerOpts, agent.WithWorkspaceStore(ws))
+	}
+	if archive != nil {
+		managerOpts = append(managerOpts, agent.WithSessionArchiveRestorer(archive))
 	}
 	if meter != nil {
 		managerOpts = append(managerOpts, agent.WithMeter(meter))
@@ -919,6 +922,7 @@ type userSpaceRegistry struct {
 	bus               *bus.MessageBus
 	store             store.Store
 	workspace         workspace.Store
+	archive           session.ArchiveRestorer
 	meter             usage.Meter
 	systemSandboxPool sandbox.ExecutorPool
 	// pluginMgr is the shared (process-wide) plugin manager. Nil
@@ -939,12 +943,13 @@ type userSpaceEntry struct {
 	lastUsed time.Time
 }
 
-func newUserSpaceRegistry(mb *bus.MessageBus, st store.Store, ws workspace.Store, meter usage.Meter, systemSandboxPool sandbox.ExecutorPool, pluginMgr *plugin.Manager, env *config.EnvConfig) *userSpaceRegistry {
+func newUserSpaceRegistry(mb *bus.MessageBus, st store.Store, ws workspace.Store, archive session.ArchiveRestorer, meter usage.Meter, systemSandboxPool sandbox.ExecutorPool, pluginMgr *plugin.Manager, env *config.EnvConfig) *userSpaceRegistry {
 	return &userSpaceRegistry{
 		spaces:            make(map[string]*userSpaceEntry),
 		bus:               mb,
 		store:             st,
 		workspace:         ws,
+		archive:           archive,
 		meter:             meter,
 		systemSandboxPool: systemSandboxPool,
 		pluginMgr:         pluginMgr,
@@ -977,7 +982,7 @@ func (r *userSpaceRegistry) getOrLoad(ctx context.Context, userID string) (*User
 		e.lastUsed = time.Now()
 		return e.space, nil
 	}
-	sp, err := loadUserSpace(ctx, userID, r.bus, r.store, r.workspace, r.meter, r.systemSandboxPool, r.pluginMgr, r.tracer, r.obsCfg, r.envCfg)
+	sp, err := loadUserSpace(ctx, userID, r.bus, r.store, r.workspace, r.archive, r.meter, r.systemSandboxPool, r.pluginMgr, r.tracer, r.obsCfg, r.envCfg)
 	if err != nil {
 		return nil, err
 	}

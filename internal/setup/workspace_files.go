@@ -21,9 +21,12 @@ type workspaceFileItem struct {
 	ModTime     int64
 }
 
-func (s *Server) listWorkspaceFiles(ctx context.Context, view workspace.ViewRef) (int64, []workspaceFileItem, error) {
+func (s *Server) listWorkspaceFiles(ctx context.Context, userID string, view workspace.ViewRef) (int64, []workspaceFileItem, error) {
 	if s.workspace == nil || s.workspace.Store == nil {
 		return 0, nil, errors.New("no workspace")
+	}
+	if err := s.restoreArchivedWorkspaceView(ctx, userID, view); err != nil {
+		return 0, nil, err
 	}
 	files, err := s.workspace.Store.List(ctx, view.AgentID, view.ProjectID, view.SessionID)
 	if err != nil {
@@ -233,9 +236,12 @@ func scopeKindForWorkspaceObject(view workspace.ViewRef, p string) string {
 	}
 }
 
-func (s *Server) openWorkspaceFile(ctx context.Context, view workspace.ViewRef, p string) (io.ReadCloser, string, error) {
+func (s *Server) openWorkspaceFile(ctx context.Context, userID string, view workspace.ViewRef, p string) (io.ReadCloser, string, error) {
 	if s.workspace == nil || s.workspace.Store == nil {
 		return nil, "", errors.New("no workspace")
+	}
+	if err := s.restoreArchivedWorkspaceView(ctx, userID, view); err != nil {
+		return nil, "", err
 	}
 	rc, err := s.workspace.Store.Get(ctx, view.AgentID, view.ProjectID, view.SessionID, p)
 	if err != nil {
@@ -244,7 +250,14 @@ func (s *Server) openWorkspaceFile(ctx context.Context, view workspace.ViewRef, 
 	return rc, path.Base(logicalPathForWorkspaceObject(view, p)), nil
 }
 
-func (s *Server) openUniqueAgentTreeLogicalFile(ctx context.Context, view workspace.ViewRef, p string) (io.ReadCloser, string, error) {
+func (s *Server) restoreArchivedWorkspaceView(ctx context.Context, userID string, view workspace.ViewRef) error {
+	if s.workspace == nil || s.workspace.Archive == nil || view.SessionID == "" {
+		return nil
+	}
+	return s.workspace.Archive.RestoreOnAccess(ctx, userID, view.AgentID, view.ProjectID, view.SessionID)
+}
+
+func (s *Server) openUniqueAgentTreeLogicalFile(ctx context.Context, userID string, view workspace.ViewRef, p string) (io.ReadCloser, string, error) {
 	if s.workspace == nil || s.workspace.Store == nil || view.Kind != workspace.ViewKindAgentTree {
 		return nil, "", workspace.ErrNotFound
 	}
@@ -269,5 +282,5 @@ func (s *Server) openUniqueAgentTreeLogicalFile(ctx context.Context, view worksp
 	if match == "" {
 		return nil, "", workspace.ErrNotFound
 	}
-	return s.openWorkspaceFile(ctx, view, match)
+	return s.openWorkspaceFile(ctx, userID, view, match)
 }

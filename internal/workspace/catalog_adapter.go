@@ -314,6 +314,7 @@ type WorkspaceRuntime struct {
 	Files        *FileService
 	Store        Store
 	Materializer *Materializer
+	Archive      *SessionArchiveManager
 	snapshots    *snapshotWorker
 }
 
@@ -370,6 +371,31 @@ func NewRuntimeFromConfig(
 	default:
 		return nil, fmt.Errorf("unsupported workspace store type %q", cfg.Type)
 	}
+}
+
+func (r *WorkspaceRuntime) ConfigureSessionArchive(
+	cfg config.SessionArchiveCfg,
+	workspaceRoot string,
+	st store.Store,
+	objectStore BlobStore,
+	bucket string,
+) error {
+	if r == nil {
+		return nil
+	}
+	scoper, _ := r.Store.(SessionScoper)
+	if err := validateArchiveConfig(cfg, workspaceRoot, objectStore, scoper); err != nil {
+		return err
+	}
+	r.Archive = NewSessionArchiveManager(SessionArchiveOptions{
+		Config:        cfg,
+		WorkspaceRoot: workspaceRoot,
+		Store:         st,
+		Scoper:        scoper,
+		BlobStore:     objectStore,
+		Bucket:        bucket,
+	})
+	return nil
 }
 
 func (r *WorkspaceRuntime) Close() {

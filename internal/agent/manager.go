@@ -49,6 +49,7 @@ type managerOpts struct {
 	sessionStore    session.SessionStore
 	memoryStore     MemoryStore
 	workspaceStore  workspace.Store
+	archiveRestorer session.ArchiveRestorer
 	dataStore       store.Store
 	meter           usage.Meter
 	userID          string
@@ -79,6 +80,10 @@ func WithUserID(userID string) ManagerOption {
 // shared storage instead of pod-local filesystem.
 func WithWorkspaceStore(ws workspace.Store) ManagerOption {
 	return func(o *managerOpts) { o.workspaceStore = ws }
+}
+
+func WithSessionArchiveRestorer(restorer session.ArchiveRestorer) ManagerOption {
+	return func(o *managerOpts) { o.archiveRestorer = restorer }
 }
 
 // WithDataStore exposes the platform's relational store to agents. The
@@ -244,6 +249,7 @@ func (m *Manager) buildAgent(rc config.ResolvedAgent, prov provider.Provider, mb
 	}
 	if m.opts.sessionStore != nil {
 		ag.sessions = session.NewManagerWithStoreForUser(rc.Home+"/sessions", m.opts.sessionStore, m.uid, rc.ID)
+		ag.sessions.SetArchiveRestorer(m.opts.archiveRestorer)
 	}
 	if m.opts.memoryStore != nil {
 		ag.memory = NewMemoryWithStoreForUser(rc.Home, m.opts.memoryStore, m.uid, rc.ID)

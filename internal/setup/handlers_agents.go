@@ -998,7 +998,7 @@ func (s *Server) handleAgentFileList(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	headRevision, files, err := s.listWorkspaceFiles(r.Context(), view)
+	headRevision, files, err := s.listWorkspaceFiles(r.Context(), s.effectiveUserID(r), view)
 	if err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1272,7 +1272,7 @@ func (s *Server) handleAgentFile(w http.ResponseWriter, r *http.Request) {
 		}
 		firstErr := workspace.ErrNotFound
 		for _, candidate := range fileIDs {
-			rc, displayName, err := s.openWorkspaceFile(r.Context(), view, candidate)
+			rc, displayName, err := s.openWorkspaceFile(r.Context(), s.effectiveUserID(r), view, candidate)
 			if err == nil {
 				defer rc.Close()
 				setFileResponseHeaders(w, r, displayName)
@@ -1285,7 +1285,7 @@ func (s *Server) handleAgentFile(w http.ResponseWriter, r *http.Request) {
 		}
 		if view.Kind == workspace.ViewKindAgentTree {
 			for _, candidate := range fileIDs {
-				rc, displayName, err := s.openUniqueAgentTreeLogicalFile(r.Context(), view, candidate)
+				rc, displayName, err := s.openUniqueAgentTreeLogicalFile(r.Context(), s.effectiveUserID(r), view, candidate)
 				if err == nil {
 					defer rc.Close()
 					setFileResponseHeaders(w, r, displayName)
@@ -1556,6 +1556,10 @@ func (s *Server) handleAgentFileDelete(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	if err := s.restoreArchivedWorkspaceView(r.Context(), s.effectiveUserID(r), view); err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
 	err = s.workspace.Store.Delete(r.Context(), view.AgentID, view.ProjectID, view.SessionID, fileID)
 	if err != nil {
 		if s.workspace.Files == nil || !errors.Is(err, workspace.ErrNotFound) {
@@ -1611,6 +1615,10 @@ func (s *Server) handleAgentFileUpload(w http.ResponseWriter, r *http.Request) {
 	case projectID != "":
 		view = workspace.ViewRef{Kind: workspace.ViewKindProjectTree, AgentID: id, ProjectID: projectID}
 	}
+	if err := s.restoreArchivedWorkspaceView(r.Context(), s.effectiveUserID(r), view); err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
 	saved := make([]map[string]any, 0, len(headers))
 	for _, h := range headers {
 		fh, err := h.Open()
@@ -1661,7 +1669,7 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	_, files, err := s.listWorkspaceFiles(r.Context(), view)
+	_, files, err := s.listWorkspaceFiles(r.Context(), s.effectiveUserID(r), view)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1707,7 +1715,7 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 			failed++
 			continue
 		}
-		rc, _, err := s.openWorkspaceFile(r.Context(), view, file.Path)
+		rc, _, err := s.openWorkspaceFile(r.Context(), s.effectiveUserID(r), view, file.Path)
 		if err != nil {
 			slog.Warn("zip: open object failed", "agent", id, "path", entryName, "err", err)
 			failed++
