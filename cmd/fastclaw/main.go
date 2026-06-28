@@ -278,6 +278,7 @@ func runGateway(port int) error {
 	if err := turnLifecycle.Start(ctx); err != nil {
 		return fmt.Errorf("start turn lifecycle coordinator: %w", err)
 	}
+	startPProfServer(ctx, env.PProf)
 	go func() {
 		if err := webSrv.Run(ctx); err != nil {
 			slog.Error("web server error", "error", err)

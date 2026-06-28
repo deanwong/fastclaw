@@ -33,6 +33,7 @@ type EnvConfig struct {
 	Log            EnvLog
 	Observability  EnvObservability
 	APM            EnvAPM
+	PProf          EnvPProf
 }
 
 type EnvGateway struct {
@@ -255,6 +256,7 @@ func LoadEnv() *EnvConfig {
 	}
 
 	loadAPMEnv(cfg)
+	loadPProfEnv(cfg)
 
 	// Observability / Langfuse
 	if v := os.Getenv("FASTCLAW_OBSERVABILITY_ENABLED"); v != "" {
