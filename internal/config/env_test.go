@@ -162,6 +162,87 @@ func TestLoadEnvReadsEnterpriseHRSyncStrategy(t *testing.T) {
 	}
 }
 
+func TestLoadEnvReadsPubSubAndRedisConfig(t *testing.T) {
+	t.Setenv("FASTCLAW_PUBSUB_ENABLED", "true")
+	t.Setenv("FASTCLAW_PUBSUB_BACKEND", "redis")
+	t.Setenv("FASTCLAW_PUBSUB_CHANNEL", "fastclaw.custom")
+	t.Setenv("FASTCLAW_REDIS_URL", "redis://127.0.0.1:6379/0?mode=standalone")
+	t.Setenv("FASTCLAW_TURN_LIFECYCLE_ENABLED", "true")
+
+	cfg := LoadEnv()
+
+	if !cfg.TurnLifecycle.Enabled {
+		t.Fatal("turn lifecycle should be enabled")
+	}
+	if !cfg.PubSub.Enabled {
+		t.Fatal("pubsub should be enabled")
+	}
+	if cfg.PubSub.Backend != "redis" || cfg.PubSub.Channel != "fastclaw.custom" {
+		t.Fatalf("pubsub config mismatch: backend=%q channel=%q", cfg.PubSub.Backend, cfg.PubSub.Channel)
+	}
+	if got := cfg.Redis.URL; got != "redis://127.0.0.1:6379/0?mode=standalone" {
+		t.Fatalf("redis url = %q", got)
+	}
+}
+
+func TestLoadEnvReadsLegacyTurnStopPubSubFallbacks(t *testing.T) {
+	unsetEnvForTest(t, "FASTCLAW_PUBSUB_ENABLED")
+	unsetEnvForTest(t, "FASTCLAW_PUBSUB_BACKEND")
+	unsetEnvForTest(t, "FASTCLAW_PUBSUB_CHANNEL")
+	unsetEnvForTest(t, "FASTCLAW_PUBSUB_PG_DSN")
+	unsetEnvForTest(t, "FASTCLAW_REDIS_URL")
+	unsetEnvForTest(t, "FASTCLAW_TURN_LIFECYCLE_ENABLED")
+	t.Setenv("FASTCLAW_TURNSTOP_BACKEND", "redis")
+	t.Setenv("FASTCLAW_TURNSTOP_CHANNEL", "fastclaw.legacy")
+	t.Setenv("FASTCLAW_TURNSTOP_REDIS_URL", "redis://127.0.0.1:6379/0?mode=standalone")
+
+	cfg := LoadEnv()
+
+	if !cfg.TurnLifecycle.Enabled || !cfg.TurnStop.Enabled || !cfg.PubSub.Enabled {
+		t.Fatalf("legacy turnstop backend should enable lifecycle and pubsub: lifecycle=%v turnstop=%v pubsub=%v", cfg.TurnLifecycle.Enabled, cfg.TurnStop.Enabled, cfg.PubSub.Enabled)
+	}
+	if cfg.PubSub.Backend != "redis" || cfg.PubSub.Channel != "fastclaw.legacy" {
+		t.Fatalf("legacy pubsub mismatch: backend=%q channel=%q", cfg.PubSub.Backend, cfg.PubSub.Channel)
+	}
+	if got := cfg.Redis.URL; got != "redis://127.0.0.1:6379/0?mode=standalone" {
+		t.Fatalf("legacy redis url = %q", got)
+	}
+}
+
+func TestLoadEnvTurnStopEnabledEnablesDefaultPubSub(t *testing.T) {
+	unsetEnvForTest(t, "FASTCLAW_PUBSUB_ENABLED")
+	unsetEnvForTest(t, "FASTCLAW_PUBSUB_BACKEND")
+	unsetEnvForTest(t, "FASTCLAW_TURN_LIFECYCLE_ENABLED")
+	t.Setenv("FASTCLAW_TURNSTOP_ENABLED", "true")
+
+	cfg := LoadEnv()
+
+	if !cfg.TurnLifecycle.Enabled || !cfg.TurnStop.Enabled || !cfg.PubSub.Enabled {
+		t.Fatalf("turnstop enabled should enable default lifecycle pubsub: lifecycle=%v turnstop=%v pubsub=%v", cfg.TurnLifecycle.Enabled, cfg.TurnStop.Enabled, cfg.PubSub.Enabled)
+	}
+	if cfg.PubSub.Backend != "" {
+		t.Fatalf("default pubsub backend = %q, want empty so startup falls back to pg", cfg.PubSub.Backend)
+	}
+}
+
+func TestLoadEnvTurnLifecycleEnabledEnablesDefaultPubSub(t *testing.T) {
+	unsetEnvForTest(t, "FASTCLAW_PUBSUB_ENABLED")
+	unsetEnvForTest(t, "FASTCLAW_PUBSUB_BACKEND")
+	t.Setenv("FASTCLAW_TURN_LIFECYCLE_ENABLED", "true")
+
+	cfg := LoadEnv()
+
+	if !cfg.TurnLifecycle.Enabled || !cfg.PubSub.Enabled {
+		t.Fatalf("turn lifecycle enabled should enable default pubsub: lifecycle=%v pubsub=%v", cfg.TurnLifecycle.Enabled, cfg.PubSub.Enabled)
+	}
+	if cfg.TurnStop.Enabled {
+		t.Fatal("new turn lifecycle env should not require legacy TurnStop flag")
+	}
+	if cfg.PubSub.Backend != "" {
+		t.Fatalf("default pubsub backend = %q, want empty so startup falls back to pg", cfg.PubSub.Backend)
+	}
+}
+
 func TestLoadEnvDefaultsEnterpriseHRSyncStrategy(t *testing.T) {
 	unsetEnvForTest(t, "FASTCLAW_ENTERPRISE_HR_SYNC_STRATEGY")
 

@@ -40,6 +40,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/toolproviders/tts"
 	"github.com/fastclaw-ai/fastclaw/internal/toolproviders/webfetch"
 	"github.com/fastclaw-ai/fastclaw/internal/toolproviders/websearch"
+	"github.com/fastclaw-ai/fastclaw/internal/turnlifecycle"
 	"github.com/fastclaw-ai/fastclaw/internal/usage"
 	"github.com/fastclaw-ai/fastclaw/internal/users"
 	"github.com/fastclaw-ai/fastclaw/internal/webhook"
@@ -162,22 +163,23 @@ func buildToolChainFromResolved(resolved config.ResolvedAgent, category string) 
 // per-UserSpace `SandboxPool` field is just a borrowed reference;
 // shutdown closes this single pool.
 type Gateway struct {
-	bus          *bus.MessageBus
-	users        *userSpaceRegistry
-	chanMgr      *channels.Manager
-	webChan      *channels.WebChannel
-	scheduler    *cron.Scheduler
-	webhookSrv   *webhook.Server
-	pluginMgr    *plugin.Manager
-	taskQueue    *taskqueue.Queue
-	store        store.Store
-	accounts     *users.Accounts
-	holderID     string
-	workspace    *workspace.WorkspaceRuntime
-	usageScanner *workspace.DirectFSUsageScanner
-	sandboxPool  sandbox.ExecutorPool
-	usage        usage.Meter
-	envCfg       *config.EnvConfig
+	bus                   *bus.MessageBus
+	users                 *userSpaceRegistry
+	chanMgr               *channels.Manager
+	webChan               *channels.WebChannel
+	scheduler             *cron.Scheduler
+	webhookSrv            *webhook.Server
+	pluginMgr             *plugin.Manager
+	taskQueue             *taskqueue.Queue
+	store                 store.Store
+	accounts              *users.Accounts
+	holderID              string
+	workspace             *workspace.WorkspaceRuntime
+	usageScanner          *workspace.DirectFSUsageScanner
+	sandboxPool           sandbox.ExecutorPool
+	turnLifecycleRegistry turnlifecycle.Registry
+	usage                 usage.Meter
+	envCfg                *config.EnvConfig
 	// chatEvents, when set, lets bus-fired web turns (cron / goal
 	// continuation / heartbeat / sub-agent) stream through the same
 	// SSE hub a user-typed POST /api/chat turn uses. Nil-safe: unset
@@ -193,6 +195,15 @@ type Gateway struct {
 // RuntimeTracer returns the gateway's runtime tracer.
 // Always non-nil: returns a noop tracer when observability is disabled.
 func (g *Gateway) RuntimeTracer() observability.RuntimeTracer { return g.tracer }
+
+// SetTurnLifecycleRegistry wires the shared in-process lifecycle registry into
+// the gateway so newly loaded user spaces can register turn cancel hooks.
+func (g *Gateway) SetTurnLifecycleRegistry(reg turnlifecycle.Registry) {
+	g.turnLifecycleRegistry = reg
+	if g.users != nil {
+		g.users.turnLifecycleRegistry = reg
+	}
+}
 
 // SetChatEvents wires the agent event hub the setup server lazy-inits.
 // Must be called before Run() so the very first bus-fired web turn
@@ -400,7 +411,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		usageScanner: usageScanner,
 		usage:        meter,
 		sandboxPool:  systemSandboxPool,
-		users:        newUserSpaceRegistry(mb, st, wsRuntime.Store, wsRuntime.Archive, meter, systemSandboxPool, pluginMgr, env),
+		users:        newUserSpaceRegistry(mb, st, wsRuntime.Store, wsRuntime.Archive, meter, systemSandboxPool, pluginMgr, env, nil),
 		chanMgr:      chanMgr,
 		webChan:      webChan,
 		scheduler:    scheduler,

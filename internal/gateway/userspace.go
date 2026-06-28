@@ -23,6 +23,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/session"
 	"github.com/fastclaw-ai/fastclaw/internal/skills"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
+	"github.com/fastclaw-ai/fastclaw/internal/turnlifecycle"
 	"github.com/fastclaw-ai/fastclaw/internal/usage"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
@@ -609,7 +610,7 @@ func (sp *UserSpace) EnsureAgent(ctx context.Context, st store.Store, mb *bus.Me
 // by the resulting UserSpace. Pass nil when sandbox is disabled at
 // system scope; agents will run with path-only file roots in that
 // case.
-func loadUserSpace(ctx context.Context, userID string, mb *bus.MessageBus, st store.Store, ws workspace.Store, archive session.ArchiveRestorer, meter usage.Meter, systemSandboxPool sandbox.ExecutorPool, pluginMgr *plugin.Manager, tracer observability.RuntimeTracer, obsCfg observability.Config, env *config.EnvConfig) (*UserSpace, error) {
+func loadUserSpace(ctx context.Context, userID string, mb *bus.MessageBus, st store.Store, ws workspace.Store, archive session.ArchiveRestorer, meter usage.Meter, systemSandboxPool sandbox.ExecutorPool, pluginMgr *plugin.Manager, tracer observability.RuntimeTracer, obsCfg observability.Config, env *config.EnvConfig, turnLifecycleRegistry turnlifecycle.Registry) (*UserSpace, error) {
 	if userID == "" {
 		return nil, fmt.Errorf("loadUserSpace: userID required")
 	}
@@ -772,6 +773,9 @@ func loadUserSpace(ctx context.Context, userID string, mb *bus.MessageBus, st st
 	if tracer != nil && tracer.Enabled() {
 		managerOpts = append(managerOpts, agent.WithRuntimeTracer(tracer, obsCfg))
 	}
+	if turnLifecycleRegistry != nil {
+		managerOpts = append(managerOpts, agent.WithTurnLifecycleRegistry(turnLifecycleRegistry))
+	}
 	agentMgr, err := agent.NewManager(resolved, prov, mb, managerOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("create agent manager for user %q: %w", userID, err)
@@ -929,9 +933,10 @@ type userSpaceRegistry struct {
 	// when systemPlugins is disabled. Used by loadUserSpace and
 	// EnsureAgent to register hook-type plugins onto each agent's
 	// HookRegistry, gated by per-agent plugins.enabled config.
-	pluginMgr *plugin.Manager
-	envCfg    *config.EnvConfig
-	idleTTL   time.Duration
+	pluginMgr             *plugin.Manager
+	envCfg                *config.EnvConfig
+	turnLifecycleRegistry turnlifecycle.Registry
+	idleTTL               time.Duration
 	// tracer is the shared runtime observability tracer. Passed through
 	// to agent managers so every agent can emit OTel spans.
 	tracer observability.RuntimeTracer
@@ -943,19 +948,20 @@ type userSpaceEntry struct {
 	lastUsed time.Time
 }
 
-func newUserSpaceRegistry(mb *bus.MessageBus, st store.Store, ws workspace.Store, archive session.ArchiveRestorer, meter usage.Meter, systemSandboxPool sandbox.ExecutorPool, pluginMgr *plugin.Manager, env *config.EnvConfig) *userSpaceRegistry {
+func newUserSpaceRegistry(mb *bus.MessageBus, st store.Store, ws workspace.Store, archive session.ArchiveRestorer, meter usage.Meter, systemSandboxPool sandbox.ExecutorPool, pluginMgr *plugin.Manager, env *config.EnvConfig, turnLifecycleRegistry turnlifecycle.Registry) *userSpaceRegistry {
 	return &userSpaceRegistry{
-		spaces:            make(map[string]*userSpaceEntry),
-		bus:               mb,
-		store:             st,
-		workspace:         ws,
-		archive:           archive,
-		meter:             meter,
-		systemSandboxPool: systemSandboxPool,
-		pluginMgr:         pluginMgr,
-		envCfg:            env,
-		idleTTL:           30 * time.Minute,
-		tracer:            observability.NewNoopTracer(),
+		spaces:                make(map[string]*userSpaceEntry),
+		bus:                   mb,
+		store:                 st,
+		workspace:             ws,
+		archive:               archive,
+		meter:                 meter,
+		systemSandboxPool:     systemSandboxPool,
+		pluginMgr:             pluginMgr,
+		envCfg:                env,
+		turnLifecycleRegistry: turnLifecycleRegistry,
+		idleTTL:               30 * time.Minute,
+		tracer:                observability.NewNoopTracer(),
 	}
 }
 
@@ -982,7 +988,7 @@ func (r *userSpaceRegistry) getOrLoad(ctx context.Context, userID string) (*User
 		e.lastUsed = time.Now()
 		return e.space, nil
 	}
-	sp, err := loadUserSpace(ctx, userID, r.bus, r.store, r.workspace, r.archive, r.meter, r.systemSandboxPool, r.pluginMgr, r.tracer, r.obsCfg, r.envCfg)
+	sp, err := loadUserSpace(ctx, userID, r.bus, r.store, r.workspace, r.archive, r.meter, r.systemSandboxPool, r.pluginMgr, r.tracer, r.obsCfg, r.envCfg, r.turnLifecycleRegistry)
 	if err != nil {
 		return nil, err
 	}

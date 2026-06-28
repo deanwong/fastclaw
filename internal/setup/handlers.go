@@ -26,6 +26,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/scope"
 	"github.com/fastclaw-ai/fastclaw/internal/session"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
+	"github.com/fastclaw-ai/fastclaw/internal/turnlifecycle"
 	"github.com/fastclaw-ai/fastclaw/internal/users"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
@@ -1040,6 +1041,79 @@ func (s *Server) handleChatSteer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonResponse(w, http.StatusConflict, map[string]any{"buffered": false})
+}
+
+type stopRequest struct {
+	AgentID   string `json:"agentId"`
+	SessionID string `json:"sessionId"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+func (s *Server) handleChatStop(w http.ResponseWriter, r *http.Request) {
+	var req stopRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if strings.TrimSpace(req.AgentID) == "" || strings.TrimSpace(req.SessionID) == "" {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "agentId and sessionId required"})
+		return
+	}
+	ag := s.resolveAgent(r, req.AgentID)
+	if ag == nil {
+		jsonResponse(w, http.StatusNotFound, map[string]any{"error": "agent not found"})
+		return
+	}
+	uid := s.effectiveUserID(r)
+	if uid == "" {
+		jsonResponse(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		return
+	}
+	if s.turnLifecycle == nil {
+		jsonResponse(w, http.StatusServiceUnavailable, map[string]any{"error": "turn lifecycle coordinator not configured"})
+		return
+	}
+	if s.dataStore == nil {
+		jsonResponse(w, http.StatusServiceUnavailable, map[string]any{"error": "data store not configured"})
+		return
+	}
+	leaseStore, ok := s.dataStore.(store.SessionTurnLeaseStore)
+	if !ok {
+		jsonResponse(w, http.StatusServiceUnavailable, map[string]any{"error": "turn lease store not configured"})
+		return
+	}
+	lease, err := leaseStore.GetSessionTurnLease(r.Context(), uid, req.AgentID, req.SessionID)
+	if err != nil {
+		jsonResponse(w, http.StatusNotFound, map[string]any{"error": "session not found"})
+		return
+	}
+	turnID := strings.TrimSpace(lease.TurnID)
+	if turnID == "" || lease.Status != "active" || time.Now().UTC().After(lease.ExpiresAt) {
+		jsonResponse(w, http.StatusConflict, map[string]any{"error": "turn not active"})
+		return
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = "user_cancelled"
+	}
+	if _, err := leaseStore.RequestSessionTurnStop(r.Context(), uid, req.AgentID, req.SessionID, turnID, reason); err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	ev := turnlifecycle.Event{
+		UserID:    uid,
+		AgentID:   req.AgentID,
+		SessionID: req.SessionID,
+		TurnID:    turnID,
+		Type:      turnlifecycle.EventTypeStopRequested,
+		Reason:    reason,
+		Source:    "http",
+	}
+	if err := s.turnLifecycle.RequestStop(r.Context(), ev); err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	jsonResponse(w, http.StatusAccepted, map[string]any{"ok": true, "turnId": turnID})
 }
 
 // agentTurnTimeout is the upper bound on how long an agent goroutine

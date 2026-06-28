@@ -624,6 +624,26 @@ func TestLifecycle_ReleaseFlushesSnapshotBeforeInnerRelease(t *testing.T) {
 	rc.Close()
 }
 
+func TestLifecycle_DiscardDoesNotCreateSandboxForFlush(t *testing.T) {
+	ws := newFakeWorkspace()
+	pool := newSnappingPool(map[string][]byte{"cancelled.txt": []byte("saved")})
+
+	lp := NewLifecyclePool(pool, 0, 0)
+	lp.SetWorkspace(ws)
+	lp.Start()
+	defer lp.CloseAll()
+
+	if _, err := lp.Get(context.Background(), "erin", "", "session-cancel"); err != nil {
+		t.Fatal(err)
+	}
+	if err := lp.Discard("erin", "", "session-cancel"); err != nil {
+		t.Fatal(err)
+	}
+	if got := atomic.LoadInt32(&pool.creates); got != 0 {
+		t.Fatalf("discard created sandbox for flush: creates=%d", got)
+	}
+}
+
 func TestLifecycle_CloseAllFlushesSnapshotsBeforeClose(t *testing.T) {
 	ws := newFakeWorkspace()
 	files := map[string][]byte{"shutdown.txt": []byte("saved")}

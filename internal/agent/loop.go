@@ -35,6 +35,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/session"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 	"github.com/fastclaw-ai/fastclaw/internal/toolproviders"
+	"github.com/fastclaw-ai/fastclaw/internal/turnlifecycle"
 	"github.com/fastclaw-ai/fastclaw/internal/usage"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
@@ -121,7 +122,8 @@ type Agent struct {
 	// pulls a session-scoped executor from it at the top of every turn
 	// so concurrent sessions of the same agent get isolated containers
 	// + isolated /workspace mounts.
-	sandboxPool sandbox.ExecutorPool
+	sandboxPool           sandbox.ExecutorPool
+	turnLifecycleRegistry turnlifecycle.Registry
 	// enterpriseIdentityResolver lazily resolves the current chatter's
 	// enterprise identity when a boundary needs it. The result is cached
 	// on TurnState, so one request/turn only reads external_identities once.
@@ -216,6 +218,53 @@ func (a *Agent) bindSession(ctx context.Context, ts *tools.TurnState, channel, c
 	return ts
 }
 
+func (a *Agent) registerTurnLifecycle(ctx context.Context, userID, turnID, sessionKey, projectID string, cancel context.CancelFunc) func() {
+	reg := a.turnLifecycleRegistry
+	if reg == nil {
+		reg = turnlifecycle.RegistryFromContext(ctx)
+	}
+	if reg == nil || cancel == nil || turnID == "" || sessionKey == "" || userID == "" {
+		return func() {}
+	}
+	key := turnlifecycle.Key(userID, a.name, sessionKey)
+	reg.Register(key, turnID, func() {
+		cancel()
+		if a.sandboxPool != nil {
+			if discarder, ok := a.sandboxPool.(interface {
+				Discard(agentID, projectID, sessionID string) error
+			}); ok {
+				_ = discarder.Discard(a.name, projectID, sessionKey)
+			} else {
+				_ = a.sandboxPool.Release(a.name, projectID, sessionKey)
+			}
+		}
+	})
+	return func() { reg.Release(key, turnID) }
+}
+
+func (a *Agent) acquireTurnLease(ctx context.Context, userID, turnID, sessionKey string) (bool, func()) {
+	ls, ok := a.dataStore.(store.SessionTurnLeaseStore)
+	if !ok || ls == nil || userID == "" || turnID == "" || sessionKey == "" {
+		return true, func() {}
+	}
+	held, err := ls.AcquireSessionTurnLease(ctx, userID, a.name, sessionKey, turnID, turnlifecycle.HolderID(), turnLeaseTimeout)
+	if err != nil {
+		logx.Warn(ctx, "acquire session turn lease failed", "agent", a.name, "session", sessionKey, "error", err)
+		return false, func() {}
+	}
+	if !held {
+		logx.Warn(ctx, "session turn lease not acquired", "agent", a.name, "session", sessionKey, "turn", turnID)
+		return false, func() {}
+	}
+	return true, func() {
+		_ = ls.ReleaseSessionTurnLease(context.Background(), userID, a.name, sessionKey, turnID, turnlifecycle.HolderID())
+	}
+}
+
+func turnActiveMessage() string {
+	return "Another turn is already running for this session."
+}
+
 func requestIDForMessage(msg bus.InboundMessage) string {
 	if msg.MessageID != "" {
 		return msg.MessageID
@@ -226,6 +275,8 @@ func requestIDForMessage(msg bus.InboundMessage) string {
 func newTurnID() string {
 	return uuid.NewString()
 }
+
+const turnLeaseTimeout = 45 * time.Minute
 
 func (a *Agent) bindRequestLogContext(ctx context.Context, msg bus.InboundMessage, chatterUID, turnID, sessionID string) (context.Context, string) {
 	requestID := requestIDForMessage(msg)
@@ -1920,6 +1971,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	sess0.SetChatter(chatterUID)
 	ctx = store.WithChatterUserID(ctx, chatterUID)
 	turnID := newTurnID()
+	ctx = store.WithTurnID(ctx, turnID)
 	ctx, requestID := a.bindRequestLogContext(ctx, msg, chatterUID, turnID, sess0.SessionKey())
 	var turnInput string
 	if a.obsCfg.Capture.Input {
@@ -1946,6 +1998,18 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	var prepSpan observability.SpanHandle
 	prepSpanEnded := false
 	ctx, turnHandle = tracer.StartTurn(ctx, turnMeta)
+	stopCtx, stopCancel := context.WithCancel(ctx)
+	ctx = stopCtx
+	defer stopCancel()
+	leaseHeld, releaseTurnLease := a.acquireTurnLease(ctx, a.ownerUserID, turnID, sess0.SessionKey())
+	defer releaseTurnLease()
+	if !leaseHeld {
+		reply = turnActiveMessage()
+		emitEvent(ctx, ChatEvent{Type: "error", Data: map[string]any{"error": reply, "code": "turn_active"}})
+		emitEvent(ctx, ChatEvent{Type: "done"})
+		return reply
+	}
+	defer a.registerTurnLifecycle(stopCtx, a.ownerUserID, turnID, sess0.SessionKey(), msg.ProjectID, stopCancel)()
 	// Defer: set trace output from named return value, then end span.
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -2852,6 +2916,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	sess0.SetChatter(chatterUID)
 	ctx = store.WithChatterUserID(ctx, chatterUID)
 	turnID := newTurnID()
+	ctx = store.WithTurnID(ctx, turnID)
 	ctx, requestID := a.bindRequestLogContext(ctx, msg, chatterUID, turnID, sess0.SessionKey())
 	var streamTurnInput string
 	if a.obsCfg.Capture.Input {
@@ -2874,6 +2939,19 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 		Input:         streamTurnInput,
 	}
 	ctx, streamTurnHandle := tracer.StartTurn(ctx, streamTurnMeta)
+	stopCtx, stopCancel := context.WithCancel(ctx)
+	ctx = stopCtx
+	defer stopCancel()
+	leaseHeld, releaseTurnLease := a.acquireTurnLease(ctx, a.ownerUserID, turnID, sess0.SessionKey())
+	defer releaseTurnLease()
+	if !leaseHeld {
+		text := turnActiveMessage()
+		emitEvent(ctx, ChatEvent{Type: "error", Data: map[string]any{"error": text, "code": "turn_active"}})
+		emitEvent(ctx, ChatEvent{Type: "done"})
+		streamTurnHandle.End(fmt.Errorf("turn active"))
+		return a.stringStream(text)
+	}
+	defer a.registerTurnLifecycle(stopCtx, a.ownerUserID, turnID, sess0.SessionKey(), msg.ProjectID, stopCancel)()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			turnErr := fmt.Errorf("panic recovered: %v", recovered)

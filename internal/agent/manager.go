@@ -15,6 +15,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
 	"github.com/fastclaw-ai/fastclaw/internal/session"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
+	"github.com/fastclaw-ai/fastclaw/internal/turnlifecycle"
 	"github.com/fastclaw-ai/fastclaw/internal/usage"
 	"github.com/fastclaw-ai/fastclaw/internal/users"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
@@ -47,18 +48,19 @@ func providerForAgent(rc config.ResolvedAgent, shared provider.Provider) provide
 type ManagerOption func(*managerOpts)
 
 type managerOpts struct {
-	sessionStore    session.SessionStore
-	memoryStore     MemoryStore
-	workspaceStore  workspace.Store
-	archiveRestorer session.ArchiveRestorer
-	dataStore       store.Store
-	meter           usage.Meter
-	userID          string
-	globalSkillsCfg config.SkillsCfg
-	unitTokenCfg    config.UnitTokenCfg
-	htSkillTokenCfg config.HTSkillTokenCfg
-	runtimeTracer   observability.RuntimeTracer
-	obsCfg          observability.Config
+	sessionStore          session.SessionStore
+	memoryStore           MemoryStore
+	workspaceStore        workspace.Store
+	archiveRestorer       session.ArchiveRestorer
+	dataStore             store.Store
+	turnLifecycleRegistry turnlifecycle.Registry
+	meter                 usage.Meter
+	userID                string
+	globalSkillsCfg       config.SkillsCfg
+	unitTokenCfg          config.UnitTokenCfg
+	htSkillTokenCfg       config.HTSkillTokenCfg
+	runtimeTracer         observability.RuntimeTracer
+	obsCfg                observability.Config
 }
 
 func WithSessionStore(st session.SessionStore) ManagerOption {
@@ -95,6 +97,10 @@ func WithSessionArchiveRestorer(restorer session.ArchiveRestorer) ManagerOption 
 // review and are wrong for short-fuse reminders).
 func WithDataStore(st store.Store) ManagerOption {
 	return func(o *managerOpts) { o.dataStore = st }
+}
+
+func WithTurnLifecycleRegistry(reg turnlifecycle.Registry) ManagerOption {
+	return func(o *managerOpts) { o.turnLifecycleRegistry = reg }
 }
 
 // WithMeter installs the admin-level token meter on every agent so each
@@ -352,6 +358,7 @@ func (m *Manager) buildAgent(rc config.ResolvedAgent, prov provider.Provider, mb
 		// ReloadWorkspaceFiles after every ctxBuilder rebuild.
 		ag.ctxBuilder.SetTimezoneResolver(ag.chatterLocation)
 	}
+	ag.turnLifecycleRegistry = m.opts.turnLifecycleRegistry
 	// Stamp agentID even when no workspaceStore is wired (single-user
 	// local mode), so usage metering can record per-agent rollups.
 	ag.agentID = rc.ID

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log/slog"
 	"os"
@@ -23,9 +24,12 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/enterpriseauth"
 	"github.com/fastclaw-ai/fastclaw/internal/gateway"
 	"github.com/fastclaw-ai/fastclaw/internal/observability"
+	"github.com/fastclaw-ai/fastclaw/internal/pubsub"
+	"github.com/fastclaw-ai/fastclaw/internal/redisx"
 	"github.com/fastclaw-ai/fastclaw/internal/setup"
 	"github.com/fastclaw-ai/fastclaw/internal/shutdown"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
+	"github.com/fastclaw-ai/fastclaw/internal/turnlifecycle"
 )
 
 // apiResolver adapts *gateway.Gateway to api.UserResolver.
@@ -203,6 +207,12 @@ func runGateway(port int) error {
 		},
 	}
 
+	turnLifecycleRegistry := turnlifecycle.NewRegistry()
+	turnLifecycle, err := buildTurnLifecycleCoordinator(env, gw.Store(), turnLifecycleRegistry)
+	if err != nil {
+		return fmt.Errorf("create turn lifecycle coordinator: %w", err)
+	}
+
 	shutdownState := shutdown.NewState()
 	webSrv := setup.NewServer(port)
 	webSrv.SetBasePath(env.Gateway.BasePath)
@@ -215,6 +225,7 @@ func runGateway(port int) error {
 	webSrv.SetAuth(authResolver)
 	webSrv.SetWebChannel(gw.WebChannel())
 	webSrv.SetShutdownState(shutdownState)
+	webSrv.SetTurnLifecycleCoordinator(turnLifecycle)
 	if !env.APM.HTTPTraceEnabled {
 		if apmLogger != nil {
 			slog.Info("ht-apm http tracing disabled by env",
@@ -245,6 +256,7 @@ func runGateway(port int) error {
 	// SSE pipeline a user-typed turn uses. Must be wired before
 	// gw.Run() starts the bus consumer.
 	gw.SetChatEvents(webSrv.ChatEventHub())
+	gw.SetTurnLifecycleRegistry(turnLifecycleRegistry)
 
 	apiSrv := api.NewServer(&apiResolver{gw: gw}, authResolver, gwCfg)
 	webSrv.SetAPIServer(apiSrv)
@@ -263,6 +275,9 @@ func runGateway(port int) error {
 		shutdownState.StartDrain()
 		slog.Info("shutdown signal received, entering drain mode")
 	}()
+	if err := turnLifecycle.Start(ctx); err != nil {
+		return fmt.Errorf("start turn lifecycle coordinator: %w", err)
+	}
 	go func() {
 		if err := webSrv.Run(ctx); err != nil {
 			slog.Error("web server error", "error", err)
@@ -277,6 +292,56 @@ func runGateway(port int) error {
 	}
 
 	return gw.Run(ctx)
+}
+
+func buildTurnLifecycleCoordinator(env *config.EnvConfig, st store.Store, reg turnlifecycle.Registry) (*turnlifecycle.Coordinator, error) {
+	if env == nil || !env.TurnLifecycle.Enabled || !env.PubSub.Enabled {
+		return turnlifecycle.NewCoordinator(nil, nil, reg), nil
+	}
+	channel := env.PubSub.Channel
+	switch env.PubSub.Backend {
+	case "", "pg":
+		if dbs, ok := st.(interface{ DB() *sql.DB }); ok {
+			if dialecter, ok := st.(interface{ Dialect() string }); ok && dialecter.Dialect() != "postgres" {
+				return nil, fmt.Errorf("turnlifecycle pg backend requires postgres store, got %q", dialecter.Dialect())
+			}
+			dsn := env.PubSub.PGDSN
+			if dsn == "" {
+				if dsner, ok := st.(interface{ DSN() string }); ok {
+					dsn = dsner.DSN()
+				}
+			}
+			if dsn == "" {
+				return nil, fmt.Errorf("turnlifecycle pg backend requires FASTCLAW_PUBSUB_PG_DSN or store DSN")
+			}
+			return turnlifecycle.NewCoordinator(pubsub.NewPGBroadcaster(dbs.DB(), channel), pubsub.NewPGListener(dsn, channel), reg), nil
+		}
+		return nil, fmt.Errorf("turnlifecycle pg backend requires sql store")
+	case "redis":
+		client, err := buildRedisClient(env.Redis.URL)
+		if err != nil {
+			return nil, err
+		}
+		return turnlifecycle.NewCoordinator(pubsub.NewRedisPublisher(client, channel), pubsub.NewRedisSubscriber(client, channel), reg), nil
+	default:
+		return nil, fmt.Errorf("unsupported pubsub backend %q", env.PubSub.Backend)
+	}
+}
+
+func buildRedisClient(raw string) (redisx.Client, error) {
+	cfg, err := redisx.ParseRedisURL(raw)
+	if err != nil {
+		return nil, fmt.Errorf("parse redis url: %w", err)
+	}
+	client, err := redisx.NewUniversalClient(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("build redis client: %w", err)
+	}
+	if err := client.Ping(context.Background()).Err(); err != nil {
+		_ = client.Close()
+		return nil, fmt.Errorf("ping redis: %w", err)
+	}
+	return client, nil
 }
 
 func parseLogLevel(raw string) (slog.Level, bool) {

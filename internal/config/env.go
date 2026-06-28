@@ -21,6 +21,10 @@ type EnvConfig struct {
 	Gateway        EnvGateway
 	Channels       EnvChannels
 	EnterpriseAuth EnvEnterpriseAuth
+	PubSub         EnvPubSub
+	Redis          EnvRedis
+	TurnLifecycle  EnvTurnLifecycle
+	TurnStop       EnvTurnStop
 	Storage        EnvStorage
 	WorkspaceStore EnvWorkspaceStore
 	SessionArchive EnvSessionArchive
@@ -149,6 +153,7 @@ func LoadEnv() *EnvConfig {
 	if v := os.Getenv("FASTCLAW_ENTERPRISE_HR_SYNC_STRATEGY"); v != "" {
 		cfg.EnterpriseAuth.HRSyncStrategy = v
 	}
+	loadPubSubEnv(cfg)
 
 	if v := os.Getenv("FASTCLAW_STORAGE_TYPE"); v != "" {
 		cfg.Storage.Type = v

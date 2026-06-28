@@ -421,6 +421,19 @@ func (p *LifecyclePool) Release(agentID, projectID, sessionID string) error {
 	return p.inner.Release(agentID, projectID, sessionID)
 }
 
+// Discard tears down a sandbox after a cancelling event without trying to
+// snapshot it first. Stop/timeout paths use this to avoid creating a lazy
+// remote sandbox solely to flush a turn that was already cancelled.
+func (p *LifecyclePool) Discard(agentID, projectID, sessionID string) error {
+	k := poolKey(agentID, projectID, sessionID)
+	p.mu.Lock()
+	delete(p.lastUsed, k)
+	delete(p.hydratedAt, k)
+	delete(p.scopes, k)
+	p.mu.Unlock()
+	return p.inner.Release(agentID, projectID, sessionID)
+}
+
 // CloseAll stops the sweeper and tears down every live sandbox. Called on
 // gateway shutdown; skipping this would leak E2B instances that cost money
 // until their max-TTL expires.

@@ -171,7 +171,7 @@ func (s *DockerSandbox) CreateContext(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	runCtx := context.WithoutCancel(ctx)
+	runCtx := ctx
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -349,6 +349,9 @@ func (s *DockerSandbox) CreateContext(ctx context.Context) error {
 	cmd.Stderr = &stderr
 
 	if err := cmd.Run(); err != nil {
+		if id := strings.TrimSpace(stdout.String()); id != "" {
+			_, _ = exec.Command("docker", "rm", "-f", id).CombinedOutput()
+		}
 		return fmt.Errorf("docker create: %s: %w", strings.TrimSpace(stderr.String()), err)
 	}
 
@@ -357,6 +360,7 @@ func (s *DockerSandbox) CreateContext(ctx context.Context) error {
 	// Start the container
 	startCmd := exec.CommandContext(runCtx, "docker", "start", s.containerID)
 	if out, err := startCmd.CombinedOutput(); err != nil {
+		_, _ = exec.Command("docker", "rm", "-f", s.containerID).CombinedOutput()
 		return fmt.Errorf("docker start: %s: %w", strings.TrimSpace(string(out)), err)
 	}
 	s.initHomeDirs(ctx, runCtx, sandboxHome, runUser)

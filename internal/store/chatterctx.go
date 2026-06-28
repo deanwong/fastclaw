@@ -8,6 +8,7 @@ import "context"
 // signature. The agent loop sets this at the top of HandleMessage /
 // HandleMessageStream; everything downstream just propagates ctx.
 type chatterUserIDCtxKey struct{}
+type turnIDCtxKey struct{}
 
 // WithChatterUserID returns ctx tagged with the per-turn chatter
 // userID. Distinct from config.WithUserID (the authenticated user
@@ -26,11 +27,29 @@ func WithChatterUserID(ctx context.Context, uid string) context.Context {
 // WithChatterUserID, or "" if none. Store implementations should
 // COALESCE the result into the chatter_user_id column on session
 // writes; an empty value (background ctx, untagged code path) writes
-// '' and readers fall back to user_id at query time.
+// ” and readers fall back to user_id at query time.
 func ChatterUserIDFromContext(ctx context.Context) string {
 	if ctx == nil {
 		return ""
 	}
 	v, _ := ctx.Value(chatterUserIDCtxKey{}).(string)
+	return v
+}
+
+// WithTurnID returns ctx tagged with the current top-level turn id. Empty
+// turn ids are preserved as the legacy value for historical rows.
+func WithTurnID(ctx context.Context, turnID string) context.Context {
+	if turnID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, turnIDCtxKey{}, turnID)
+}
+
+// TurnIDFromContext returns the top-level turn id set by WithTurnID, or "".
+func TurnIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(turnIDCtxKey{}).(string)
 	return v
 }

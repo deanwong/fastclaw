@@ -470,6 +470,7 @@ type SessionRecord struct {
 
 // SessionMessage is a single message in a session.
 type SessionMessage struct {
+	TurnID       string                 `json:"turnId,omitempty"`
 	Role         string                 `json:"role"`
 	Content      string                 `json:"content"`
 	ContentParts interface{}            `json:"contentParts,omitempty"`
@@ -494,6 +495,7 @@ type SessionEventRecord struct {
 	UserID     string    `json:"userId,omitempty"`
 	AgentID    string    `json:"agentId,omitempty"`
 	SessionKey string    `json:"sessionKey,omitempty"`
+	TurnID     string    `json:"turnId,omitempty"`
 	Seq        int64     `json:"seq"`
 	Type       string    `json:"type"`
 	Data       []byte    `json:"data,omitempty"`

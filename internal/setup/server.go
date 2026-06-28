@@ -20,6 +20,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/shutdown"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 	"github.com/fastclaw-ai/fastclaw/internal/taskqueue"
+	"github.com/fastclaw-ai/fastclaw/internal/turnlifecycle"
 	"github.com/fastclaw-ai/fastclaw/internal/usage"
 	"github.com/fastclaw-ai/fastclaw/internal/users"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
@@ -84,12 +85,13 @@ type Server struct {
 	// chatEvents fans live agent chat events out to subscribed SSE
 	// clients across browser tabs. Lazy-init on first use so older
 	// callers that didn't wire it explicitly still work.
-	chatEvents *agent.EventHub
-	usage      usage.Meter
-	startedAt  time.Time
-	workspace  *workspace.WorkspaceRuntime
-	shutdown   *shutdown.State
-	middleware []func(http.Handler) http.Handler
+	chatEvents    *agent.EventHub
+	turnLifecycle *turnlifecycle.Coordinator
+	usage         usage.Meter
+	startedAt     time.Time
+	workspace     *workspace.WorkspaceRuntime
+	shutdown      *shutdown.State
+	middleware    []func(http.Handler) http.Handler
 }
 
 // NewServer creates a setup wizard server on the given port.
@@ -191,6 +193,10 @@ func (s *Server) SetWebChannel(wc *channels.WebChannel) {
 
 func (s *Server) SetShutdownState(st *shutdown.State) {
 	s.shutdown = st
+}
+
+func (s *Server) SetTurnLifecycleCoordinator(svc *turnlifecycle.Coordinator) {
+	s.turnLifecycle = svc
 }
 
 func (s *Server) UseHTTPMiddleware(middleware func(http.Handler) http.Handler) {
@@ -296,6 +302,7 @@ func (s *Server) Run(ctx context.Context) error {
 	// Chat
 	mux.HandleFunc("POST /api/chat", auth(s.handleChat))
 	mux.HandleFunc("POST /api/chat/stream", auth(s.handleChatStream))
+	mux.HandleFunc("POST /api/chat/stop", auth(s.handleChatStop))
 	mux.HandleFunc("POST /api/chat/steer", auth(s.handleChatSteer))
 	mux.HandleFunc("GET /api/chat/history", auth(s.handleChatHistory))
 	mux.HandleFunc("GET /api/chat/todo", auth(s.handleChatTodo))

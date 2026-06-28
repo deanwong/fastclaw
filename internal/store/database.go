@@ -21,6 +21,7 @@ import (
 type DBStore struct {
 	db      *sql.DB
 	dialect string // "postgres" or "sqlite"
+	dsn     string
 }
 
 // NewDBStore creates a database-backed store.
@@ -46,13 +47,17 @@ func NewDBStore(dialect, dsn string) (*DBStore, error) {
 		db.Close()
 		return nil, fmt.Errorf("ping %s: %w", dialect, err)
 	}
-	return &DBStore{db: db, dialect: dialect}, nil
+	return &DBStore{db: db, dialect: dialect, dsn: dsn}, nil
 }
 
 // DB returns the underlying *sql.DB so satellite packages (e.g.
 // internal/usage) can run their own queries against the same
 // connection pool without re-opening the DSN.
 func (d *DBStore) DB() *sql.DB { return d.db }
+
+// DSN returns the opened database DSN for auxiliary consumers such as
+// listener/broadcast layers that need a raw connection string.
+func (d *DBStore) DSN() string { return d.dsn }
 
 // Dialect returns "postgres" or "sqlite" so satellite packages can pick
 // the right placeholder syntax / upsert form for their queries.
@@ -144,6 +149,9 @@ func (d *DBStore) Migrate(ctx context.Context) error {
 	}
 	if err := d.migrateSessionMessagesAddOrigin(ctx); err != nil {
 		return fmt.Errorf("migrate session_messages.origin: %w", err)
+	}
+	if err := d.migrateSessionTurnsAddTurnID(ctx); err != nil {
+		return fmt.Errorf("migrate session turn_id columns: %w", err)
 	}
 	if err := d.migrateAgentGoalsAddRouting(ctx); err != nil {
 		return fmt.Errorf("migrate agent_goals routing: %w", err)
@@ -324,6 +332,38 @@ func (d *DBStore) migrateSessionMessagesAddOrigin(ctx context.Context) error {
 	if _, err := d.db.ExecContext(ctx,
 		`ALTER TABLE session_messages ADD COLUMN origin TEXT NOT NULL DEFAULT ''`); err != nil {
 		return fmt.Errorf("add column: %w", err)
+	}
+	return nil
+}
+
+func (d *DBStore) migrateSessionTurnsAddTurnID(ctx context.Context) error {
+	for _, t := range []string{"session_messages", "session_events"} {
+		exists, err := d.tableExists(ctx, t)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			continue
+		}
+		has, err := d.tableHasColumn(ctx, t, "turn_id")
+		if err != nil {
+			return err
+		}
+		if !has {
+			if _, err := d.db.ExecContext(ctx,
+				fmt.Sprintf(`ALTER TABLE %s ADD COLUMN turn_id TEXT NOT NULL DEFAULT ''`, t)); err != nil {
+				return fmt.Errorf("add turn_id on %s: %w", t, err)
+			}
+		}
+	}
+	indexSQL := []string{
+		`CREATE INDEX IF NOT EXISTS idx_session_messages_turn ON session_messages (user_id, agent_id, session_key, turn_id, seq)`,
+		`CREATE INDEX IF NOT EXISTS idx_session_events_turn ON session_events (user_id, agent_id, session_key, turn_id, seq)`,
+	}
+	for _, stmt := range indexSQL {
+		if _, err := d.db.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("create turn_id index: %w (sql: %s)", err, stmt)
+		}
 	}
 	return nil
 }
@@ -1520,6 +1560,7 @@ func (d *DBStore) migrationSQL() []string {
 			metadata TEXT NOT NULL DEFAULT '',
 			thinking TEXT NOT NULL DEFAULT '',
 			raw_assistant TEXT NOT NULL DEFAULT '',
+			turn_id TEXT NOT NULL DEFAULT '',
 			-- origin marks runtime-injected rows (currently only
 			-- "goal_context"). Empty = real user / assistant exchange.
 			-- WebChatHistory + FTS skip non-empty origin to keep
@@ -1549,12 +1590,13 @@ func (d *DBStore) migrationSQL() []string {
 				seq INTEGER NOT NULL,
 				type TEXT NOT NULL,
 				data TEXT NOT NULL DEFAULT '',
+				turn_id TEXT NOT NULL DEFAULT '',
 				created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 				-- chatter_user_id mirrors sessions.chatter_user_id — see
 				-- that comment for semantics.
 				chatter_user_id TEXT NOT NULL DEFAULT '',
 				PRIMARY KEY (user_id, agent_id, session_key, seq)
-			)`,
+		)`,
 		`CREATE INDEX IF NOT EXISTS idx_session_events_lookup ON session_events (user_id, agent_id, session_key, seq)`,
 		// agent_files holds the agent's own files: SOUL.md, IDENTITY.md,
 		// MEMORY.md, AGENTS.md, BOOTSTRAP.md, etc.
@@ -1781,6 +1823,21 @@ func (d *DBStore) migrationSQL() []string {
 			expires_at TIMESTAMP NOT NULL,
 			PRIMARY KEY (channel, account_id)
 		)`,
+		`CREATE TABLE IF NOT EXISTS session_turn_leases (
+			user_id TEXT NOT NULL,
+			agent_id TEXT NOT NULL,
+			session_key TEXT NOT NULL,
+			turn_id TEXT NOT NULL,
+			holder_id TEXT NOT NULL,
+			status TEXT NOT NULL DEFAULT 'active',
+			stop_requested INTEGER NOT NULL DEFAULT 0,
+			stop_reason TEXT NOT NULL DEFAULT '',
+			started_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			expires_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (user_id, agent_id, session_key)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_session_turn_leases_turn ON session_turn_leases (turn_id, updated_at DESC)`,
 		`CREATE TABLE IF NOT EXISTS workspace_files (
 			id TEXT PRIMARY KEY,
 			agent_id TEXT NOT NULL,
@@ -3118,27 +3175,28 @@ func (d *DBStore) AppendSessionMessage(ctx context.Context, userID, agentID, ses
 		ts = time.Now().UTC()
 	}
 	chatterID := ChatterUserIDFromContext(ctx)
+	turnID := TurnIDFromContext(ctx)
 	if d.dialect == "postgres" {
 		_, err := d.db.ExecContext(ctx,
 			`INSERT INTO session_messages
-				(user_id, agent_id, session_key, seq, role, content, content_parts, tool_calls, tool_call_id, name, metadata, thinking, raw_assistant, origin, created_at, chatter_user_id)
-			SELECT $1, $2, $3, COALESCE(MAX(seq), -1) + 1, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
+				(user_id, agent_id, session_key, seq, role, content, content_parts, tool_calls, tool_call_id, name, metadata, thinking, raw_assistant, origin, created_at, chatter_user_id, turn_id)
+			SELECT $1, $2, $3, COALESCE(MAX(seq), -1) + 1, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
 				FROM session_messages
 				WHERE user_id = $1 AND agent_id = $2 AND session_key = $3`,
 			userID, agentID, sessionKey,
 			msg.Role, msg.Content, string(contentParts), string(toolCalls),
-			msg.ToolCallID, msg.Name, string(metadata), msg.Thinking, rawAssistant, msg.Origin, ts, chatterID)
+			msg.ToolCallID, msg.Name, string(metadata), msg.Thinking, rawAssistant, msg.Origin, ts, chatterID, turnID)
 		return err
 	}
 	_, err := d.db.ExecContext(ctx,
 		`INSERT INTO session_messages
-			(user_id, agent_id, session_key, seq, role, content, content_parts, tool_calls, tool_call_id, name, metadata, thinking, raw_assistant, origin, created_at, chatter_user_id)
-		SELECT ?, ?, ?, COALESCE(MAX(seq), -1) + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+			(user_id, agent_id, session_key, seq, role, content, content_parts, tool_calls, tool_call_id, name, metadata, thinking, raw_assistant, origin, created_at, chatter_user_id, turn_id)
+		SELECT ?, ?, ?, COALESCE(MAX(seq), -1) + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 			FROM session_messages
 			WHERE user_id = ? AND agent_id = ? AND session_key = ?`,
 		userID, agentID, sessionKey,
 		msg.Role, msg.Content, string(contentParts), string(toolCalls),
-		msg.ToolCallID, msg.Name, string(metadata), msg.Thinking, rawAssistant, msg.Origin, ts, chatterID,
+		msg.ToolCallID, msg.Name, string(metadata), msg.Thinking, rawAssistant, msg.Origin, ts, chatterID, turnID,
 		userID, agentID, sessionKey)
 	return err
 }
@@ -3160,6 +3218,7 @@ func (d *DBStore) AppendSessionEvent(ctx context.Context, userID, agentID, sessi
 	defer tx.Rollback()
 	var seq int64
 	chatterID := ChatterUserIDFromContext(ctx)
+	turnID := TurnIDFromContext(ctx)
 	if d.dialect == "postgres" {
 		if err := tx.QueryRowContext(ctx,
 			`SELECT COALESCE(MAX(seq), -1) + 1 FROM session_events
@@ -3168,9 +3227,9 @@ func (d *DBStore) AppendSessionEvent(ctx context.Context, userID, agentID, sessi
 			return 0, err
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO session_events (user_id, agent_id, session_key, seq, type, data, created_at, chatter_user_id)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-			userID, agentID, sessionKey, seq, eventType, string(data), time.Now().UTC(), chatterID); err != nil {
+			`INSERT INTO session_events (user_id, agent_id, session_key, seq, type, data, created_at, chatter_user_id, turn_id)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+			userID, agentID, sessionKey, seq, eventType, string(data), time.Now().UTC(), chatterID, turnID); err != nil {
 			return 0, err
 		}
 	} else {
@@ -3181,9 +3240,9 @@ func (d *DBStore) AppendSessionEvent(ctx context.Context, userID, agentID, sessi
 			return 0, err
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO session_events (user_id, agent_id, session_key, seq, type, data, created_at, chatter_user_id)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			userID, agentID, sessionKey, seq, eventType, string(data), time.Now().UTC(), chatterID); err != nil {
+			`INSERT INTO session_events (user_id, agent_id, session_key, seq, type, data, created_at, chatter_user_id, turn_id)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			userID, agentID, sessionKey, seq, eventType, string(data), time.Now().UTC(), chatterID, turnID); err != nil {
 			return 0, err
 		}
 	}
@@ -3197,7 +3256,7 @@ func (d *DBStore) AppendSessionEvent(ctx context.Context, userID, agentID, sessi
 // greater than sinceSeq, ascending. Pass sinceSeq=-1 to get all.
 func (d *DBStore) ListSessionEventsSince(ctx context.Context, userID, agentID, sessionKey string, sinceSeq int64) ([]SessionEventRecord, error) {
 	rows, err := d.db.QueryContext(ctx,
-		fmt.Sprintf(`SELECT seq, type, data, created_at FROM session_events
+		fmt.Sprintf(`SELECT seq, type, data, created_at, turn_id FROM session_events
 			WHERE user_id = %s AND agent_id = %s AND session_key = %s AND seq > %s
 			ORDER BY seq ASC`,
 			d.ph(1), d.ph(2), d.ph(3), d.ph(4)),
@@ -3210,7 +3269,7 @@ func (d *DBStore) ListSessionEventsSince(ctx context.Context, userID, agentID, s
 	for rows.Next() {
 		var rec SessionEventRecord
 		var dataStr string
-		if err := rows.Scan(&rec.Seq, &rec.Type, &dataStr, &rec.CreatedAt); err != nil {
+		if err := rows.Scan(&rec.Seq, &rec.Type, &dataStr, &rec.CreatedAt, &rec.TurnID); err != nil {
 			return nil, err
 		}
 		rec.UserID = userID
@@ -3249,7 +3308,7 @@ func (d *DBStore) LatestSessionEventSeq(ctx context.Context, userID, agentID, se
 // to sessions.messages should check len() and decide.
 func (d *DBStore) ListSessionMessages(ctx context.Context, userID, agentID, sessionKey string) ([]SessionMessage, error) {
 	rows, err := d.db.QueryContext(ctx,
-		fmt.Sprintf(`SELECT role, content, content_parts, tool_calls, tool_call_id, name, metadata, thinking, raw_assistant, origin, created_at
+		fmt.Sprintf(`SELECT role, content, content_parts, tool_calls, tool_call_id, name, metadata, thinking, raw_assistant, origin, created_at, turn_id
 			FROM session_messages
 			WHERE user_id = %s AND agent_id = %s AND session_key = %s
 			ORDER BY seq ASC`, d.ph(1), d.ph(2), d.ph(3)),
@@ -3262,7 +3321,7 @@ func (d *DBStore) ListSessionMessages(ctx context.Context, userID, agentID, sess
 	for rows.Next() {
 		var m SessionMessage
 		var contentParts, toolCalls, metadata, rawAssistant string
-		if err := rows.Scan(&m.Role, &m.Content, &contentParts, &toolCalls, &m.ToolCallID, &m.Name, &metadata, &m.Thinking, &rawAssistant, &m.Origin, &m.Timestamp); err != nil {
+		if err := rows.Scan(&m.Role, &m.Content, &contentParts, &toolCalls, &m.ToolCallID, &m.Name, &metadata, &m.Thinking, &rawAssistant, &m.Origin, &m.Timestamp, &m.TurnID); err != nil {
 			return nil, err
 		}
 		if contentParts != "" && contentParts != "null" {
