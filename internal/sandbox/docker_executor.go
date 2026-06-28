@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -371,6 +372,10 @@ func (p *DockerExecutorPool) Get(ctx context.Context, agentID, projectID, sessio
 	// NewDockerExecutor would call Create immediately on a sandbox
 	// that hasn't been told about skill dirs.
 	sb := NewDockerSandbox(p.image, workspace, p.policy)
+	sb.SetLabels(map[string]string{
+		"fastclaw.agent_id":   agentID,
+		"fastclaw.session_id": sessionID,
+	})
 	if workdir != "" {
 		sb.SetWorkdir(workdir)
 	}
@@ -441,6 +446,96 @@ func (p *DockerExecutorPool) Release(agentID, projectID, sessionID string) error
 		return closeErr
 	}
 	return nil
+}
+
+type DockerOrphanSweepResult struct {
+	Scanned       int
+	Removed       int
+	SkippedLive   int
+	SkippedRecent int
+	Errors        int
+}
+
+func (p *DockerExecutorPool) RemoveOrphanContainers(ctx context.Context, ttl time.Duration) DockerOrphanSweepResult {
+	result := DockerOrphanSweepResult{}
+	if ttl <= 0 {
+		return result
+	}
+	containers, err := inspectFastclawSandboxContainers(ctx)
+	if err != nil {
+		result.Errors++
+		logx.Warn(ctx, "docker sandbox orphan scan failed", "error", err)
+		return result
+	}
+	live := p.liveContainerIDs()
+	now := time.Now()
+	for _, container := range containers {
+		id := strings.TrimSpace(container.ID)
+		if id == "" {
+			continue
+		}
+		result.Scanned++
+		if live[id] {
+			result.SkippedLive++
+			continue
+		}
+		createdAt, err := time.Parse(time.RFC3339Nano, container.Created)
+		if err != nil {
+			result.Errors++
+			logx.Warn(ctx, "docker sandbox orphan created time parse failed",
+				"container_id", id,
+				"name", strings.TrimPrefix(container.Name, "/"),
+				"agent", container.Config.Labels["fastclaw.agent_id"],
+				"session", container.Config.Labels["fastclaw.session_id"],
+				"created", container.Created,
+				"error", err)
+			continue
+		}
+		if now.Sub(createdAt) < ttl {
+			result.SkippedRecent++
+			continue
+		}
+		out, rmErr := exec.CommandContext(ctx, "docker", "rm", "-f", id).CombinedOutput()
+		name := strings.TrimPrefix(container.Name, "/")
+		if rmErr != nil {
+			result.Errors++
+			logx.Warn(ctx, "docker sandbox orphan remove failed",
+				"container_id", id,
+				"name", name,
+				"agent", container.Config.Labels["fastclaw.agent_id"],
+				"session", container.Config.Labels["fastclaw.session_id"],
+				"age", now.Sub(createdAt),
+				"ttl", ttl,
+				"error", rmErr,
+				"output", strings.TrimSpace(string(out)))
+			continue
+		}
+		result.Removed++
+		logx.Info(ctx, "docker sandbox orphan removed",
+			"container_id", id,
+			"name", name,
+			"agent", container.Config.Labels["fastclaw.agent_id"],
+			"session", container.Config.Labels["fastclaw.session_id"],
+			"age", now.Sub(createdAt),
+			"ttl", ttl,
+			"output", strings.TrimSpace(string(out)))
+	}
+	return result
+}
+
+func (p *DockerExecutorPool) liveContainerIDs() map[string]bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make(map[string]bool, len(p.executors))
+	for _, ex := range p.executors {
+		if ex == nil || ex.sb == nil {
+			continue
+		}
+		if id := ex.sb.ContainerID(); id != "" {
+			out[id] = true
+		}
+	}
+	return out
 }
 
 func (p *DockerExecutorPool) CloseAll() {

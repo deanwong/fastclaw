@@ -67,3 +67,22 @@ func TestResolveDockerHome(t *testing.T) {
 		}
 	})
 }
+
+func TestDockerSandboxSetLabelsSkipsEmptyValues(t *testing.T) {
+	sb := NewDockerSandbox("image", "/tmp/workspace", nil)
+	sb.SetLabels(map[string]string{
+		"fastclaw.agent_id":   "agent-1",
+		"fastclaw.session_id": "",
+		"":                    "ignored",
+	})
+
+	if got := sb.labels["fastclaw.agent_id"]; got != "agent-1" {
+		t.Fatalf("agent label = %q, want agent-1", got)
+	}
+	if _, ok := sb.labels["fastclaw.session_id"]; ok {
+		t.Fatal("empty session label should be skipped")
+	}
+	if _, ok := sb.labels[""]; ok {
+		t.Fatal("empty label key should be skipped")
+	}
+}

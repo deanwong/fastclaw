@@ -48,6 +48,10 @@ type Session struct {
 	// Empty when the caller hasn't bound a chatter — writes leave the
 	// column '' and readers fall back to user_id.
 	chatterUserID string
+	// turnID is the current top-level turn bound by the agent loop. Like
+	// chatterUserID, Session.ctx() rebuilds its own context, so the turn
+	// id has to live on the Session to reach session_messages writes.
+	turnID string
 
 	// Steering: turnDepth counts in-flight HandleMessage turns for this
 	// session (a counter, not a bool, so re-entrant/overlapping turns
@@ -73,25 +77,32 @@ func (s *Session) LoadError() error {
 	return s.loadErr
 }
 
-// ctx returns a context tagged with this Session's user so the store layer
-// can scope SQL by user_id. Falls back to context.Background() when no
-// user is set; the store will then default to config.DefaultUserID.
-//
-// Also embeds the per-turn chatter (when set) so DBStore session writes
-// (sessions.chatter_user_id / session_messages.chatter_user_id /
-// session_events.chatter_user_id) can record the actual conversation
-// participant. user_id stays = UserSpace owner; chatter is the
-// additional dimension. Both tags are independent — empty chatter
-// just leaves the column ”.
-func (s *Session) ctx() context.Context {
+type sessionContextSnapshot struct {
+	userID        string
+	chatterUserID string
+	turnID        string
+}
+
+func (snap sessionContextSnapshot) context() context.Context {
 	ctx := context.Background()
-	if s.userID != "" {
-		ctx = config.WithUserID(ctx, s.userID)
+	if snap.userID != "" {
+		ctx = config.WithUserID(ctx, snap.userID)
 	}
-	if s.chatterUserID != "" {
-		ctx = store.WithChatterUserID(ctx, s.chatterUserID)
+	if snap.chatterUserID != "" {
+		ctx = store.WithChatterUserID(ctx, snap.chatterUserID)
+	}
+	if snap.turnID != "" {
+		ctx = store.WithTurnID(ctx, snap.turnID)
 	}
 	return ctx
+}
+
+func (s *Session) contextSnapshotLocked() sessionContextSnapshot {
+	return sessionContextSnapshot{
+		userID:        s.userID,
+		chatterUserID: s.chatterUserID,
+		turnID:        s.turnID,
+	}
 }
 
 // SetChatter binds the per-turn conversation participant to this
@@ -493,8 +504,9 @@ func (s *Session) Append(msg provider.Message) {
 	s.Messages = append(s.Messages, msg)
 
 	if s.store != nil {
-		s.store.SaveSession(s.ctx(), s.agentID, s.sessionKey, s.channel, s.accountID, s.chatID, s.projectID, s.Messages)
-		if err := s.store.AppendMessage(s.ctx(), s.agentID, s.sessionKey, msg); err != nil {
+		ctx := s.contextSnapshotLocked().context()
+		s.store.SaveSession(ctx, s.agentID, s.sessionKey, s.channel, s.accountID, s.chatID, s.projectID, s.Messages)
+		if err := s.store.AppendMessage(ctx, s.agentID, s.sessionKey, msg); err != nil {
 			fmt.Fprintf(os.Stderr, "session archive append error: %v\n", err)
 		}
 	} else {
@@ -511,16 +523,15 @@ func (s *Session) ArchivedMessages() []provider.Message {
 	store := s.store
 	agentID := s.agentID
 	sessionKey := s.sessionKey
-	if store == nil {
-		msgs := make([]provider.Message, len(s.Messages))
-		copy(msgs, s.Messages)
-		s.mu.Unlock()
-		return msgs
-	}
+	ctx := s.contextSnapshotLocked().context()
+	fallback := s.messagesSnapshotLocked()
 	s.mu.Unlock()
-	msgs, err := store.ListMessages(s.ctx(), agentID, sessionKey)
+	if store == nil {
+		return fallback
+	}
+	msgs, err := store.ListMessages(ctx, agentID, sessionKey)
 	if err != nil || len(msgs) == 0 {
-		return s.GetMessages()
+		return fallback
 	}
 	return msgs
 }
@@ -529,7 +540,10 @@ func (s *Session) ArchivedMessages() []provider.Message {
 func (s *Session) GetMessages() []provider.Message {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.messagesSnapshotLocked()
+}
 
+func (s *Session) messagesSnapshotLocked() []provider.Message {
 	msgs := make([]provider.Message, 0, len(s.Messages))
 	for _, msg := range s.Messages {
 		if msg.Origin == provider.OriginSessionReset {
@@ -625,7 +639,8 @@ func (s *Session) ReplaceMessages(msgs []provider.Message) {
 	s.LastConsolidated = 0
 
 	if s.store != nil {
-		s.store.SaveSession(s.ctx(), s.agentID, s.sessionKey, s.channel, s.accountID, s.chatID, s.projectID, s.Messages)
+		ctx := s.contextSnapshotLocked().context()
+		s.store.SaveSession(ctx, s.agentID, s.sessionKey, s.channel, s.accountID, s.chatID, s.projectID, s.Messages)
 	} else {
 		s.rewriteFile()
 	}
@@ -653,8 +668,9 @@ func (s *Session) ResetWithMarker(marker provider.Message) {
 	s.LastConsolidated = 0
 
 	if s.store != nil {
-		s.store.SaveSession(s.ctx(), s.agentID, s.sessionKey, s.channel, s.accountID, s.chatID, s.projectID, s.Messages)
-		if err := s.store.AppendMessage(s.ctx(), s.agentID, s.sessionKey, marker); err != nil {
+		ctx := s.contextSnapshotLocked().context()
+		s.store.SaveSession(ctx, s.agentID, s.sessionKey, s.channel, s.accountID, s.chatID, s.projectID, s.Messages)
+		if err := s.store.AppendMessage(ctx, s.agentID, s.sessionKey, marker); err != nil {
 			fmt.Fprintf(os.Stderr, "session reset marker append error: %v\n", err)
 		}
 		return
@@ -671,7 +687,8 @@ func (s *Session) Clear() {
 	s.Messages = nil
 	s.LastConsolidated = 0
 	if s.store != nil {
-		s.store.DeleteSession(s.ctx(), s.agentID, s.sessionKey)
+		ctx := s.contextSnapshotLocked().context()
+		s.store.DeleteSession(ctx, s.agentID, s.sessionKey)
 	} else {
 		os.Remove(s.filePath)
 	}

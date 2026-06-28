@@ -7,7 +7,7 @@ import { useAgentIdFromURL } from "@/hooks/use-agent-id";
 import { Button } from "@/components/ui/button";
 import {
   fileUrl, getChatTodo, listAgentFiles, listProjects,
-  sendChatStream, steerChat, uploadAgentFiles,
+  sendChatStream, steerChat, stopChat, uploadAgentFiles,
   type ChatStreamEvent, type SkillInfo, type ToolResultMetadata, type WorkspaceFile,
 } from "@/lib/api";
 import { apiURL, appPath, routePath } from "@/lib/base-path";
@@ -170,6 +170,8 @@ export function ChatScreen() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const skillMenuRef = useRef<HTMLDivElement>(null);
   const skillMenuTriggerRef = useRef<HTMLButtonElement>(null);
+  const stopInFlightRef = useRef(new Set<string>());
+  const [stoppingSessionId, setStoppingSessionId] = useState<string | null>(null);
   const scrollToBottom = useCallback(
     () => virtuosoHandleRef.current?.scrollToIndex({ index: "LAST", align: "end", behavior: "auto" }),
     [],
@@ -215,10 +217,11 @@ export function ChatScreen() {
     loadedSessionId !== sessionId &&
     messages.length === 0 &&
     !sending;
+  const stopping = stoppingSessionId === sessionId;
   const composerDisabled = !selectedAgent || isReadOnlyView || !!historyError;
   const [uploadState, setUploadState] = useState<UploadState | null>(null);
   const uploadInProgress = uploadState?.status === "uploading";
-  const composerActionDisabled = composerDisabled || isHydratingExistingSession || sending || uploadInProgress;
+  const composerActionDisabled = composerDisabled || isHydratingExistingSession || sending || stopping || uploadInProgress;
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [filesSheetOpen, setFilesSheetOpen] = useState(false);
@@ -1190,9 +1193,9 @@ export function ChatScreen() {
         );
       }
     } catch (err) {
-      // AbortError from the user clicking Stop is expected — surface a
-      // brief "Stopped" line so they see the cancellation took effect,
-      // not a generic failure message.
+      // AbortError now means local fallback abort or transport teardown.
+      // Normal Stop is server-authoritative and should arrive as
+      // turn_terminated/done instead of a locally-forged message.
       const isAbort = err instanceof DOMException && err.name === "AbortError";
       // Surface the underlying error in DevTools so future "Failed to
       // get a response" reports come with a concrete cause (network,
@@ -1225,10 +1228,6 @@ export function ChatScreen() {
               : m,
           ),
         );
-        chatSessionStore.updateMessages(sid, (prev) => [
-          ...prev,
-          { id: `e-${Date.now()}`, role: "agent", content: "(Stopped)", timestamp: Date.now() },
-        ]);
       } else {
         chatSessionStore.updateMessages(sid, (prev) => {
           const lastUser = [...prev].reverse().findIndex((m) => m.role === "user");
@@ -1254,6 +1253,7 @@ export function ChatScreen() {
       }
     } finally {
       chatSessionStore.getInternal(sid).abort = null;
+      setStoppingSessionId((cur) => cur === sid ? null : cur);
       chatSessionStore.patchSession(sid, {
         sending: false,
         todoVisible: false,
@@ -1283,8 +1283,33 @@ export function ChatScreen() {
   }, [input, attachments, selectedAgent, sessionId, sending, pathname, urlProjectId, applySteerEvent, selectedSkills, isReadOnlyView, isHydratingExistingSession, historyError, closeFileMention, closeSkillMenu]);
 
   const handleStop = useCallback(() => {
-    chatSessionStore.getInternal(sessionId).abort?.abort();
-  }, [sessionId]);
+    if (!selectedAgent || !sessionId || stopInFlightRef.current.has(sessionId)) return;
+    stopInFlightRef.current.add(sessionId);
+    setStoppingSessionId(sessionId);
+    void (async () => {
+      try {
+        if (typeof console !== "undefined") {
+          console.info("[chat] requesting server stop", { agentId: selectedAgent, sessionId });
+        }
+        await stopChat(selectedAgent, sessionId);
+      } catch (err) {
+        const status = typeof err === "object" && err !== null && "status" in err
+          ? (err as { status?: unknown }).status
+          : undefined;
+        if (status === 409) {
+          setStoppingSessionId((cur) => cur === sessionId ? null : cur);
+          return;
+        }
+        if (typeof console !== "undefined") {
+          console.error("[chat] server stop failed; falling back to stream abort", err);
+        }
+        chatSessionStore.getInternal(sessionId).abort?.abort();
+        setStoppingSessionId((cur) => cur === sessionId ? null : cur);
+      } finally {
+        stopInFlightRef.current.delete(sessionId);
+      }
+    })();
+  }, [selectedAgent, sessionId]);
 
   // handleSteer fires while a turn is streaming: it buffers the message
   // into the running turn (the agent folds it in between tool rounds and
@@ -1824,8 +1849,9 @@ export function ChatScreen() {
                     {sending ? (
                       <Button
                         onClick={handleStop}
+                        disabled={stopping}
                         size="icon"
-                        className="h-11 w-11 shrink-0 rounded-full bg-[#1a73e8] text-white hover:bg-[#1557b0]"
+                        className="h-11 w-11 shrink-0 rounded-full bg-[#1a73e8] text-white hover:bg-[#1557b0] disabled:opacity-70"
                         aria-label={t("chat.stopGenerating")}
                       >
                         <Square className="h-3.5 w-3.5 fill-current" />
@@ -1897,8 +1923,9 @@ export function ChatScreen() {
                   {sending ? (
                     <Button
                       onClick={handleStop}
+                      disabled={stopping}
                       size="icon"
-                      className="h-11 w-11 shrink-0 rounded-full bg-[#1a73e8] text-white hover:bg-[#1557b0]"
+                      className="h-11 w-11 shrink-0 rounded-full bg-[#1a73e8] text-white hover:bg-[#1557b0] disabled:opacity-70"
                       aria-label={t("chat.stopGenerating")}
                     >
                       <Square className="h-3.5 w-3.5 fill-current" />

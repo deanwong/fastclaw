@@ -35,10 +35,12 @@ func newSyncSubscription[T any](buf int) *syncSub[T] {
 
 func (s *syncSub[T]) C() <-chan T { return s.ch }
 
-func (s *syncSub[T]) send(msg T) {
+func (s *syncSub[T]) send(ctx context.Context, msg T) bool {
 	select {
 	case s.ch <- msg:
-	default:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 

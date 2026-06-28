@@ -3,6 +3,7 @@ package turnlifecycle
 import (
 	"context"
 
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/pubsub"
 )
 
@@ -28,8 +29,24 @@ func (c *Coordinator) RequestStop(ctx context.Context, ev Event) error {
 	if ev.Type == "" {
 		ev.Type = EventTypeStopRequested
 	}
-	c.Dispatch(ev)
-	return c.Broadcast(ctx, ev)
+	localHit := c.Dispatch(ev)
+	logx.Info(ctx, "turn lifecycle stop dispatch requested",
+		"agent", ev.AgentID,
+		"session", ev.SessionID,
+		"turn", ev.TurnID,
+		"reason", ev.Reason,
+		"source", ev.Source,
+		"local_hit", localHit)
+	if err := c.Broadcast(ctx, ev); err != nil {
+		return err
+	}
+	logx.Info(ctx, "turn lifecycle stop broadcast published",
+		"agent", ev.AgentID,
+		"session", ev.SessionID,
+		"turn", ev.TurnID,
+		"reason", ev.Reason,
+		"source", ev.Source)
+	return nil
 }
 
 func (c *Coordinator) Broadcast(ctx context.Context, ev Event) error {
@@ -65,23 +82,30 @@ func (c *Coordinator) Start(ctx context.Context) error {
 				if err != nil {
 					continue
 				}
-				c.Dispatch(ev)
+				localHit := c.Dispatch(ev)
+				logx.Info(context.Background(), "turn lifecycle stop broadcast received",
+					"agent", ev.AgentID,
+					"session", ev.SessionID,
+					"turn", ev.TurnID,
+					"reason", ev.Reason,
+					"source", ev.Source,
+					"local_hit", localHit)
 			}
 		}
 	}()
 	return nil
 }
 
-func (c *Coordinator) Dispatch(ev Event) {
+func (c *Coordinator) Dispatch(ev Event) bool {
 	if c == nil || c.registry == nil || ev.Type != EventTypeStopRequested {
-		return
+		return false
 	}
 	key := TurnKey(ev.UserID, ev.AgentID, ev.SessionID)
 	if ev.TurnID != "" {
-		_ = c.registry.Cancel(key, ev.TurnID)
-		return
+		return c.registry.Cancel(key, ev.TurnID)
 	}
 	if cur, ok := c.registry.Current(key); ok {
-		_ = c.registry.Cancel(key, cur)
+		return c.registry.Cancel(key, cur)
 	}
+	return false
 }

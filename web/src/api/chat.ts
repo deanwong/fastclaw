@@ -338,6 +338,19 @@ export async function steerChat(
   return data?.buffered === true;
 }
 
+export async function stopChat(
+  agentId: string,
+  sessionId: string,
+  reason = "user_cancelled",
+): Promise<{ ok?: boolean; turnId?: string; error?: string }> {
+  const res = await apiFetch("/api/chat/stop", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ agentId, sessionId, reason }),
+  });
+  return res.json().catch(() => ({ ok: true }));
+}
+
 export async function uploadAgentFiles(
   agentId: string,
   sessionId: string,

@@ -229,17 +229,29 @@ func (a *Agent) registerTurnLifecycle(ctx context.Context, userID, turnID, sessi
 	key := turnlifecycle.Key(userID, a.name, sessionKey)
 	reg.Register(key, turnID, func() {
 		cancel()
-		if a.sandboxPool != nil {
-			if discarder, ok := a.sandboxPool.(interface {
-				Discard(agentID, projectID, sessionID string) error
-			}); ok {
-				_ = discarder.Discard(a.name, projectID, sessionKey)
-			} else {
-				_ = a.sandboxPool.Release(a.name, projectID, sessionKey)
-			}
-		}
+		a.discardSandbox(projectID, sessionKey)
 	})
 	return func() { reg.Release(key, turnID) }
+}
+
+func (a *Agent) discardSandbox(projectID, sessionKey string) {
+	if a.sandboxPool == nil {
+		return
+	}
+	if discarder, ok := a.sandboxPool.(interface {
+		Discard(agentID, projectID, sessionID string) error
+	}); ok {
+		_ = discarder.Discard(a.name, projectID, sessionKey)
+		return
+	}
+	_ = a.sandboxPool.Release(a.name, projectID, sessionKey)
+}
+
+func (a *Agent) discardSandboxOnDeadline(ctx context.Context, projectID, sessionKey string) {
+	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return
+	}
+	a.discardSandbox(projectID, sessionKey)
 }
 
 func (a *Agent) acquireTurnLease(ctx context.Context, userID, turnID, sessionKey string) (bool, func()) {
@@ -247,7 +259,7 @@ func (a *Agent) acquireTurnLease(ctx context.Context, userID, turnID, sessionKey
 	if !ok || ls == nil || userID == "" || turnID == "" || sessionKey == "" {
 		return true, func() {}
 	}
-	held, err := ls.AcquireSessionTurnLease(ctx, userID, a.name, sessionKey, turnID, turnlifecycle.HolderID(), turnLeaseTimeout)
+	held, err := ls.AcquireSessionTurnLease(ctx, userID, a.name, sessionKey, turnID, turnlifecycle.HolderID(), turnLeaseTTL)
 	if err != nil {
 		logx.Warn(ctx, "acquire session turn lease failed", "agent", a.name, "session", sessionKey, "error", err)
 		return false, func() {}
@@ -258,6 +270,42 @@ func (a *Agent) acquireTurnLease(ctx context.Context, userID, turnID, sessionKey
 	}
 	return true, func() {
 		_ = ls.ReleaseSessionTurnLease(context.Background(), userID, a.name, sessionKey, turnID, turnlifecycle.HolderID())
+	}
+}
+
+func (a *Agent) startTurnLeaseHeartbeat(ctx context.Context, userID, turnID, sessionKey, projectID string, cancel context.CancelFunc) func() {
+	ls, ok := a.dataStore.(store.SessionTurnLeaseStore)
+	if !ok || ls == nil || userID == "" || turnID == "" || sessionKey == "" || cancel == nil {
+		return func() {}
+	}
+	heartbeatCtx, stopHeartbeat := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(turnLeaseHeartbeatInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-heartbeatCtx.Done():
+				return
+			case <-ticker.C:
+				rec, err := ls.RenewSessionTurnLease(heartbeatCtx, userID, a.name, sessionKey, turnID, turnlifecycle.HolderID(), turnLeaseTTL)
+				if err != nil {
+					logx.Warn(heartbeatCtx, "renew session turn lease failed", "agent", a.name, "session", sessionKey, "turn", turnID, "error", err)
+					continue
+				}
+				if rec.StopRequested {
+					logx.Info(heartbeatCtx, "session turn stop observed by lease heartbeat", "agent", a.name, "session", sessionKey, "turn", turnID, "reason", rec.StopReason)
+					cancel()
+					a.discardSandbox(projectID, sessionKey)
+					return
+				}
+			}
+		}
+	}()
+	return func() {
+		stopHeartbeat()
+		<-done
 	}
 }
 
@@ -276,7 +324,10 @@ func newTurnID() string {
 	return uuid.NewString()
 }
 
-const turnLeaseTimeout = 45 * time.Minute
+const (
+	turnLeaseTTL               = 90 * time.Second
+	turnLeaseHeartbeatInterval = 10 * time.Second
+)
 
 func (a *Agent) bindRequestLogContext(ctx context.Context, msg bus.InboundMessage, chatterUID, turnID, sessionID string) (context.Context, string) {
 	requestID := requestIDForMessage(msg)
@@ -1850,6 +1901,7 @@ func (a *Agent) handlePlanMode(ctx context.Context, msg bus.InboundMessage) stri
 	// above never reaches AppendSessionMessage / SaveSession and the
 	// chatter_user_id column stays empty.
 	sess.SetChatter(chatterUID)
+	sess.SetTurnID(store.TurnIDFromContext(ctx))
 	// Steering during plan drafting: plan mode has no ReAct loop to drain
 	// into, so a mid-draft steer is parked in history and answered on
 	// the user's next turn — which matches the plan-mode contract
@@ -1972,6 +2024,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	ctx = store.WithChatterUserID(ctx, chatterUID)
 	turnID := newTurnID()
 	ctx = store.WithTurnID(ctx, turnID)
+	sess0.SetTurnID(turnID)
 	ctx, requestID := a.bindRequestLogContext(ctx, msg, chatterUID, turnID, sess0.SessionKey())
 	var turnInput string
 	if a.obsCfg.Capture.Input {
@@ -2009,6 +2062,8 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 		emitEvent(ctx, ChatEvent{Type: "done"})
 		return reply
 	}
+	waitTurnHeartbeat := a.startTurnLeaseHeartbeat(stopCtx, a.ownerUserID, turnID, sess0.SessionKey(), msg.ProjectID, stopCancel)
+	defer waitTurnHeartbeat()
 	defer a.registerTurnLifecycle(stopCtx, a.ownerUserID, turnID, sess0.SessionKey(), msg.ProjectID, stopCancel)()
 	// Defer: set trace output from named return value, then end span.
 	defer func() {
@@ -2036,6 +2091,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 		if reply != "" && a.obsCfg.Capture.Output {
 			turnHandle.SetOutput(observability.RedactText(truncateObsText(reply, 2000), a.obsCfg.Redaction))
 		}
+		a.discardSandboxOnDeadline(ctx, msg.ProjectID, sess0.SessionKey())
 		turnHandle.End(turnErr)
 	}()
 
@@ -2125,6 +2181,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	// reach AppendSessionMessage / SaveSession on its own — sess has to
 	// carry the chatter itself.
 	sess.SetChatter(chatterUID)
+	sess.SetTurnID(turnID)
 	// Bind the registry to this chat's session so workspace.Store reads
 	// + writes get session-scoped paths and (when a sandbox pool is
 	// wired) the executor used by exec/read_file/list_dir is tied to a
@@ -2588,6 +2645,13 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 		if steer := sess.DrainSteer(); len(steer) > 0 {
 			messages = a.appendSteer(ctx, sess, messages, steer)
 		}
+		if isTurnContextCanceled(ctx, ctx.Err()) {
+			content := appendAndEmitTerminatedTurn(ctx, sess, userCancelledTerminationContent(), TurnTerminationReasonUserCancelled, userCancelledTerminationMessage(), nil).Content
+			iterSpan.End(ctx.Err())
+			turnHandle.SetToolCallCount(totalToolCalls)
+			turnHandle.SetIterationCount(i + 1)
+			return content
+		}
 		// End the iteration span before starting the next iteration.
 		iterSpan.End(nil)
 	}
@@ -2917,6 +2981,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	ctx = store.WithChatterUserID(ctx, chatterUID)
 	turnID := newTurnID()
 	ctx = store.WithTurnID(ctx, turnID)
+	sess0.SetTurnID(turnID)
 	ctx, requestID := a.bindRequestLogContext(ctx, msg, chatterUID, turnID, sess0.SessionKey())
 	var streamTurnInput string
 	if a.obsCfg.Capture.Input {
@@ -2951,6 +3016,8 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 		streamTurnHandle.End(fmt.Errorf("turn active"))
 		return a.stringStream(text)
 	}
+	waitTurnHeartbeat := a.startTurnLeaseHeartbeat(stopCtx, a.ownerUserID, turnID, sess0.SessionKey(), msg.ProjectID, stopCancel)
+	defer waitTurnHeartbeat()
 	defer a.registerTurnLifecycle(stopCtx, a.ownerUserID, turnID, sess0.SessionKey(), msg.ProjectID, stopCancel)()
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -2975,6 +3042,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 			streamTurnHandle.End(turnErr)
 			stream = a.stringStream(content)
 		}
+		a.discardSandboxOnDeadline(ctx, msg.ProjectID, sess0.SessionKey())
 	}()
 	if tracer.Enabled() {
 		if span := trace.SpanFromContext(ctx); span != nil && span.SpanContext().IsValid() {
@@ -3009,6 +3077,7 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	// for DBStore session writes — Session.ctx() rebuilds ctx from its
 	// own fields, so the chatter has to live on sess itself.
 	sess.SetChatter(chatterUID)
+	sess.SetTurnID(turnID)
 	turnState := a.registry.NewTurnState()
 	turnState.RequestID = requestID
 	turnState.CallerIsAdmin = a.isAdminChatter(msg)
@@ -3580,6 +3649,9 @@ func terminationForModelErrorWithImages(ctx context.Context, err error, fallback
 	if isTurnContextTimeout(ctx, err) {
 		return TurnTerminationReasonContextTimeout, contextTimeoutTerminationContent(), contextTimeoutTerminationMessage()
 	}
+	if isTurnContextCanceled(ctx, err) {
+		return TurnTerminationReasonUserCancelled, userCancelledTerminationContent(), userCancelledTerminationMessage()
+	}
 	if isUnsupportedImageInputError(err) {
 		return TurnTerminationReasonLLMError, unsupportedImageInputTerminationContent(), err.Error()
 	}
@@ -3631,6 +3703,13 @@ func isTurnContextTimeout(ctx context.Context, err error) bool {
 	return errors.Is(context.Cause(ctx), context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded)
 }
 
+func isTurnContextCanceled(ctx context.Context, err error) bool {
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	return errors.Is(context.Cause(ctx), context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
+}
+
 func isUnsupportedImageInputError(err error) bool {
 	if err == nil {
 		return false
@@ -3671,6 +3750,14 @@ func contextTimeoutTerminationMessage() string {
 	return "The turn timed out before the agent finished."
 }
 
+func userCancelledTerminationContent() string {
+	return "Turn stopped."
+}
+
+func userCancelledTerminationMessage() string {
+	return "The turn was stopped by the user."
+}
+
 func unsupportedImageInputTerminationContent() string {
 	return "The current model does not support image input. Please switch to a vision-capable model (e.g. GPT-4o, Claude 3.5 Sonnet, Gemini 1.5 Pro) in the model settings and try again."
 }
@@ -3694,6 +3781,15 @@ func appendAndEmitTerminatedTurn(ctx context.Context, sess *session.Session, con
 	if !TryClaimTopLevelTurnTermination(ctx) {
 		return msg
 	}
+	sessionKey := ""
+	if sess != nil {
+		sessionKey = sess.SessionKey()
+	}
+	logx.Info(ctx, "turn termination pipeline starting",
+		"session", sessionKey,
+		"reason", reason,
+		"termination_message", terminationMessage,
+		"content_len", len(content))
 	if sess != nil {
 		sess.Append(msg)
 	}

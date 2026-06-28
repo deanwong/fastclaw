@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	_ "github.com/lib/pq"  // PostgreSQL driver
 	_ "modernc.org/sqlite" // SQLite driver (pure Go)
 )
@@ -3176,6 +3177,16 @@ func (d *DBStore) AppendSessionMessage(ctx context.Context, userID, agentID, ses
 	}
 	chatterID := ChatterUserIDFromContext(ctx)
 	turnID := TurnIDFromContext(ctx)
+	terminated := sessionMessageHasTerminationMetadata(msg.Metadata)
+	if terminated {
+		logx.Info(ctx, "session archive append requested",
+			"agent", agentID,
+			"session", sessionKey,
+			"role", msg.Role,
+			"origin", msg.Origin,
+			"turn_id", turnID,
+			"termination_reason", sessionMessageTerminationReason(msg.Metadata))
+	}
 	if d.dialect == "postgres" {
 		_, err := d.db.ExecContext(ctx,
 			`INSERT INTO session_messages
@@ -3186,7 +3197,18 @@ func (d *DBStore) AppendSessionMessage(ctx context.Context, userID, agentID, ses
 			userID, agentID, sessionKey,
 			msg.Role, msg.Content, string(contentParts), string(toolCalls),
 			msg.ToolCallID, msg.Name, string(metadata), msg.Thinking, rawAssistant, msg.Origin, ts, chatterID, turnID)
-		return err
+		if err != nil {
+			return err
+		}
+		if terminated {
+			logx.Info(ctx, "session archive append persisted",
+				"agent", agentID,
+				"session", sessionKey,
+				"role", msg.Role,
+				"turn_id", turnID,
+				"termination_reason", sessionMessageTerminationReason(msg.Metadata))
+		}
+		return nil
 	}
 	_, err := d.db.ExecContext(ctx,
 		`INSERT INTO session_messages
@@ -3198,7 +3220,34 @@ func (d *DBStore) AppendSessionMessage(ctx context.Context, userID, agentID, ses
 		msg.Role, msg.Content, string(contentParts), string(toolCalls),
 		msg.ToolCallID, msg.Name, string(metadata), msg.Thinking, rawAssistant, msg.Origin, ts, chatterID, turnID,
 		userID, agentID, sessionKey)
-	return err
+	if err != nil {
+		return err
+	}
+	if terminated {
+		logx.Info(ctx, "session archive append persisted",
+			"agent", agentID,
+			"session", sessionKey,
+			"role", msg.Role,
+			"turn_id", turnID,
+			"termination_reason", sessionMessageTerminationReason(msg.Metadata))
+	}
+	return nil
+}
+
+func sessionMessageHasTerminationMetadata(meta map[string]interface{}) bool {
+	if len(meta) == 0 {
+		return false
+	}
+	terminated, _ := meta["turnTerminated"].(bool)
+	return terminated
+}
+
+func sessionMessageTerminationReason(meta map[string]interface{}) string {
+	if len(meta) == 0 {
+		return ""
+	}
+	reason, _ := meta["terminationReason"].(string)
+	return reason
 }
 
 // AppendSessionEvent persists one streaming-event delta and returns the

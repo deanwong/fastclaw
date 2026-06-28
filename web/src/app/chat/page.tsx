@@ -3,12 +3,12 @@
 import { useEffect, useState, useRef, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { getStatus, getChatHistory, getChatSessions, sendChatStream, type AgentInfo, type ChatHistoryMessage, type ChatStreamEvent, type ToolResultMetadata } from "@/lib/api";
+import { getStatus, getChatHistory, getChatSessions, sendChatStream, stopChat, type AgentInfo, type ChatHistoryMessage, type ChatStreamEvent, type ToolResultMetadata } from "@/lib/api";
 import { useAgentName } from "@/hooks/use-agent-name";
 import { copyText } from "@/lib/utils";
 import { terminationDescription, terminationMetadataFromEventData, terminationNoticeTone, terminationTitle } from "@/lib/turn-termination";
 import { useLocale } from "@/i18n";
-import { Bot, Send, Copy, Check, SquarePen, MessageSquare, Wrench, ChevronDown, ChevronRight } from "lucide-react";
+import { Bot, Send, Copy, Check, SquarePen, MessageSquare, Wrench, ChevronDown, ChevronRight, Square } from "lucide-react";
 import { ChatMarkdown } from "@/components/chat-markdown";
 
 interface ChatMessage {
@@ -104,9 +104,12 @@ export default function ChatPage() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const stopInFlightRef = useRef(false);
 
   // Load agents on mount
   useEffect(() => {
@@ -168,6 +171,9 @@ export default function ChatPage() {
       { id: `u-${Date.now()}`, role: "user", content: text, timestamp: Date.now() },
     ]);
     setSending(true);
+    setStopping(false);
+    const ac = new AbortController();
+    abortRef.current = ac;
 
     let curGroupId = "";
     let curCalls: { id: string; name: string; arguments: string; result?: string }[] = [];
@@ -314,11 +320,14 @@ export default function ChatPage() {
           }
         }
       }, {
+        signal: ac.signal,
         // 新增：把浏览器时区传入聊天请求。
         timezone: browserTimezone,
       });
       loadSessions(selectedAgent);
     } catch (err) {
+      const isAbort = err instanceof DOMException && err.name === "AbortError";
+      if (isAbort) return;
       const errMsg = err instanceof Error && err.message
         ? err.message
         : "Failed to get a response. Is the gateway running?";
@@ -327,10 +336,33 @@ export default function ChatPage() {
         { id: `e-${Date.now()}`, role: "agent", content: errMsg, timestamp: Date.now() },
       ]);
     } finally {
+      abortRef.current = null;
       setSending(false);
+      setStopping(false);
       textareaRef.current?.focus();
     }
   }, [input, selectedAgent, sessionId, sending, loadSessions]);
+
+  const handleStop = useCallback(() => {
+    if (!selectedAgent || !sessionId || stopInFlightRef.current) return;
+    stopInFlightRef.current = true;
+    setStopping(true);
+    void (async () => {
+      try {
+        await stopChat(selectedAgent, sessionId);
+      } catch (err) {
+        const status = typeof err === "object" && err !== null && "status" in err
+          ? (err as { status?: unknown }).status
+          : undefined;
+        if (status !== 409) {
+          abortRef.current?.abort();
+        }
+        setStopping(false);
+      } finally {
+        stopInFlightRef.current = false;
+      }
+    })();
+  }, [selectedAgent, sessionId]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -570,14 +602,26 @@ export default function ChatPage() {
                 className="flex-1 resize-none bg-transparent text-[15px] placeholder:text-muted-foreground/50 outline-none disabled:opacity-50"
                 style={{ maxHeight: 200, minHeight: 24 }}
               />
-              <Button
-                onClick={handleSend}
-                disabled={!input.trim() || !selectedAgent || sending}
-                size="icon"
-                className="h-8 w-8 shrink-0 rounded-lg"
-              >
-                <Send className="h-4 w-4" />
-              </Button>
+              {sending ? (
+                <Button
+                  onClick={handleStop}
+                  disabled={stopping}
+                  size="icon"
+                  className="h-8 w-8 shrink-0 rounded-lg disabled:opacity-70"
+                  aria-label={t("chat.stopGenerating")}
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                </Button>
+              ) : (
+                <Button
+                  onClick={handleSend}
+                  disabled={!input.trim() || !selectedAgent || sending}
+                  size="icon"
+                  className="h-8 w-8 shrink-0 rounded-lg"
+                >
+                  <Send className="h-4 w-4" />
+                </Button>
+              )}
             </div>
             <p className="text-center text-[11px] text-muted-foreground/50 mt-2">
               Enter to send, Shift+Enter for new line

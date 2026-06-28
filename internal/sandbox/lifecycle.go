@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"strings"
@@ -42,6 +43,7 @@ type LifecyclePool struct {
 	// from the durable store).
 	lastUsed   map[string]time.Time
 	hydratedAt map[string]time.Time
+	discarded  map[string]time.Time
 	// scopes maps the same composite key back to (agentID, sessionID) so
 	// flush + release paths can talk to the right workspace scope without
 	// re-parsing the key.
@@ -85,6 +87,7 @@ func NewLifecyclePool(inner ExecutorPool, idleTTL, sweep time.Duration) *Lifecyc
 		sweep:      sweep,
 		lastUsed:   make(map[string]time.Time),
 		hydratedAt: make(map[string]time.Time),
+		discarded:  make(map[string]time.Time),
 		scopes:     make(map[string]sandboxScope),
 		stopCh:     make(chan struct{}),
 		done:       make(chan struct{}),
@@ -131,6 +134,7 @@ type syncSnapshotResult struct {
 }
 
 const postExecSnapshotSyncTimeout = 120 * time.Second
+const defaultDockerSandboxOrphanTTL = 30 * time.Minute
 
 // Start the idle sweep goroutine. Safe to call multiple times; only the
 // first start actually kicks off the loop.
@@ -138,8 +142,8 @@ func (p *LifecyclePool) Start() {
 	if p.gcWorker != nil {
 		p.gcWorker.Start()
 	}
-	if p.idleTTL <= 0 {
-		close(p.done) // no idle sweeper; GC, if enabled, owns its own goroutine.
+	if p.idleTTL <= 0 && p.dockerPool() == nil {
+		close(p.done) // no lifecycle sweeper; GC, if enabled, owns its own goroutine.
 		return
 	}
 	go p.loop()
@@ -155,6 +159,7 @@ func (p *LifecyclePool) loop() {
 			return
 		case <-t.C:
 			p.evictIdle()
+			p.evictDockerOrphans()
 		}
 	}
 }
@@ -164,6 +169,9 @@ func (p *LifecyclePool) loop() {
 // we release the map lock before the actual teardown to avoid blocking new
 // Get()s on other agents.
 func (p *LifecyclePool) evictIdle() {
+	if p.idleTTL <= 0 {
+		return
+	}
 	cutoff := time.Now().Add(-p.idleTTL)
 	p.mu.Lock()
 	toEvict := make([]sandboxScope, 0)
@@ -179,6 +187,7 @@ func (p *LifecyclePool) evictIdle() {
 		k := poolKey(sc.agentID, sc.projectID, sc.sessionID)
 		delete(p.lastUsed, k)
 		delete(p.hydratedAt, k)
+		delete(p.discarded, k)
 		delete(p.scopes, k)
 	}
 	p.mu.Unlock()
@@ -196,6 +205,34 @@ func (p *LifecyclePool) evictIdle() {
 		}
 		slog.Info("sandbox evicted (idle)", "agent", sc.agentID, "session", sc.sessionID, "idleTTL", p.idleTTL)
 	}
+}
+
+func (p *LifecyclePool) evictDockerOrphans() {
+	pool := p.dockerPool()
+	if pool == nil {
+		return
+	}
+	ttl := p.idleTTL
+	if ttl <= 0 {
+		ttl = defaultDockerSandboxOrphanTTL
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	result := pool.RemoveOrphanContainers(ctx, ttl)
+	if result.Scanned > 0 || result.Removed > 0 || result.Errors > 0 {
+		logx.Info(ctx, "docker sandbox orphan sweep complete",
+			"scanned", result.Scanned,
+			"removed", result.Removed,
+			"skipped_live", result.SkippedLive,
+			"skipped_recent", result.SkippedRecent,
+			"errors", result.Errors,
+			"ttl", ttl)
+	}
+}
+
+func (p *LifecyclePool) dockerPool() *DockerExecutorPool {
+	pool, _ := p.inner.(*DockerExecutorPool)
+	return pool
 }
 
 // flushIfSupported snapshots the sandbox workspace and uploads anything
@@ -416,6 +453,7 @@ func (p *LifecyclePool) Release(agentID, projectID, sessionID string) error {
 	p.mu.Lock()
 	delete(p.lastUsed, k)
 	delete(p.hydratedAt, k)
+	delete(p.discarded, k)
 	delete(p.scopes, k)
 	p.mu.Unlock()
 	return p.inner.Release(agentID, projectID, sessionID)
@@ -429,6 +467,7 @@ func (p *LifecyclePool) Discard(agentID, projectID, sessionID string) error {
 	p.mu.Lock()
 	delete(p.lastUsed, k)
 	delete(p.hydratedAt, k)
+	p.discarded[k] = time.Now()
 	delete(p.scopes, k)
 	p.mu.Unlock()
 	return p.inner.Release(agentID, projectID, sessionID)
@@ -466,6 +505,7 @@ func (p *LifecyclePool) CloseAll() {
 	p.mu.Lock()
 	p.lastUsed = make(map[string]time.Time)
 	p.hydratedAt = make(map[string]time.Time)
+	p.discarded = make(map[string]time.Time)
 	p.scopes = make(map[string]sandboxScope)
 	p.mu.Unlock()
 	slog.Info("sandbox lifecycle close_all complete",
@@ -483,9 +523,31 @@ func (p *LifecyclePool) getInner(ctx context.Context, sc sandboxScope) (Executor
 	k := poolKey(sc.agentID, sc.projectID, sc.sessionID)
 	p.mu.Lock()
 	lastHydrated, hasHydrated := p.hydratedAt[k]
+	discardedAt, wasDiscarded := p.discarded[k]
 	p.lastUsed[k] = time.Now()
 	p.scopes[k] = sc
 	p.mu.Unlock()
+
+	if wasDiscarded {
+		if err := lazyExecutorContextErr(ctx); err != nil {
+			p.mu.Lock()
+			delete(p.lastUsed, k)
+			delete(p.scopes, k)
+			p.mu.Unlock()
+			logx.Info(ctx, "sandbox lazy create skipped after discard",
+				"agent", sc.agentID,
+				"project", sc.projectID,
+				"session", sc.sessionID,
+				"discarded_at", discardedAt,
+				"error", err)
+			return nil, err
+		}
+	}
+	if wasDiscarded {
+		p.mu.Lock()
+		delete(p.discarded, k)
+		p.mu.Unlock()
+	}
 
 	ctx = WithDisabledSkills(ctx, sc.disabledSkills)
 	ctx = WithProvisionEnv(ctx, sc.provisionEnv)
@@ -763,6 +825,19 @@ func (l *lazyExecutor) ListDir(ctx context.Context, path string) (string, error)
 // owned by the LifecyclePool, not by any individual caller holding a
 // handle. Real teardown happens via LifecyclePool.Release / CloseAll.
 func (l *lazyExecutor) Close() error { return nil }
+
+func lazyExecutorContextErr(ctx context.Context) error {
+	if ctx == nil {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, err) {
+			return cause
+		}
+		return err
+	}
+	return nil
+}
 
 // Backend reports the provider name by delegating to the inner pool, which
 // knows it as a type-level constant. No need to materialize a real

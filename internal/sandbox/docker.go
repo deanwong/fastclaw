@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,6 +50,7 @@ type DockerSandbox struct {
 	userSkillsHostDir string
 	policy            *Policy
 	env               map[string]string
+	labels            map[string]string
 	mu                sync.Mutex
 }
 
@@ -109,6 +111,7 @@ func NewDockerSandbox(image, workspace string, policy *Policy) *DockerSandbox {
 		workspace: workspace,
 		policy:    policy,
 		env:       make(map[string]string),
+		labels:    make(map[string]string),
 	}
 }
 
@@ -161,6 +164,17 @@ func (s *DockerSandbox) SetEnv(env map[string]string) {
 	}
 }
 
+func (s *DockerSandbox) SetLabels(labels map[string]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, v := range labels {
+		if k == "" || v == "" {
+			continue
+		}
+		s.labels[k] = v
+	}
+}
+
 // Create creates the Docker container.
 func (s *DockerSandbox) Create() error {
 	return s.CreateContext(context.Background())
@@ -179,6 +193,7 @@ func (s *DockerSandbox) CreateContext(ctx context.Context) error {
 	if s.containerID != "" {
 		return nil // already created
 	}
+	s.logWorkspaceDuplicatesLocked(ctx)
 
 	runUser, err := resolveDockerRunUser()
 	if err != nil {
@@ -204,8 +219,16 @@ func (s *DockerSandbox) CreateContext(ctx context.Context) error {
 		"create",
 		"--interactive",
 		"--label", "fastclaw=sandbox",
-		"--user", fmt.Sprintf("%d:%d", runUser.uid, runUser.gid),
 	}
+	labelKeys := make([]string, 0, len(s.labels))
+	for k := range s.labels {
+		labelKeys = append(labelKeys, k)
+	}
+	sort.Strings(labelKeys)
+	for _, k := range labelKeys {
+		args = append(args, "--label", fmt.Sprintf("%s=%s", k, s.labels[k]))
+	}
+	args = append(args, "--user", fmt.Sprintf("%d:%d", runUser.uid, runUser.gid))
 
 	// Inherit the host's HTTP(S)_PROXY config so curl / pip / npm / git
 	// inside the sandbox can reach blocked origins through whatever
@@ -377,6 +400,32 @@ func (s *DockerSandbox) CreateContext(ctx context.Context) error {
 		"env", containerEnv)
 
 	return nil
+}
+
+func (s *DockerSandbox) logWorkspaceDuplicatesLocked(ctx context.Context) {
+	if s.workspace == "" {
+		return
+	}
+	containers, err := activeDockerWorkspaceMountContainers(ctx, s.workspace)
+	if err != nil {
+		logx.Warn(ctx, "docker sandbox duplicate scan failed",
+			"workspace", s.workspace,
+			"error", err)
+		return
+	}
+	for _, container := range containers {
+		id := strings.TrimSpace(container.ID)
+		if id == "" || id == s.containerID {
+			continue
+		}
+		logx.Warn(ctx, "docker sandbox duplicate workspace mount detected",
+			"container_id", id,
+			"name", strings.TrimPrefix(container.Name, "/"),
+			"agent", container.Config.Labels["fastclaw.agent_id"],
+			"session", container.Config.Labels["fastclaw.session_id"],
+			"created", container.Created,
+			"workspace", s.workspace)
+	}
 }
 
 func ensureHostDirOwner(ctx context.Context, dir string, runUser dockerRunUser) {

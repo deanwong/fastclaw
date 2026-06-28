@@ -95,7 +95,10 @@ func (l *PGListener) Subscribe(ctx context.Context) (Subscription[[]byte], error
 				}
 				select {
 				case sub.ch <- []byte(n.Extra):
-				default:
+				case <-ctx.Done():
+					return
+				case <-sub.done:
+					return
 				}
 			}
 		}

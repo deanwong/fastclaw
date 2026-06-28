@@ -1096,10 +1096,23 @@ func (s *Server) handleChatStop(w http.ResponseWriter, r *http.Request) {
 	if reason == "" {
 		reason = "user_cancelled"
 	}
+	logx.Info(r.Context(), "chat stop requested",
+		"agent", req.AgentID,
+		"session", req.SessionID,
+		"turn", turnID,
+		"reason", reason,
+		"lease_status", lease.Status,
+		"lease_holder", lease.HolderID,
+		"lease_expires_at", lease.ExpiresAt)
 	if _, err := leaseStore.RequestSessionTurnStop(r.Context(), uid, req.AgentID, req.SessionID, turnID, reason); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	logx.Info(r.Context(), "chat stop marked on session lease",
+		"agent", req.AgentID,
+		"session", req.SessionID,
+		"turn", turnID,
+		"reason", reason)
 	ev := turnlifecycle.Event{
 		UserID:    uid,
 		AgentID:   req.AgentID,
@@ -1113,6 +1126,11 @@ func (s *Server) handleChatStop(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	logx.Info(r.Context(), "chat stop dispatched to turn lifecycle",
+		"agent", req.AgentID,
+		"session", req.SessionID,
+		"turn", turnID,
+		"reason", reason)
 	jsonResponse(w, http.StatusAccepted, map[string]any{"ok": true, "turnId": turnID})
 }
 

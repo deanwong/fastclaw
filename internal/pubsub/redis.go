@@ -59,7 +59,9 @@ func (l *RedisSubscriber) Subscribe(ctx context.Context) (Subscription[[]byte], 
 				if !ok {
 					return
 				}
-				sub.send([]byte(msg.Payload))
+				if !sub.send(ctx, []byte(msg.Payload)) {
+					return
+				}
 			}
 		}
 	}()

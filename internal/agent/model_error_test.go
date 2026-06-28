@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -28,6 +29,47 @@ func TestTerminationForModelErrorUnsupportedImageInput(t *testing.T) {
 	}
 }
 
+func TestTerminationForModelErrorContextCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	reason, content, message := terminationForModelError(ctx, context.Canceled, "fallback")
+
+	if reason != TurnTerminationReasonUserCancelled {
+		t.Fatalf("reason = %q, want %q", reason, TurnTerminationReasonUserCancelled)
+	}
+	if content != userCancelledTerminationContent() {
+		t.Fatalf("content = %q, want %q", content, userCancelledTerminationContent())
+	}
+	if message != userCancelledTerminationMessage() {
+		t.Fatalf("message = %q, want %q", message, userCancelledTerminationMessage())
+	}
+}
+
+func TestTerminationForModelErrorWrappedContextCanceled(t *testing.T) {
+	err := fmt.Errorf("send request: %w", context.Canceled)
+
+	reason, content, _ := terminationForModelError(context.Background(), err, "fallback")
+
+	if reason != TurnTerminationReasonUserCancelled {
+		t.Fatalf("reason = %q, want %q", reason, TurnTerminationReasonUserCancelled)
+	}
+	if content != userCancelledTerminationContent() {
+		t.Fatalf("content = %q, want %q", content, userCancelledTerminationContent())
+	}
+}
+
+func TestTerminationForModelErrorTimeoutWinsOverCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	reason, _, _ := terminationForModelError(ctx, context.DeadlineExceeded, "fallback")
+
+	if reason != TurnTerminationReasonContextTimeout {
+		t.Fatalf("reason = %q, want %q", reason, TurnTerminationReasonContextTimeout)
+	}
+}
+
 func TestUnsupportedImageInputErrorRequiresImageAndUnsupportedSignals(t *testing.T) {
 	tests := []struct {
 		name string
@@ -41,7 +83,7 @@ func TestUnsupportedImageInputErrorRequiresImageAndUnsupportedSignals(t *testing
 		},
 		{
 			name: "image url unsupported without api error",
-			err:  fmt.Errorf("API error 400: image_url is not supported by this model"),
+			err:  fmt.Errorf("API error 400: image_url is not supported by this model: %w", errors.New("bad request")),
 			want: false,
 		},
 		{

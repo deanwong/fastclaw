@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"go.opentelemetry.io/otel/trace"
 
@@ -25,6 +26,7 @@ const (
 	TurnTerminationReasonPanicRecovered  TurnTerminationReason = "panic_recovered"
 	TurnTerminationReasonSubagentTimeout TurnTerminationReason = "subagent_timeout"
 	TurnTerminationReasonContextTimeout  TurnTerminationReason = "context_timeout"
+	TurnTerminationReasonUserCancelled   TurnTerminationReason = "user_cancelled"
 )
 
 // terminationMetadata projects a terminal event onto the persisted
@@ -132,13 +134,26 @@ func emitEvent(ctx context.Context, evt ChatEvent) {
 
 	if persist && stream != nil && stream.sink != nil && stream.userID != "" && stream.sessionKey != "" {
 		blob, _ := json.Marshal(evt.Data)
-		s, err := stream.sink.AppendSessionEvent(ctx, stream.userID, stream.agentID, stream.sessionKey, evt.Type, blob)
+		persistCtx := ctx
+		var cancel context.CancelFunc
+		if ctx.Err() != nil {
+			persistCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+		}
+		s, err := stream.sink.AppendSessionEvent(persistCtx, stream.userID, stream.agentID, stream.sessionKey, evt.Type, blob)
 		if err != nil {
 			logx.Warn(ctx, "persist chat event failed",
 				"agent", stream.agentID, "session", stream.sessionKey,
 				"type", evt.Type, "error", err)
 		} else {
 			seq = s
+			if shouldLogTurnChainEvent(evt) {
+				logx.Info(ctx, "chat event persisted",
+					"agent", stream.agentID,
+					"session", stream.sessionKey,
+					"type", evt.Type,
+					"seq", seq)
+			}
 		}
 	}
 
@@ -163,4 +178,24 @@ func emitEvent(ctx context.Context, evt ChatEvent) {
 	case ch <- evt:
 	case <-ctx.Done():
 	}
+}
+
+func shouldLogTurnChainEvent(evt ChatEvent) bool {
+	switch evt.Type {
+	case "turn_terminated", "done", "error":
+		return true
+	case "content":
+		return eventHasTerminationMetadata(evt.Data)
+	default:
+		return false
+	}
+}
+
+func eventHasTerminationMetadata(data map[string]any) bool {
+	if len(data) == 0 {
+		return false
+	}
+	meta, _ := data["metadata"].(map[string]any)
+	terminated, _ := meta["turnTerminated"].(bool)
+	return terminated
 }

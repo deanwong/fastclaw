@@ -10,6 +10,7 @@ import (
 // (user, agent, session) tuple.
 type SessionTurnLeaseStore interface {
 	AcquireSessionTurnLease(ctx context.Context, userID, agentID, sessionKey, turnID, holderID string, ttl time.Duration) (bool, error)
+	RenewSessionTurnLease(ctx context.Context, userID, agentID, sessionKey, turnID, holderID string, ttl time.Duration) (*SessionTurnLeaseRecord, error)
 	GetSessionTurnLease(ctx context.Context, userID, agentID, sessionKey string) (*SessionTurnLeaseRecord, error)
 	RequestSessionTurnStop(ctx context.Context, userID, agentID, sessionKey, turnID, reason string) (*SessionTurnLeaseRecord, error)
 	ReleaseSessionTurnLease(ctx context.Context, userID, agentID, sessionKey, turnID, holderID string) error
@@ -81,6 +82,31 @@ func (d *DBStore) AcquireSessionTurnLease(ctx context.Context, userID, agentID, 
 	return n > 0, nil
 }
 
+func (d *DBStore) RenewSessionTurnLease(ctx context.Context, userID, agentID, sessionKey, turnID, holderID string, ttl time.Duration) (*SessionTurnLeaseRecord, error) {
+	now := time.Now().UTC()
+	expires := now.Add(ttl)
+	if ttl <= 0 {
+		expires = now.Add(time.Minute)
+	}
+	var row *sql.Row
+	if d.dialect == "postgres" {
+		row = d.db.QueryRowContext(ctx, `
+			UPDATE session_turn_leases
+			SET updated_at = $6, expires_at = $7
+			WHERE user_id = $1 AND agent_id = $2 AND session_key = $3 AND turn_id = $4 AND holder_id = $5
+			RETURNING user_id, agent_id, session_key, turn_id, holder_id, status, stop_requested, stop_reason, started_at, updated_at, expires_at`,
+			userID, agentID, sessionKey, turnID, holderID, now, expires)
+	} else {
+		row = d.db.QueryRowContext(ctx, `
+			UPDATE session_turn_leases
+			SET updated_at = ?, expires_at = ?
+			WHERE user_id = ? AND agent_id = ? AND session_key = ? AND turn_id = ? AND holder_id = ?
+			RETURNING user_id, agent_id, session_key, turn_id, holder_id, status, stop_requested, stop_reason, started_at, updated_at, expires_at`,
+			now, expires, userID, agentID, sessionKey, turnID, holderID)
+	}
+	return scanSessionTurnLease(row)
+}
+
 func (d *DBStore) GetSessionTurnLease(ctx context.Context, userID, agentID, sessionKey string) (*SessionTurnLeaseRecord, error) {
 	var row *sql.Row
 	if d.dialect == "postgres" {
@@ -94,13 +120,7 @@ func (d *DBStore) GetSessionTurnLease(ctx context.Context, userID, agentID, sess
 			FROM session_turn_leases
 			WHERE user_id = ? AND agent_id = ? AND session_key = ?`, userID, agentID, sessionKey)
 	}
-	var rec SessionTurnLeaseRecord
-	var stopRequested int
-	if err := row.Scan(&rec.UserID, &rec.AgentID, &rec.SessionKey, &rec.TurnID, &rec.HolderID, &rec.Status, &stopRequested, &rec.StopReason, &rec.StartedAt, &rec.UpdatedAt, &rec.ExpiresAt); err != nil {
-		return nil, err
-	}
-	rec.StopRequested = stopRequested != 0
-	return &rec, nil
+	return scanSessionTurnLease(row)
 }
 
 func (d *DBStore) RequestSessionTurnStop(ctx context.Context, userID, agentID, sessionKey, turnID, reason string) (*SessionTurnLeaseRecord, error) {
@@ -134,6 +154,10 @@ func (d *DBStore) RequestSessionTurnStop(ctx context.Context, userID, agentID, s
 			WHERE user_id = ? AND agent_id = ? AND session_key = ? AND turn_id = ?`,
 			userID, agentID, sessionKey, turnID)
 	}
+	return scanSessionTurnLease(row)
+}
+
+func scanSessionTurnLease(row *sql.Row) (*SessionTurnLeaseRecord, error) {
 	var rec SessionTurnLeaseRecord
 	var stopRequested int
 	if err := row.Scan(&rec.UserID, &rec.AgentID, &rec.SessionKey, &rec.TurnID, &rec.HolderID, &rec.Status, &stopRequested, &rec.StopReason, &rec.StartedAt, &rec.UpdatedAt, &rec.ExpiresAt); err != nil {

@@ -129,6 +129,45 @@ func TestLifecycle_LazyCreation(t *testing.T) {
 	}
 }
 
+func TestLifecycle_CanceledLazyExecutorAfterDiscardDoesNotCreate(t *testing.T) {
+	inner := newFakePool()
+	lp := NewLifecyclePool(inner, 0, 0)
+	lp.Start()
+	defer lp.CloseAll()
+
+	ex, err := lp.Get(context.Background(), "alice", "", "session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ex.Exec(context.Background(), "echo warmup", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got := atomic.LoadInt32(&inner.creates); got != 1 {
+		t.Fatalf("expected warmup create; got %d", got)
+	}
+	if err := lp.Discard("alice", "", "session-1"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := ex.Exec(ctx, "echo hi", time.Second); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Exec error = %v, want context.Canceled", err)
+	}
+	if _, err := ex.WriteFile(ctx, "/workspace/a.txt", "a"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("WriteFile error = %v, want context.Canceled", err)
+	}
+	if _, err := ex.ReadFile(ctx, "/workspace/a.txt"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ReadFile error = %v, want context.Canceled", err)
+	}
+	if _, err := ex.ListDir(ctx, "/workspace"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ListDir error = %v, want context.Canceled", err)
+	}
+	if got := atomic.LoadInt32(&inner.creates); got != 1 {
+		t.Fatalf("expected canceled discarded lazy executor to avoid recreate; got %d", got)
+	}
+}
+
 func TestLifecycle_PreservesProvisionEnvUntilLazyCreate(t *testing.T) {
 	inner := newFakePool()
 	lp := NewLifecyclePool(inner, 0, 0)
