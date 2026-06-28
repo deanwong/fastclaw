@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/config"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 )
@@ -52,6 +53,10 @@ type Session struct {
 	// chatterUserID, Session.ctx() rebuilds its own context, so the turn
 	// id has to live on the Session to reach session_messages writes.
 	turnID string
+	// turnState guards high-risk per-turn writes against late goroutines
+	// from a stopped turn. Legacy Append keeps its historical behavior;
+	// callers that know their expected turn use AppendForTurn.
+	turnState turnState
 
 	// Steering: turnDepth counts in-flight HandleMessage turns for this
 	// session (a counter, not a bool, so re-entrant/overlapping turns
@@ -64,6 +69,14 @@ type Session struct {
 	steerBuf  []provider.Message
 	loadErr   error
 }
+
+type turnState int
+
+const (
+	turnStateIdle turnState = iota
+	turnStateActive
+	turnStateTerminal
+)
 
 // SessionKey returns the opaque session_key this Session is bound to.
 // Exposed so per-turn plumbing (e.g. the tool registry binding for
@@ -495,7 +508,27 @@ func (s *Session) Key() string { return s.sessionKey }
 func (s *Session) Append(msg provider.Message) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.turnState == turnStateTerminal {
+		logx.Warn(context.Background(), "terminal turn write rejected",
+			"agent", s.agentID,
+			"session", s.sessionKey,
+			"turn_id", s.turnID)
+		return
+	}
+	s.appendLocked(msg)
+}
 
+func (s *Session) AppendForTurn(turnID string, msg provider.Message) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.canAppendForTurnLocked(turnID) {
+		return false
+	}
+	s.appendLocked(msg)
+	return true
+}
+
+func (s *Session) appendLocked(msg provider.Message) {
 	// Auto-set timestamp if not provided
 	if msg.Timestamp == 0 {
 		msg.Timestamp = time.Now().UnixMilli()
@@ -512,6 +545,29 @@ func (s *Session) Append(msg provider.Message) {
 	} else {
 		s.appendToFile(msg)
 	}
+}
+
+func (s *Session) canAppendForTurnLocked(turnID string) bool {
+	if turnID == "" {
+		return true
+	}
+	if s.turnID != turnID {
+		logx.Warn(context.Background(), "stale turn write rejected",
+			"agent", s.agentID,
+			"session", s.sessionKey,
+			"expected_turn_id", turnID,
+			"current_turn_id", s.turnID,
+			"turn_state", s.turnState)
+		return false
+	}
+	if s.turnState == turnStateTerminal {
+		logx.Warn(context.Background(), "terminal turn write rejected",
+			"agent", s.agentID,
+			"session", s.sessionKey,
+			"turn_id", turnID)
+		return false
+	}
+	return true
 }
 
 // ArchivedMessages returns the full append-only history for this session.
@@ -561,6 +617,7 @@ func (s *Session) BeginTurn() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.turnDepth++
+	s.turnState = turnStateActive
 }
 
 // EndTurn marks a turn as finished. When the last in-flight turn ends it
@@ -573,12 +630,24 @@ func (s *Session) EndTurn() []provider.Message {
 	if s.turnDepth > 0 {
 		s.turnDepth--
 	}
+	if s.turnDepth == 0 && s.turnState == turnStateActive {
+		s.turnState = turnStateIdle
+	}
 	if s.turnDepth > 0 || len(s.steerBuf) == 0 {
 		return nil
 	}
 	leftover := s.steerBuf
 	s.steerBuf = nil
 	return leftover
+}
+
+func (s *Session) MarkTerminal(turnID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if turnID != "" && s.turnID != turnID {
+		return
+	}
+	s.turnState = turnStateTerminal
 }
 
 // PushSteerIfActive buffers a steering message iff a turn is currently

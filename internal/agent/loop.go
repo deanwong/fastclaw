@@ -1906,9 +1906,10 @@ func (a *Agent) handlePlanMode(ctx context.Context, msg bus.InboundMessage) stri
 	// into, so a mid-draft steer is parked in history and answered on
 	// the user's next turn — which matches the plan-mode contract
 	// (review the plan, then reply to execute).
+	planTurnID := store.TurnIDFromContext(ctx)
 	sess.BeginTurn()
-	defer a.flushLeftoverSteer(ctx, sess)
-	defer padOrphanToolResults(ctx, sess)
+	defer a.flushLeftoverSteer(ctx, sess, planTurnID)
+	defer padOrphanToolResults(ctx, sess, planTurnID)
 
 	// Mirror the regular path's user-message construction so multimodal
 	// + IM-bridge payloads (PhotoURL / PhotoURLs) land in session
@@ -1998,10 +1999,10 @@ func (a *Agent) appendSteer(ctx context.Context, sess *session.Session, messages
 // so it isn't lost and rides the next turn's context; we deliberately
 // do NOT re-run a hidden turn for it (kept simple + avoids the
 // IM-has-no-reply asymmetry of a recursive redispatch).
-func (a *Agent) flushLeftoverSteer(ctx context.Context, sess *session.Session) {
+func (a *Agent) flushLeftoverSteer(ctx context.Context, sess *session.Session, turnID string) {
 	leftover := sess.EndTurn()
 	for _, m := range leftover {
-		sess.Append(m)
+		sess.AppendForTurn(turnID, m)
 	}
 	if len(leftover) > 0 {
 		logx.Warn(ctx, "steer arrived at end of turn; parked in history for the next turn",
@@ -2204,7 +2205,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	// before padOrphanToolResults so it runs LAST (defers are LIFO) —
 	// orphan padding settles history first.
 	sess.BeginTurn()
-	defer a.flushLeftoverSteer(ctx, sess)
+	defer a.flushLeftoverSteer(ctx, sess, turnID)
 
 	// Safety net for client-aborted turns: if the loop exits with a
 	// tool_use that never got its matching tool_result appended (the
@@ -2214,7 +2215,7 @@ func (a *Agent) HandleMessage(ctx context.Context, msg bus.InboundMessage) (repl
 	// rendering as a forever-spinning "running" entry on history
 	// rebuild and the next turn's API call gets a 400 from Anthropic
 	// for orphaned tool_use ids.
-	defer padOrphanToolResults(ctx, sess)
+	defer padOrphanToolResults(ctx, sess, turnID)
 
 	// Hook: BeforeSystemPrompt
 	a.hooks.Run(ctx, &HookContext{AgentName: a.name, Point: BeforeSystemPrompt, UserID: a.ownerUserID})
@@ -2810,7 +2811,7 @@ func firstNonEmptyLine(s string) string {
 // premature exit) can't leave the conversation in a state where the next
 // turn's API call gets a 400 for orphan tool_use ids and the UI keeps
 // spinning a "Running tools" indicator that will never resolve.
-func padOrphanToolResults(ctx context.Context, sess *session.Session) {
+func padOrphanToolResults(ctx context.Context, sess *session.Session, turnID string) {
 	msgs := sess.GetMessages()
 	// Walk back to the latest assistant message; if it has no tool_calls
 	// or all tool_calls already have results after it, nothing to do.
@@ -2836,7 +2837,7 @@ func padOrphanToolResults(ctx context.Context, sess *session.Session) {
 		}
 		logx.Warn(ctx, "padding orphan tool_use with stopped result",
 			"toolCallID", tc.ID, "tool", tc.Function.Name)
-		sess.Append(provider.Message{
+		sess.AppendForTurn(turnID, provider.Message{
 			Role:       "tool",
 			ToolCallID: tc.ID,
 			Name:       tc.Function.Name,
@@ -3097,7 +3098,9 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	// turn's API request — especially against Anthropic-compat endpoints
 	// like DeepSeek's /anthropic — then 400s with "tool_use ids were found
 	// without tool_result blocks immediately after".
-	defer padOrphanToolResults(ctx, sess)
+	sess.BeginTurn()
+	defer a.flushLeftoverSteer(ctx, sess, turnID)
+	defer padOrphanToolResults(ctx, sess, turnID)
 
 	a.hooks.Run(ctx, &HookContext{AgentName: a.name, Point: BeforeSystemPrompt, UserID: a.ownerUserID})
 	chatterMem := a.memory.WithUserID(chatterUID)
@@ -3553,7 +3556,7 @@ func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.
 			replyPersisted = true
 			return
 		}
-		sess.Append(finalMsg)
+		sess.AppendForTurn(store.TurnIDFromContext(ctx), finalMsg)
 		replyPersisted = true
 		// Out-of-band content event so SSE subscribers + chat_events
 		// archive carry the cap-reached flag — chunks themselves don't
@@ -3567,6 +3570,7 @@ func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.
 			terminationExtra = map[string]any{"maxIterations": a.maxToolIterations}
 		}
 		emitTurnTerminated(ctx, terminationReason, terminationMessage, terminationExtra)
+		sess.MarkTerminal(store.TurnIDFromContext(ctx))
 		// Fire PostTurn so AutoPersist (and any future PostTurn hook)
 		// runs on the streaming path too — see the no-tool-calls
 		// branch in HandleMessageStream for the rationale.
@@ -3781,6 +3785,7 @@ func appendAndEmitTerminatedTurn(ctx context.Context, sess *session.Session, con
 	if !TryClaimTopLevelTurnTermination(ctx) {
 		return msg
 	}
+	turnID := store.TurnIDFromContext(ctx)
 	sessionKey := ""
 	if sess != nil {
 		sessionKey = sess.SessionKey()
@@ -3791,7 +3796,12 @@ func appendAndEmitTerminatedTurn(ctx context.Context, sess *session.Session, con
 		"termination_message", terminationMessage,
 		"content_len", len(content))
 	if sess != nil {
-		sess.Append(msg)
+		if turnID != "" {
+			sess.AppendForTurn(turnID, msg)
+			sess.MarkTerminal(turnID)
+		} else {
+			sess.Append(msg)
+		}
 	}
 	emitEvent(ctx, ChatEvent{Type: "content", Data: map[string]any{
 		"content":  content,
