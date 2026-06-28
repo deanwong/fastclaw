@@ -6,48 +6,160 @@ import { ChatMarkdown } from "@/components/chat-markdown";
 import type { ProducedFile, FileScope } from "@/types/chat";
 import { fileKind, formatBytes, producedFileURL } from "./file-utils";
 
+const TEXT_FETCH_LIMIT_BYTES = 512 * 1024;
+const RICH_MARKDOWN_LIMIT_BYTES = 160 * 1024;
+const RICH_CODE_LIMIT_BYTES = 160 * 1024;
+
+type TextPreviewState = {
+  key: string;
+  content: string;
+  truncated: boolean;
+};
+
+type TextPreviewError = {
+  key: string;
+  message: string;
+};
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "AbortError";
+}
+
+async function fetchTextPreview(
+  src: string,
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<Omit<TextPreviewState, "key">> {
+  const response = await fetch(src, { signal });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+  if (!response.body) {
+    const content = await response.text();
+    return {
+      content: content.length > maxBytes ? content.slice(0, maxBytes) : content,
+      truncated: content.length > maxBytes,
+    };
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let content = "";
+  let received = 0;
+  let truncated = false;
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+
+      const remaining = maxBytes - received;
+      if (value.byteLength > remaining) {
+        content += decoder.decode(value.slice(0, Math.max(remaining, 0)), { stream: true });
+        truncated = true;
+        await reader.cancel().catch(() => {});
+        break;
+      }
+
+      content += decoder.decode(value, { stream: true });
+      received += value.byteLength;
+
+      if (received >= maxBytes) {
+        truncated = true;
+        await reader.cancel().catch(() => {});
+        break;
+      }
+    }
+  } finally {
+    content += decoder.decode();
+  }
+
+  return { content, truncated };
+}
+
 export function FilePreview({ agentId, file, scope, onClose }: { agentId: string; file: ProducedFile; scope?: FileScope; onClose: () => void }) {
   const { preview, language } = fileKind(file.path);
   const src = producedFileURL(agentId, file, false, scope);
   const downloadUrl = producedFileURL(agentId, file, true, scope);
   const basename = file.path.split("/").pop() || file.path;
-  const [text, setText] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [text, setText] = useState<TextPreviewState | null>(null);
+  const [error, setError] = useState<TextPreviewError | null>(null);
   const [htmlView, setHtmlView] = useState<"rendered" | "source">("rendered");
+  const textKey = `${src ?? ""}:${preview}${preview === "html" ? `:${htmlView}` : ""}`;
+  const activeText = text?.key === textKey ? text : null;
+  const activeError = error?.key === textKey ? error.message : null;
 
   useEffect(() => {
     // HTML fetches its text lazily only when the user switches to source view.
     if (!src) return;
     if (preview !== "markdown" && preview !== "text" && preview !== "code") return;
     let cancelled = false;
-    fetch(src)
-      .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
-      .then((t) => {
+    const controller = new AbortController();
+    fetchTextPreview(src, TEXT_FETCH_LIMIT_BYTES, controller.signal)
+      .then((result) => {
         if (cancelled) return;
         // Pretty-print JSON for readability.
-        if (preview === "code" && language === "json") {
-          try { setText(JSON.stringify(JSON.parse(t), null, 2)); return; } catch { /* fall through to raw */ }
+        const canPrettyPrint =
+          preview === "code" &&
+          language === "json" &&
+          !result.truncated &&
+          (file.size === undefined || file.size <= RICH_CODE_LIMIT_BYTES);
+        if (canPrettyPrint) {
+          try {
+            setText({ key: textKey, content: JSON.stringify(JSON.parse(result.content), null, 2), truncated: false });
+            return;
+          } catch { /* fall through to raw */ }
         }
-        setText(t);
+        setText({ key: textKey, ...result });
       })
-      .catch((e) => { if (!cancelled) setError(String(e)); });
-    return () => { cancelled = true; };
-  }, [src, preview]);
+      .catch((e) => {
+        if (!cancelled && !isAbortError(e)) setError({ key: textKey, message: String(e) });
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [src, preview, language, file.size, textKey]);
 
   useEffect(() => {
     if (!src) return;
-    if (preview !== "html" || htmlView !== "source" || text !== null) return;
+    if (preview !== "html" || htmlView !== "source" || activeText !== null) return;
     let cancelled = false;
-    fetch(src)
-      .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
-      .then((t) => { if (!cancelled) setText(t); })
-      .catch((e) => { if (!cancelled) setError(String(e)); });
-    return () => { cancelled = true; };
-  }, [src, preview, htmlView, text]);
+    const controller = new AbortController();
+    fetchTextPreview(src, TEXT_FETCH_LIMIT_BYTES, controller.signal)
+      .then((result) => { if (!cancelled) setText({ key: textKey, ...result }); })
+      .catch((e) => {
+        if (!cancelled && !isAbortError(e)) setError({ key: textKey, message: String(e) });
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [src, preview, htmlView, activeText, textKey]);
 
   if (!src || !downloadUrl) {
     return null;
   }
+
+  const renderMarkdownRich =
+    activeText !== null &&
+    !activeText.truncated &&
+    (file.size === undefined ? activeText.content.length <= RICH_MARKDOWN_LIMIT_BYTES : file.size <= RICH_MARKDOWN_LIMIT_BYTES);
+  const renderCodeRich =
+    activeText !== null &&
+    !activeText.truncated &&
+    (file.size === undefined ? activeText.content.length <= RICH_CODE_LIMIT_BYTES : file.size <= RICH_CODE_LIMIT_BYTES);
+  const showTextLimitNotice =
+    activeText !== null &&
+    (activeText.truncated || ((preview === "markdown" && !renderMarkdownRich) || (preview === "code" && !renderCodeRich)));
+
+  const textLimitNotice = activeText?.truncated
+    ? `Showing the first ${formatBytes(TEXT_FETCH_LIMIT_BYTES)}${file.size !== undefined ? ` of ${formatBytes(file.size)}` : ""}. Download the file to view everything.`
+    : "Large file shown as source to keep the preview responsive.";
+
+  const sourceBlock = activeText === null ? null : (
+    <pre className="text-xs font-mono whitespace-pre-wrap break-all bg-muted/30 rounded p-3">{activeText.content}</pre>
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/95 p-4" onClick={onClose}>
@@ -95,24 +207,49 @@ export function FilePreview({ agentId, file, scope, onClose }: { agentId: string
             <iframe src={src} className="h-full w-full border-0" title={basename} />
           )}
           {preview === "markdown" && (
-            error ? <p className="text-sm text-destructive">Failed to load: {error}</p>
-            : text === null ? <p className="text-sm text-muted-foreground">Loading…</p>
-            : (
-              <ChatMarkdown text={text} />
+            activeError ? <p className="text-sm text-destructive">Failed to load: {activeError}</p>
+            : activeText === null ? <p className="text-sm text-muted-foreground">Loading…</p>
+            : renderMarkdownRich ? (
+              <ChatMarkdown text={activeText.content} />
+            ) : (
+              <>
+                {showTextLimitNotice && (
+                  <p className="mb-3 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                    {textLimitNotice}
+                  </p>
+                )}
+                {sourceBlock}
+              </>
             )
           )}
           {preview === "code" && (
-            error ? <p className="text-sm text-destructive">Failed to load: {error}</p>
-            : text === null ? <p className="text-sm text-muted-foreground">Loading…</p>
-            : (
-              <ChatMarkdown text={`\`\`\`${language ?? ""}\n${text}\n\`\`\``} />
+            activeError ? <p className="text-sm text-destructive">Failed to load: {activeError}</p>
+            : activeText === null ? <p className="text-sm text-muted-foreground">Loading…</p>
+            : renderCodeRich ? (
+              <ChatMarkdown text={`\`\`\`${language ?? ""}\n${activeText.content}\n\`\`\``} />
+            ) : (
+              <>
+                {showTextLimitNotice && (
+                  <p className="mb-3 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                    {textLimitNotice}
+                  </p>
+                )}
+                {sourceBlock}
+              </>
             )
           )}
           {preview === "text" && (
-            error ? <p className="text-sm text-destructive">Failed to load: {error}</p>
-            : text === null ? <p className="text-sm text-muted-foreground">Loading…</p>
+            activeError ? <p className="text-sm text-destructive">Failed to load: {activeError}</p>
+            : activeText === null ? <p className="text-sm text-muted-foreground">Loading…</p>
             : (
-              <pre className="text-xs font-mono whitespace-pre-wrap break-all bg-muted/30 rounded p-3">{text}</pre>
+              <>
+                {activeText.truncated && (
+                  <p className="mb-3 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                    {textLimitNotice}
+                  </p>
+                )}
+                {sourceBlock}
+              </>
             )
           )}
           {preview === "html" && (
@@ -126,10 +263,17 @@ export function FilePreview({ agentId, file, scope, onClose }: { agentId: string
                 className="h-full w-full border-0 rounded bg-white"
                 title={basename}
               />
-            ) : error ? <p className="text-sm text-destructive">Failed to load: {error}</p>
-            : text === null ? <p className="text-sm text-muted-foreground">Loading…</p>
+            ) : activeError ? <p className="text-sm text-destructive">Failed to load: {activeError}</p>
+            : activeText === null ? <p className="text-sm text-muted-foreground">Loading…</p>
             : (
-              <pre className="text-xs font-mono whitespace-pre-wrap break-all bg-muted/30 rounded p-3">{text}</pre>
+              <>
+                {activeText.truncated && (
+                  <p className="mb-3 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                    {textLimitNotice}
+                  </p>
+                )}
+                {sourceBlock}
+              </>
             )
           )}
           {preview === "none" && (
@@ -146,4 +290,3 @@ export function FilePreview({ agentId, file, scope, onClose }: { agentId: string
     </div>
   );
 }
-
