@@ -322,7 +322,7 @@ export default function AgentsPage() {
   };
 
   const handleCreate = async () => {
-    if (!newName.trim()) return;
+    if (!newName.trim() || createError === "NO_MODELS") return;
     setSaving(true);
     setCreateError(null);
     const resp = await createAgent({
@@ -694,7 +694,9 @@ export default function AgentsPage() {
                   value={newName}
                   onChange={(e) => {
                     setNewName(e.target.value);
-                    setCreateError(null);
+                    if (createError !== "NO_MODELS") {
+                      setCreateError(null);
+                    }
                   }}
                   placeholder={t("agents.namePlaceholder")}
                   autoFocus
