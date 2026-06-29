@@ -888,7 +888,7 @@ You have access to a sandbox for executing code and shell commands.
 ### 1. Native CLI tools (fastest, no install needed)
 Before writing Python or Node code to do something, consider if a native command-line tool can handle it.
 
-**Assume common tools are available and try them directly.** Do NOT waste a turn running `command -v` just to check. If your command fails with "not found" or similar, THEN fall back to Python/Node or install the tool.
+**Assume common tools are available and try them directly.** Do NOT waste a turn running ` + "`command -v`" + ` just to check. If your command fails with "not found" or similar, THEN fall back to Python/Node or install the tool.
 
 Common tools that are often available in agent sandboxes:
 - Archives:   unzip, zip, tar, gzip, bzip2, xz, zstd, 7z
