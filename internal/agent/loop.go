@@ -721,6 +721,7 @@ func (a *Agent) streamChatToResponse(ctx context.Context, messages []provider.Me
 		thinkingSig    string
 		rawAssistant   json.RawMessage
 		streamUsage    provider.Usage
+		finishReason   string
 		dsmlFilter     streamDSMLFilter
 	)
 	for {
@@ -759,6 +760,9 @@ func (a *Agent) streamChatToResponse(ctx context.Context, messages []provider.Me
 				chunk.Usage.CacheReadTokens > 0 || chunk.Usage.CacheCreationTokens > 0 {
 				streamUsage = chunk.Usage
 			}
+			if chunk.FinishReason != "" {
+				finishReason = chunk.FinishReason
+			}
 		}
 	}
 	if err := sr.Err(); err != nil {
@@ -791,6 +795,7 @@ func (a *Agent) streamChatToResponse(ctx context.Context, messages []provider.Me
 		Thinking:     thinking,
 		Usage:        streamUsage,
 		RawAssistant: rawAssistant,
+		FinishReason: finishReason,
 	}
 	a.maybeRecoverToolCalls(resp)
 	return resp, nil

@@ -699,6 +699,27 @@ func (r turnRunner) runIteration(
 	}
 
 	r.executeTools(ctx, msg, sess, turnState, state, resp.ToolCalls, messages)
+	// Truncation nudge: when this iteration's model call hit max_tokens
+	// (FinishReason=="length"), the tool-call args were almost certainly
+	// cut mid-stream. We already repaired the JSON in the provider layer
+	// and ran the tool, but the model itself doesn't know its output was
+	// truncated — without this note it treats the (possibly partial)
+	// tool result as complete and moves on, silently leaving half-done
+	// work (e.g. a partial file edit). Inject a user-message note so the
+	// next iteration sees the truncation and can redo / continue the
+	// affected tool. Fires only inside the has-tool-calls branch; a
+	// length cut on a no-tool-call turn already ended via onFinal above.
+	if resp.FinishReason == "length" {
+		notice := provider.Message{
+			Role:    "user",
+			Content: truncationNoticeText(),
+		}
+		sess.Append(notice)
+		*messages = append(*messages, notice)
+		logx.Warn(ctx, "model output truncated at max_tokens",
+			"agent", a.name, "model", a.model,
+			"tool_calls", len(resp.ToolCalls))
+	}
 	if steer := sess.DrainSteer(); len(steer) > 0 {
 		*messages = a.appendSteer(ctx, sess, *messages, steer)
 	}
@@ -1247,6 +1268,22 @@ func capReachedNudge(maxIterations int) provider.Message {
 			maxIterations,
 		),
 	}
+}
+
+// truncationNoticeText returns the user-message note injected into the
+// conversation when an iteration's model call was cut off at max_tokens
+// (FinishReason=="length"). The tool-call args were already repaired and
+// executed in the provider / sdkbridge layers, but the model doesn't know
+// its output was truncated, so without this note it would treat a
+// possibly-partial tool result as complete and move on. Kept short and
+// instruction-shaped so it doesn't bloat the next turn's prompt.
+func truncationNoticeText() string {
+	return "[System notice] Your previous output was truncated because it hit the maximum token limit. " +
+		"The tool call arguments were repaired and executed, but the result may only be a partial action. " +
+		"If the truncated call was write_file or edit_file, do NOT create a separate 'rest' file to hold the missing content and merge later. " +
+		"Instead: (1) read the existing file with read_file, (2) use edit_file to insert or append the missing content at the exact location. " +
+		"For non-file tools, call the same tool again to finish the remaining work. " +
+		"If you need to emit a large block, split it into multiple smaller calls."
 }
 
 func forcedFinalDeliveryNudge(reason TurnTerminationReason, maxIterations int) provider.Message {

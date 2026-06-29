@@ -346,6 +346,7 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, messages []Message, too
 		toolCalls := make(map[int]*ToolCall)
 		var contentBuilder, reasoningBuilder strings.Builder
 		var usage Usage
+		var finishReason string
 
 		for scanner.Scan() {
 			line := scanner.Text()
@@ -376,6 +377,15 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, messages []Message, too
 						tcs = append(tcs, *tc)
 					}
 				}
+				// If finish_reason=="length" the last streamed
+				// tool_call's Arguments is almost certainly a half-
+				// written JSON ("...,"new_string":"abc) that the
+				// downstream json.Unmarshal in sdkbridge can't parse.
+				// Repair in place BEFORE serializing into RawAssistant
+				// so the cache-safe replay on the next turn also sees
+				// the fixed payload.
+				normalized := normalizeOpenAIFinishReason(finishReason)
+				repairTruncatedToolCalls(tcs, normalized, "openai-chat", model)
 				reasoning := reasoningBuilder.String()
 				rawMsg := apiMessage{
 					Role:             "assistant",
@@ -391,6 +401,7 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, messages []Message, too
 					Thinking:     reasoning,
 					Usage:        usage,
 					RawAssistant: raw,
+					FinishReason: normalized,
 				}:
 				case <-ctx.Done():
 				}
@@ -414,9 +425,16 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, messages []Message, too
 				continue
 			}
 
-			delta := chunk.Choices[0].Delta
+			// Capture the latest non-empty finish_reason. OpenAI emits
+			// it on the choice that carries the model's terminator (the
+			// chunk before [DONE]); some compat providers also send a
+			// trailing usage-only chunk with empty choices, which the
+			// guard above already skips.
+			if fr := chunk.Choices[0].FinishReason; fr != "" {
+				finishReason = fr
+			}
 
-			// Accumulate tool calls
+			delta := chunk.Choices[0].Delta
 			for _, tc := range delta.ToolCalls {
 				existing, ok := toolCalls[tc.Index]
 				if !ok {
@@ -474,6 +492,7 @@ func (p *OpenAIProvider) parseSSE(ctx context.Context, reader io.Reader, model s
 	var reasoningBuilder strings.Builder
 	toolCalls := make(map[int]*ToolCall)
 	var usage Usage
+	var finishReason string
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -500,6 +519,12 @@ func (p *OpenAIProvider) parseSSE(ctx context.Context, reader io.Reader, model s
 
 		if len(chunk.Choices) == 0 {
 			continue
+		}
+
+		// Capture finish_reason from the terminator choice — see the
+		// matching note in ChatStream above.
+		if fr := chunk.Choices[0].FinishReason; fr != "" {
+			finishReason = fr
 		}
 
 		delta := chunk.Choices[0].Delta
@@ -543,15 +568,20 @@ func (p *OpenAIProvider) parseSSE(ctx context.Context, reader io.Reader, model s
 
 	reasoning := reasoningBuilder.String()
 	result := &Response{
-		Content:  contentBuilder.String(),
-		Thinking: reasoning,
-		Usage:    usage,
+		Content:      contentBuilder.String(),
+		Thinking:     reasoning,
+		Usage:        usage,
+		FinishReason: normalizeOpenAIFinishReason(finishReason),
 	}
 	for i := 0; i < len(toolCalls); i++ {
 		if tc, ok := toolCalls[i]; ok {
 			result.ToolCalls = append(result.ToolCalls, *tc)
 		}
 	}
+	// Mirror the streaming path: when the response was cut off mid-
+	// tool_call, try to repair the truncated Arguments JSON before any
+	// downstream consumer (sdkbridge, RawAssistant serializer) sees it.
+	repairTruncatedToolCalls(result.ToolCalls, result.FinishReason, "openai-chat", model)
 
 	// Same leaked-XML recovery the Anthropic provider does — DeepSeek-flash
 	// served via api.deepseek.com (openai-chat compat, not the anthropic
@@ -604,4 +634,22 @@ func openaiUsageToProvider(u *sseUsage) Usage {
 		}
 	}
 	return out
+}
+
+// normalizeOpenAIFinishReason maps OpenAI / OpenAI-compat finish_reason
+// values onto the provider-neutral set documented on Response.FinishReason.
+// Unknown values pass through verbatim so a new provider stop code shows
+// up in logs instead of being silently flattened to "".
+func normalizeOpenAIFinishReason(fr string) string {
+	switch fr {
+	case "":
+		return ""
+	case "stop", "length", "tool_calls", "content_filter":
+		return fr
+	case "function_call":
+		// Legacy pre-tool_calls field — treat as the tool-yielding stop.
+		return "tool_calls"
+	default:
+		return fr
+	}
 }

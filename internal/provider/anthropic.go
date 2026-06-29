@@ -404,7 +404,44 @@ type anthropicMessageStart struct {
 }
 
 type anthropicMessageDelta struct {
-	Usage anthropicUsage `json:"usage"`
+	Usage      anthropicUsage `json:"usage"`
+	Delta      *struct {
+		StopReason string `json:"stop_reason"`
+	} `json:"delta,omitempty"`
+	// Some Anthropic responses inline stop_reason at the top level of
+	// the message_delta event instead of nested under "delta". Capture
+	// both shapes — whichever fires wins (they don't co-occur in
+	// practice and either lands at the same normalization step).
+	StopReason string `json:"stop_reason,omitempty"`
+}
+
+// normalizeAnthropicStopReason maps Anthropic stop_reason values onto
+// the provider-neutral set documented on Response.FinishReason. Unknown
+// values pass through verbatim so new stop codes show up in logs
+// instead of being silently flattened to "".
+//
+// Anthropic stop_reason vocabulary:
+//   "end_turn"       → "stop"        (model finished naturally)
+//   "max_tokens"     → "length"      (truncated)
+//   "tool_use"       → "tool_calls"  (yielded for tool execution)
+//   "stop_sequence"  → "stop"        (hit a configured stop string)
+//   "pause_turn"     → "stop"        (long-running computer-use pause)
+//   "refusal"        → "content_filter"
+func normalizeAnthropicStopReason(sr string) string {
+	switch sr {
+	case "":
+		return ""
+	case "end_turn", "stop_sequence", "pause_turn":
+		return "stop"
+	case "max_tokens":
+		return "length"
+	case "tool_use":
+		return "tool_calls"
+	case "refusal":
+		return "content_filter"
+	default:
+		return sr
+	}
 }
 
 func (p *AnthropicProvider) Chat(ctx context.Context, messages []Message, tools []Tool, model string, maxTokens int, temperature float64) (*Response, error) {
@@ -478,6 +515,7 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, messages []Message, 
 		}
 		blocks := make(map[int]*blockState)
 		var usage Usage
+		var stopReason string
 
 		for scanner.Scan() {
 			line := scanner.Text()
@@ -501,8 +539,15 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, messages []Message, 
 				}
 			case "message_delta":
 				var md anthropicMessageDelta
-				if json.Unmarshal([]byte(data), &md) == nil && md.Usage.OutputTokens > 0 {
-					usage.OutputTokens = md.Usage.OutputTokens
+				if json.Unmarshal([]byte(data), &md) == nil {
+					if md.Usage.OutputTokens > 0 {
+						usage.OutputTokens = md.Usage.OutputTokens
+					}
+					if md.StopReason != "" {
+						stopReason = md.StopReason
+					} else if md.Delta != nil && md.Delta.StopReason != "" {
+						stopReason = md.Delta.StopReason
+					}
 				}
 			case "content_block_start":
 				var cbs anthropicContentBlockStart
@@ -575,12 +620,20 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, messages []Message, 
 						}
 					}
 				}
+				// max_tokens cut the response off mid-tool_use: the
+				// streaming `input_json_delta` accumulator never reached
+				// the closing brace, so argsJSON is a half-written
+				// payload. Repair before emitting so the downstream
+				// Unmarshal in sdkbridge sees valid JSON.
+				normalized := normalizeAnthropicStopReason(stopReason)
+				repairTruncatedToolCalls(toolCalls, normalized, "anthropic", model)
 				select {
 				case ch <- StreamChunk{
 					ToolCalls:         toolCalls,
 					Thinking:          thinkingText,
 					ThinkingSignature: thinkingSig,
 					Usage:             usage,
+					FinishReason:      normalized,
 					Done:              true,
 				}:
 				case <-ctx.Done():
@@ -613,6 +666,7 @@ func (p *AnthropicProvider) parseSSE(body io.Reader, model string) (*Response, e
 	}
 	blocks := make(map[int]*blockState)
 	var usage Usage
+	var stopReason string
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -637,8 +691,15 @@ func (p *AnthropicProvider) parseSSE(body io.Reader, model string) (*Response, e
 			}
 		case "message_delta":
 			var md anthropicMessageDelta
-			if json.Unmarshal([]byte(data), &md) == nil && md.Usage.OutputTokens > 0 {
-				usage.OutputTokens = md.Usage.OutputTokens
+			if json.Unmarshal([]byte(data), &md) == nil {
+				if md.Usage.OutputTokens > 0 {
+					usage.OutputTokens = md.Usage.OutputTokens
+				}
+				if md.StopReason != "" {
+					stopReason = md.StopReason
+				} else if md.Delta != nil && md.Delta.StopReason != "" {
+					stopReason = md.Delta.StopReason
+				}
 			}
 		case "content_block_start":
 			var cbs anthropicContentBlockStart
@@ -684,8 +745,9 @@ func (p *AnthropicProvider) parseSSE(body io.Reader, model string) (*Response, e
 	}
 
 	result := &Response{
-		Content: contentBuilder.String(),
-		Usage:   usage,
+		Content:      contentBuilder.String(),
+		Usage:        usage,
+		FinishReason: normalizeAnthropicStopReason(stopReason),
 	}
 	var thinkingBuilder strings.Builder
 	var thinkingSig string
@@ -732,6 +794,12 @@ func (p *AnthropicProvider) parseSSE(body io.Reader, model string) (*Response, e
 			result.RawAssistant = raw
 		}
 	}
+
+	// Mirror the streaming path: max_tokens cuts the response off
+	// mid-tool_use, leaving argsJSON as a half-written payload that the
+	// downstream Unmarshal can't parse. Repair before any consumer
+	// (sdkbridge, leaked-XML recovery) touches the calls.
+	repairTruncatedToolCalls(result.ToolCalls, result.FinishReason, "anthropic", model)
 
 	// Fallback: some non-Claude models served via anthropic-compat
 	// endpoints (e.g. MiMo, DeepSeek-flash) emit Claude-style tool-call

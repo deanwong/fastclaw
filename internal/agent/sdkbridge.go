@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -263,7 +264,24 @@ func (e *sdkEngine) executeToolsConcurrently(ctx context.Context, fcRegistry *to
 	for i, tc := range toolCalls {
 		var input map[string]interface{}
 		if err := json.Unmarshal([]byte(tc.Function.Arguments), &input); err != nil {
-			input = map[string]interface{}{"_raw": tc.Function.Arguments}
+			// Native parse failed. The provider layer already attempts a
+			// repair when finish_reason=="length", but that signal can
+			// be missing on providers that lie about their stop reason
+			// (or where the cut happened for a non-length reason the
+			// repair pass gated on). Try jsonrepair once more here as a
+			// last line of defense before degrading to the _raw sentinel
+			// — which otherwise hands the tool a `_raw` key it almost
+			// certainly doesn't understand and silently fails on.
+			if repaired, ok := provider.JSONRepairToolArgs(tc.Function.Arguments, true); ok {
+				if err2 := json.Unmarshal([]byte(repaired), &input); err2 == nil {
+					slog.Warn("sdkbridge repaired tool args after parse failure",
+						"agent", "", "tool", tc.Function.Name,
+						"tool_call_id", tc.ID)
+				}
+			}
+			if input == nil {
+				input = map[string]interface{}{"_raw": tc.Function.Arguments}
+			}
 		}
 		calls[i] = sdktools.ToolCallRequest{
 			ToolUseID: tc.ID,

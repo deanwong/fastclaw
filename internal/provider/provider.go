@@ -197,6 +197,20 @@ type Response struct {
 	Thinking     string          // model's reasoning/thinking content (extracted for memory)
 	Usage        Usage           // token counts for metering (zero when provider didn't report)
 	RawAssistant json.RawMessage // exact API response message JSON (for cache-safe replay)
+	// FinishReason is the normalized stop reason from the upstream LLM,
+	// surfaced so downstream code can react to truncation. Normalized
+	// across providers:
+	//   "stop"        — natural completion / model decided to stop
+	//   "length"      — hit max_tokens / output truncated mid-stream
+	//                   (OpenAI "length", Anthropic "max_tokens")
+	//   "tool_calls"  — model emitted tool calls and yielded
+	//                   (OpenAI "tool_calls", Anthropic "tool_use")
+	//   "content_filter" — provider safety filter tripped
+	//   ""            — provider didn't report a stop reason
+	// Truncated tool_calls in particular need special handling: their
+	// Arguments JSON is almost certainly malformed and downstream
+	// json.Unmarshal will fail without repair. See JSONRepairToolArgs.
+	FinishReason string
 }
 
 // HasToolCalls returns true if the response contains tool calls.
@@ -226,6 +240,10 @@ type StreamChunk struct {
 	// thinking mode) sees the correct top-level `reasoning_content` on
 	// replay, which it does not auto-generate.
 	RawAssistant json.RawMessage
+	// FinishReason mirrors Response.FinishReason and is reported on the
+	// final (Done=true) chunk only. Same normalized set: "stop" /
+	// "length" / "tool_calls" / "content_filter" / "".
+	FinishReason string
 }
 
 // StreamReader reads streaming chunks from an LLM response.
