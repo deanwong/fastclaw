@@ -111,6 +111,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
   ];
 
   const USER_USER_GROUP: NavItem[] = [
+    { title: t("nav.workspaceUsage"), url: "/workspace-usage/", icon: HardDriveIcon },
     { title: t("nav.apiKeys"), url: "/apikeys/", icon: KeyRoundIcon },
   ];
 

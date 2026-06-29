@@ -136,3 +136,13 @@ export function fileUrl(
     `/api/agents/${agentId}/files/${encoded}${qs ? "?" + qs : ""}`,
   );
 }
+
+export interface UserWorkspaceUsageReport {
+  rank: WorkspaceUsageRank | null;
+  sessions: WorkspaceSessionUsage[];
+}
+
+export async function getUserWorkspaceUsage(limit = 20, offset = 0): Promise<UserWorkspaceUsageReport> {
+  const res = await apiFetch(`/api/me/workspace-usage?limit=${limit}&offset=${offset}`);
+  return res.json();
+}

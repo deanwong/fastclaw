@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"strings"
 	"encoding/json"
 	"net/http"
 
@@ -128,4 +129,34 @@ func (s *Server) handlePutWorkspaceUsageUserQuota(w http.ResponseWriter, r *http
 		return
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"ok": true, "quota": saved})
+}
+
+func (s *Server) handleGetMyWorkspaceUsage(w http.ResponseWriter, r *http.Request) {
+	if s.workspaceUsage == nil {
+		jsonResponse(w, http.StatusOK, map[string]any{"rank": nil, "sessions": []store.WorkspaceFSSessionUsage{}})
+		return
+	}
+	ident, _ := auth.FromContext(r.Context())
+	rank, err := s.workspaceUsage.GetWorkspaceFSUserUsage(r.Context(), ident.UserID)
+	// if no sessions yet, GetWorkspaceFSUserUsage will return sql.ErrNoRows. We handle it as null result.
+	if err != nil && !strings.Contains(err.Error(), "no rows in result set") {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+
+	sessions, err := s.workspaceUsage.ListWorkspaceFSSessionUsage(r.Context(), store.WorkspaceFSSessionUsageQuery{
+		UserID: ident.UserID,
+		Limit:  limitFromQuery(r),
+		Offset: offsetFromQuery(r),
+	})
+	if err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	
+	if err != nil && strings.Contains(err.Error(), "no rows in result set") {
+		jsonResponse(w, http.StatusOK, map[string]any{"rank": nil, "sessions": sessions})
+		return
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{"rank": rank, "sessions": sessions})
 }

@@ -78,6 +78,7 @@ type WorkspaceFSUsageStore interface {
 	ListWorkspaceFSUsageCandidates(ctx context.Context, staleBefore time.Time, limit int) ([]WorkspaceFSSessionCandidate, error)
 	UpsertWorkspaceFSSessionUsage(ctx context.Context, rec *WorkspaceFSSessionUsage) error
 	GetWorkspaceFSUsageTotals(ctx context.Context) (WorkspaceFSUsageTotals, error)
+	GetWorkspaceFSUserUsage(ctx context.Context, userID string) (WorkspaceFSUsageRank, error)
 	ListWorkspaceFSUserUsage(ctx context.Context, opts PagingOptions) ([]WorkspaceFSUsageRank, error)
 	ListWorkspaceFSAgentUsage(ctx context.Context, opts PagingOptions) ([]WorkspaceFSUsageRank, error)
 	ListWorkspaceFSSessionUsage(ctx context.Context, q WorkspaceFSSessionUsageQuery) ([]WorkspaceFSSessionUsage, error)

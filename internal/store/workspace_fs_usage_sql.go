@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"context"
 	"errors"
 	"fmt"
@@ -93,6 +94,23 @@ func (d *DBStore) GetWorkspaceFSUsageTotals(ctx context.Context) (WorkspaceFSUsa
 	}
 	out.ScannedAt = workspaceFSTimeFromDB(scanned)
 	return out, nil
+}
+
+func (d *DBStore) GetWorkspaceFSUserUsage(ctx context.Context, userID string) (WorkspaceFSUsageRank, error) {
+	rows, err := d.db.QueryContext(ctx,
+		fmt.Sprintf(`SELECT u.user_id,
+				COALESCE(SUM(u.hot_size_bytes), 0), COALESCE(SUM(u.file_count), 0), COALESCE(SUM(u.dir_count), 0),
+				COUNT(*), MAX(u.scanned_at), COALESCE(q.soft_limit_bytes, -1)
+			FROM workspace_fs_usage_session u
+			LEFT JOIN workspace_fs_quota_user q ON q.user_id = u.user_id
+			WHERE u.user_id = %s
+			GROUP BY u.user_id, q.soft_limit_bytes`, d.ph(1)), userID)
+	if err != nil { return WorkspaceFSUsageRank{}, err }
+	defer rows.Close()
+	if rows.Next() {
+		return scanWorkspaceFSUsageRank(rows, true)
+	}
+	return WorkspaceFSUsageRank{}, sql.ErrNoRows
 }
 
 func (d *DBStore) ListWorkspaceFSUserUsage(ctx context.Context, opts PagingOptions) ([]WorkspaceFSUsageRank, error) {
