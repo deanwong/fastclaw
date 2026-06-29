@@ -72,7 +72,9 @@ func TurnTerminationEventData(reason TurnTerminationReason, message string, extr
 }
 
 func emitTurnTerminated(ctx context.Context, reason TurnTerminationReason, message string, extra map[string]any) {
-	emitEvent(ctx, ChatEvent{Type: "turn_terminated", Data: turnTerminationEventData(reason, message, extra)})
+	if err := emitTurnEvent(ctx, TurnEvent{Type: "turn_terminated", Data: turnTerminationEventData(reason, message, extra)}); err != nil {
+		logx.Warn(ctx, "emit turn termination event failed", "reason", reason, "error", err)
+	}
 }
 
 type chatEventsKey struct{}

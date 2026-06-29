@@ -62,6 +62,11 @@ type HookContext struct {
 	// user's back — plan mode exists precisely to let the user review
 	// before more work happens.
 	IsPlanMode bool
+
+	// ChatterMemory is the per-chatter memory selected for this turn.
+	// PostTurn hooks use it for user-scoped side effects such as memory
+	// auto-persist. Nil means no memory target is available.
+	ChatterMemory *Memory
 }
 
 // HookFunc is a function that runs at a hook point.
