@@ -42,7 +42,6 @@ function PageSkeleton() {
 const OverviewPage      = dynamic(() => import("@/app/overview/page"),     { ssr: false, loading: () => <PageSkeleton /> });
 const AgentsListPage    = dynamic(() => import("@/app/agents/page"),       { ssr: false, loading: () => <PageSkeleton /> });
 const ModelsPage        = dynamic(() => import("@/app/models/page"),       { ssr: false, loading: () => <PageSkeleton /> });
-const GroupsPage        = dynamic(() => import("@/app/groups/page"),       { ssr: false, loading: () => <PageSkeleton /> });
 const SkillsPage        = dynamic(() => import("@/app/skills/page"),       { ssr: false, loading: () => <PageSkeleton /> });
 const ToolsPage         = dynamic(() => import("@/app/tools/page"),        { ssr: false, loading: () => <PageSkeleton /> });
 const AdminUsersPage    = dynamic(() => import("@/app/admin/users/page"),  { ssr: false, loading: () => <PageSkeleton /> });
@@ -57,7 +56,6 @@ const PLATFORM_PAGES: Record<string, React.ComponentType<any>> = {
   "/overview/":      OverviewPage,
   "/agents/":        AgentsListPage,
   "/models/":        ModelsPage,
-  "/groups/":        GroupsPage,
   "/skills/":        SkillsPage,
   "/tools/":         ToolsPage,
   "/admin/users/":   AdminUsersPage,

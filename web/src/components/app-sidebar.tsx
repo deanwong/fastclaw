@@ -101,14 +101,12 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
     { title: t("nav.agents"), url: "/agents/", icon: BotIcon },
     { title: t("nav.skills"), url: "/skills/", icon: SparklesIcon },
     { title: t("nav.models"), url: "/models/", icon: BrainIcon },
-    { title: t("nav.groups"), url: "/groups/", icon: UsersRoundIcon },
   ];
 
   const ADMIN_AGENT_GROUP: NavItem[] = [
     { title: t("nav.agents"), url: "/agents/", icon: BotIcon },
     { title: t("nav.skills"), url: "/skills/", icon: SparklesIcon },
     { title: t("nav.models"), url: "/models/", icon: BrainIcon },
-    { title: t("nav.groups"), url: "/groups/", icon: UsersRoundIcon },
     { title: t("nav.tools"), url: "/tools/", icon: WrenchIcon },
   ];
 

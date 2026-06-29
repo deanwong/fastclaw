@@ -29,7 +29,8 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Bot, Plus, Trash2, ImagePlus, Pencil, Copy, Check } from "lucide-react";
+import { Bot, Plus, Trash2, ImagePlus, Pencil, Copy, Check, UsersRound } from "lucide-react";
+import { GroupManagementDialog } from "@/components/group-management-dialog";
 import {
   adminListAgents,
   apiFetch,
@@ -112,6 +113,7 @@ export default function AgentsPage() {
   const [otherAgents, setOtherAgents] = useState<OtherAgent[]>([]);
   const [isAdmin, setIsAdmin] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [groupDialogOpen, setGroupDialogOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<"own" | "others">("own");
   // quotaLocked = true when the caller has agent_quota=0 (admin
   // provisions only). They can still browse /agents to see what's
@@ -547,11 +549,11 @@ export default function AgentsPage() {
                   they can browse and chat but can't mutate the agent
                   record, so hide Edit/Remove entirely. */}
               {!quotaLocked && (
-                <div className="flex items-center gap-2 mt-auto pt-3 border-t border-border">
+                <div className="flex items-center gap-1 mt-auto pt-3 border-t border-border">
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="h-8 text-xs"
+                    className="flex-1 h-8 text-xs"
                     onClick={(e) => {
                       e.stopPropagation();
                       openEdit(agent);
@@ -563,7 +565,19 @@ export default function AgentsPage() {
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="h-8 text-xs text-destructive hover:text-destructive"
+                    className="flex-1 h-8 text-xs"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setGroupDialogOpen(true);
+                    }}
+                  >
+                    <UsersRound className="h-3 w-3 mr-1.5" />
+                    {t("groups.title") || "权限组"}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="flex-1 h-8 text-xs text-destructive hover:text-destructive"
                     onClick={(e) => {
                       e.stopPropagation();
                       setDeleteId(agent.id);
@@ -757,7 +771,7 @@ export default function AgentsPage() {
           }
         }}
       >
-        <DialogContent className="max-h-[85vh] grid-rows-[auto_minmax(0,1fr)_auto]">
+        <DialogContent className="max-h-[85vh] sm:max-w-[850px] grid-rows-[auto_minmax(0,1fr)_auto]">
           <DialogHeader>
             <DialogTitle>{t("agents.editTitle")}</DialogTitle>
             <DialogDescription>
@@ -841,7 +855,11 @@ export default function AgentsPage() {
                 }}
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue />
+                  <SelectValue>
+                    {editVisibility === "private" && t("agents.visibilityPrivate")}
+                    {editVisibility === "restricted" && t("agents.visibilityRestricted")}
+                    {editVisibility === "public" && t("agents.visibilityPublic")}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="private">{t("agents.visibilityPrivate")}</SelectItem>
@@ -891,10 +909,11 @@ export default function AgentsPage() {
                 </div>
               )}
               {editVisibility === "restricted" && (
-                <div className="space-y-4 border-t border-border pt-4">
-                  <div className="space-y-2">
-                    <Label>{t("agents.restrictedUsersLabel")}</Label>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 border-t border-border pt-4 mt-2">
+                  <div className="flex flex-col gap-3 rounded-lg border border-border/50 bg-muted/10 p-4">
+                    <Label className="font-semibold text-foreground">{t("agents.restrictedUsersLabel")}</Label>
                     <UserPicker
+                      className="space-y-3"
                       selectedIds={editACLUsers}
                       selectedUsersById={knownUsersById}
                       searchTerm={userSearchTerm}
@@ -902,27 +921,24 @@ export default function AgentsPage() {
                       searchPlaceholder={t("groups.userSearchPlaceholder")}
                       selectedLabel={t("agents.selectedUsers")}
                       emptySelectedText={t("agents.noRestrictedUsers")}
-                      helpText={t("agents.restrictedUsersHelp")}
                       onSearchTermChange={setUserSearchTerm}
                       onAddUser={(user) => {
                         setKnownUsersById((prev) => ({ ...prev, [user.id]: user }));
-                        setEditACLUsers((prev) =>
-                          prev.includes(user.id) ? prev : [...prev, user.id],
-                        );
+                        setEditACLUsers((prev) => prev.includes(user.id) ? prev : [...prev, user.id]);
                       }}
-                      onRemoveUser={(userId) =>
-                        setEditACLUsers((prev) => prev.filter((id) => id !== userId))
-                      }
+                      onRemoveUser={(userId) => setEditACLUsers((prev) => prev.filter((id) => id !== userId))}
                     />
                   </div>
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-3">
-                      <Label>{t("agents.restrictedGroupsLabel")}</Label>
-                      <Button variant="outline" size="sm" render={<Link href="/groups/" />}>
+                  
+                  <div className="flex flex-col gap-3 rounded-lg border border-border/50 bg-muted/10 p-4 min-h-0">
+                    <div className="flex items-center justify-between">
+                      <Label className="font-semibold text-foreground">{t("agents.restrictedGroupsLabel")}</Label>
+                      <Button variant="ghost" className="h-6 px-2 text-xs text-primary transition-colors hover:bg-primary/10" onClick={() => setGroupDialogOpen(true)}>
                         {t("agents.manageGroups")}
                       </Button>
                     </div>
                     <GroupPicker
+                      className="space-y-3"
                       groups={groups}
                       selectedIds={editACLGroups}
                       searchTerm={groupSearchTerm}
@@ -930,16 +946,9 @@ export default function AgentsPage() {
                       selectedLabel={t("agents.selectedGroups")}
                       emptySelectedText={t("agents.noSelectedGroups")}
                       emptySearchText={t("agents.noGroups")}
-                      helpText={t("agents.restrictedGroupsHelp")}
                       onSearchTermChange={setGroupSearchTerm}
-                      onAddGroup={(group) =>
-                        setEditACLGroups((prev) =>
-                          prev.includes(group.id) ? prev : [...prev, group.id],
-                        )
-                      }
-                      onRemoveGroup={(groupId) =>
-                        setEditACLGroups((prev) => prev.filter((id) => id !== groupId))
-                      }
+                      onAddGroup={(group) => setEditACLGroups((prev) => prev.includes(group.id) ? prev : [...prev, group.id])}
+                      onRemoveGroup={(groupId) => setEditACLGroups((prev) => prev.filter((id) => id !== groupId))}
                     />
                   </div>
                 </div>
@@ -960,6 +969,8 @@ export default function AgentsPage() {
       </Dialog>
 
       {/* Delete Confirmation */}
+      <GroupManagementDialog open={groupDialogOpen} onOpenChange={(open) => { setGroupDialogOpen(open); if (!open) fetchAgents(); }} />
+
       <AlertDialog open={!!deleteId} onOpenChange={() => setDeleteId(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
