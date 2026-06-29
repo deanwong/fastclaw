@@ -152,7 +152,7 @@ Core 不应该知道 OpenAI chunk schema，也不应该知道 Web SSE wire forma
 
 ```go
 type TurnSink interface {
-    Emit(ctx context.Context, event TurnEvent)
+    Emit(ctx context.Context, event TurnEvent) error
 }
 
 type TurnEvent struct {
@@ -163,12 +163,48 @@ type TurnEvent struct {
 
 第一轮可以沿用现有 event type，避免同时重写前端消费逻辑。后续再将 event type 收敛为 typed struct。
 
+`Emit` 返回 `error`，用于把输出失败显式传回 core。典型场景包括 OpenAI SSE 写入失败、客户端断开、Web event hub 发布失败或 buffer 状态异常。第一阶段如果某些 sink 沿用现有 best-effort 行为，可以返回 `nil`，但 runner 内部必须有统一处理点，避免输出失败被散落吞掉。
+
 典型 sink：
 
 - `WebEventSink`：写入 `chat_events` / event hub。
 - `BufferedSink`：累积最终 content，用于普通 JSON 响应和 IM final reply。
 - `OpenAIStreamSink`：只把 assistant content delta 转成 OpenAI SSE chunk，忽略或内部记录 tool events。
 - `CompositeSink`：同时写 Web event 和 buffered result，用于过渡期。
+
+### 5.4 Go interface 边界原则
+
+本次重构应该充分利用 Go interface，但只放在“多实现边界”和“测试替身边界”，避免把每个阶段对象都接口化。
+
+推荐第一阶段明确以下接口：
+
+```go
+type TurnSink interface {
+    Emit(ctx context.Context, event TurnEvent) error
+}
+
+type ToolExecutor interface {
+    Execute(ctx context.Context, calls []provider.ToolCall, workingDir string) []toolCallResult
+}
+
+type ModelCaller interface {
+    Complete(ctx context.Context, req ModelCallRequest, sink TurnSink) (*provider.Response, error)
+}
+```
+
+接口职责：
+
+- `TurnSink`：隔离 core 和输出协议。
+- `ToolExecutor`：隔离 runner 和 SDK tool engine，让 runner 单测可以注入 fake executor。
+- `ModelCaller`：统一 non-stream / stream 的模型调用入口，让 runner 不直接分叉到 `provider.Chat`、`provider.ChatStream` 或 `streamChatToResponse`。
+
+不建议第一阶段接口化的对象：
+
+- `TurnPreparer`：先用具体 `prepareTurn` helper 或具体 struct。当前只有一个实现，接口化会增加跳转和导出面。
+- `TurnRunner`：先用具体 struct + `Run` 方法。只有当 handler、测试或后续 TurnController 明确需要替换 runner 时，再由调用方定义窄接口。
+- `ProtocolAdapter`：HTTP/Web/IM adapter 可以先是普通函数或方法，负责构造 `TurnRequest` 和 sink，不需要提前统一成 adapter interface。
+
+这个取舍符合 Go 的常见实践：接口由消费者侧定义，优先保持小接口，等真实替换点出现后再抽象。
 
 ## 6. 核心数据结构草案
 
@@ -256,20 +292,22 @@ type TurnResult struct {
 - 将 `emitEvent(ctx, ChatEvent)` 的调用包装成 sink emit。
 - 实现 `BufferedSink`，累积 assistant content 和 metadata。
 - 实现 `ContextEventSink`，兼容现有 context-based chat events。
+- 实现 `CompositeSink`，按顺序 fan-out 到多个 sink，并定义错误处理策略：默认返回第一个错误；对标记为 best-effort 的 sink 只记录日志。
 - `HandleMessage` 先使用 composite sink，但保持返回值不变。
 
 验收：
 
 - Web stream 和普通 Web chat 响应不变。
 - 现有 `ChatEvent` 相关测试不回归。
+- sink 写入失败有统一测试，不再依赖调用点各自吞错。
 
-### Phase 2：抽 TurnPreparer
+### Phase 2：抽 prepareTurn
 
 目标：消除 stream / non-stream setup 重复。
 
 任务：
 
-- 新增 `TurnPreparer` 或 `prepareTurn` 内部 helper。
+- 新增具体 `prepareTurn` 内部 helper 或未导出的 `turnPreparer` struct；第一阶段不定义 `TurnPreparer` interface。
 - 从 `HandleMessage` 抽出：
   - session lookup / load error。
   - chatter UID。
@@ -291,19 +329,20 @@ type TurnResult struct {
 - `loop_stream_recovery_test` 继续通过。
 - Web chat 和 OpenAI non-stream 基础对话通过。
 
-### Phase 3：抽 ReAct Runner
+### Phase 3：抽 ReAct runner
 
 目标：将 tool iteration loop 收敛为一套。
 
 任务：
 
-- 新增 `TurnRunner.Run(ctx, prepared, sink) TurnResult`。
+- 新增具体 `turnRunner.Run(ctx, prepared, sink) TurnResult`。
+- 新增 `ModelCaller` 和 `ToolExecutor` 小接口，作为 runner 的依赖注入点。
 - 以 `HandleMessage` 的行为作为 canonical baseline。
 - 将以下能力放进 runner：
   - provider nil handling。
   - before / after model call hooks。
   - PII scrub。
-  - `streamChatToResponse` 或统一 model call wrapper。
+  - 通过 `ModelCaller` 统一 `streamChatToResponse`、`provider.Chat` 和 `provider.ChatStream` 的调用差异。
   - tool loop detection。
   - max parallel tool calls。
   - missing result padding。
@@ -320,6 +359,7 @@ type TurnResult struct {
 
 - `HandleMessage` 对外行为不变。
 - runner 可以通过 fake provider / fake registry 单测。
+- runner 单测优先 fake `ModelCaller` / `ToolExecutor` / `TurnSink`，不直接依赖真实 provider 或 SDK engine。
 - 现有 non-stream 测试通过。
 
 ### Phase 4：OpenAI stream 接入同一 runner
@@ -332,7 +372,7 @@ type TurnResult struct {
 - `/v1/chat/completions?stream=true` 不再调用旧 `HandleMessageStream` loop，而是调用统一 runner。
 - OpenAI adapter 只输出 assistant content delta 和 final `[DONE]`。
 - tool events 可内部记录，不暴露到 OpenAI wire response。
-- 如果 runner 内部 model call 已经通过 streaming wrapper 拿到 delta，OpenAI sink 直接转发 delta。
+- runner 通过 `ModelCaller` 拿到 content delta 时，OpenAI sink 直接转发 delta；如果当前 provider 不支持 delta，则必须保留现有 fallback 语义并由 contract test 固定。
 
 验收：
 
@@ -340,21 +380,25 @@ type TurnResult struct {
 - API key stream 和 non-stream 的 tool behavior 一致。
 - API key ACL、end-user rebinding、session key 语义不变。
 
-### Phase 5：Web stream / non-stream / IM 统一 facade
+### Phase 5：按 OCP 收敛 protocol / channel / delivery 边界
 
-目标：所有 top-level chat entrypoint 都只调用一个 core。
+目标：所有 top-level chat entrypoint 都只调用一个 core，并让新增 protocol、channel 或输出模式时主要新增 adapter / sink / policy，而不是修改 runner。
 
 任务：
 
-- `HandleWebChat` 和 `HandleWebChatStream` 只负责构造 `bus.InboundMessage` 和 sink。
-- 普通 Web chat 使用 `BufferedSink`。
-- Web stream 使用 `ContextEventSink + BufferedSink`。
-- IM / gateway path 使用 `BufferedSink` 并由 channel manager 发送 outbound。
+- `HandleWebChat`、`HandleWebChatStream`、OpenAI-compatible API 和 IM / gateway path 只负责构造统一 `TurnRequest`、`TurnOptions` 和 sink。
+- 普通 Web chat 使用 buffered delivery。
+- Web stream 使用 event delivery + buffered delivery。
+- OpenAI stream 使用 OpenAI SSE delivery。
+- IM / gateway path 使用 buffered delivery，并由 channel policy / channel manager 处理 split reply 和 media dispatch。
+- channel-specific 判断进入 `ChannelPolicy` 或 `ChannelCaps`，core 不再硬编码具体 channel 名称。
 - 保留旧方法名作为 facade，降低调用方改动。
 
 验收：
 
 - 外部 handler 不需要理解 runner 细节。
+- 新增 channel 不需要修改 runner。
+- 新增 stream / non-stream 输出形式不需要修改工具循环。
 - `HandleMessageStream` 不再承载独立 ReAct loop，可以标记 deprecated 或删除。
 
 ### Phase 6：Channel capability 下沉
@@ -380,6 +424,8 @@ type TurnResult struct {
 
 - `turn_types.go`：`TurnRequest`、`TurnOptions`、`TurnEvent`、`TurnResult`。
 - `turn_sink.go`：sink interfaces 和基础 sink。
+- `turn_model.go`：`ModelCaller`、`ModelCallRequest` 和 provider 调用适配。
+- `turn_tools.go`：`ToolExecutor` adapter 和 tool result 归一化。
 - `turn_prepare.go`：prepare phase。
 - `turn_runner.go`：ReAct runner。
 - `turn_stream.go`：stream model response helper。
@@ -406,10 +452,15 @@ type TurnResult struct {
   - all-failed rounds disable tools。
   - forced final delivery。
   - provider error termination。
+  - `ModelCaller` error / delta / non-delta fallback。
+  - `ToolExecutor` missing result padding。
+  - `TurnSink.Emit` 返回错误时的 runner 行为。
 
 - `turn_sink_test.go`
   - buffered content aggregation。
   - content delta forwarding。
+  - composite sink fan-out order。
+  - best-effort sink error logging。
   - OpenAI SSE formatting。
 
 ### 9.2 Existing regression tests
@@ -524,14 +575,14 @@ type TurnResult struct {
    - 包装现有 `emitEvent`。
    - 引入 `BufferedSink`。
 
-3. **PR 3：TurnPreparer**
+3. **PR 3：prepareTurn helper**
    - 消除 setup 重复。
    - `HandleMessage` / `HandleMessageStream` 共用 preparation。
 
-4. **PR 4：TurnRunner for HandleMessage**
+4. **PR 4：turnRunner for HandleMessage**
    - 以 `HandleMessage` 为 baseline 抽出 core。
 
-5. **PR 5：OpenAI stream 切到 TurnRunner**
+5. **PR 5：OpenAI stream 切到 turnRunner**
    - `HandleMessageStream` 不再是独立 ReAct loop。
 
 6. **PR 6：Web/IM facade 收口**
@@ -556,4 +607,4 @@ type TurnResult struct {
 
 API key chat 接口保持独立是正确的，因为它承担 OpenAI-compatible protocol contract、API key ACL、end-user rebinding 和 session key 语义。需要修正的是 agent 执行层的重复：协议可以多套，core 只能一套。
 
-推荐以 `TurnSink -> TurnPreparer -> TurnRunner -> Protocol Adapter` 的顺序渐进迁移。这样可以先消除最危险的 stream/non-stream 行为漂移，再逐步降低 `loop.go` 的耦合度，并为后续 durable TurnController 和 Stop 机制铺好边界。
+推荐以 `TurnSink -> prepareTurn -> turnRunner -> Protocol Adapter` 的顺序渐进迁移。这样可以先消除最危险的 stream/non-stream 行为漂移，再逐步降低 `loop.go` 的耦合度，并为后续 durable TurnController 和 Stop 机制铺好边界。
