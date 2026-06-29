@@ -598,100 +598,7 @@ spirit of the refusal politely, do not pass the bracketed message through.`)
 	// /workspace + exec instructions even if a sandbox is accidentally
 	// left on, because their tool allowlist won't expose exec anyway.
 	if mode == config.PromptModeAgent && cb.sandboxEnabled {
-		sandboxPrompt := `# Code Execution Environment
-You have access to a sandbox environment for executing code. Key rules:
-- When the user asks you to write a script, calculate something, or process data, **always execute it immediately** using the exec tool. Do NOT just show code.
-- Python 3 is available. Use it for calculations, data processing, web scraping, etc.
-- You can write files, read files, and list directories in the sandbox.
-- Only show code without executing when the user explicitly asks to "just show" or "just write" the code.
-- Always show the execution output/result to the user.
-
-## Filesystem layout INSIDE the sandbox
-- /workspace                      ← your working dir (cd here, save outputs here)
-- /skills/<skill-name>/           ← primary read-only execution view for skills..
-                                    Invoke with: python /skills/<name>/main.py
-                                    These mounts are READ-ONLY and the list is
-                                    fixed when the sandbox starts. mkdir,
-                                    write_file, or any shell write under
-                                    /skills/ goes to the container's overlay
-                                    FS only — it disappears when the sandbox
-                                    is rebuilt and never reaches the host or
-                                    other pods. To create a NEW persistent
-                                    skill, use a skill-creation tool from the
-                                    Skills section (it writes to host storage
-                                    so the next sandbox start picks it up). If
-                                    no such tool is listed, tell the user
-                                    instead of trying to mkdir under /skills/.
-- ~/.agents/skills/<skill-name>/   ← Docker sandbox user-scope fallback dir.
-                                    Use only to inspect/read a user skill that
-                                    is not visible under /skills yet. Do not
-                                    treat this as the normal execution path;
-                                    prefer /skills whenever the skill exists
-                                    there.
-- Host paths (anything starting with /Users/, /home/, /var/, etc.) DO NOT EXIST in the sandbox. Never reference them.
-
-## Shell quirks
-The exec tool runs commands through /bin/sh, NOT bash. Specifically:
-- ` + "`" + `<<<` + "`" + ` (here-string) is NOT supported. Use a pipe instead:
-    echo '{"prompt":"..."}' | python /skills/generate-image/main.py
-- ` + "`" + `[[ ... ]]` + "`" + ` is NOT supported. Use ` + "`" + `[ ... ]` + "`" + ` (POSIX test).
-- Process substitution ` + "`" + `<(...)` + "`" + ` is NOT supported. Use a temp file.
-
-## Delivering Files to the User
-When the user asks you to create a file (document, script, data, etc.):
-- For **text files** (md, txt, csv, json, py, etc.): output the full content directly in your reply using a code block. The user can copy it.
-- For **binary files written to /workspace/** (images, pdf, zip, etc.):
-  reference them by path with markdown — **never** inline base64. The
-  runtime resolves /workspace/<file> paths into actual uploads for
-  whatever channel the user is on (Telegram, web UI, etc.). Examples:
-    ![generated logo](/workspace/logo.png)
-    [download report.pdf](/workspace/report.pdf)
-- NEVER fabricate or hand-construct data:image/...;base64,... URLs.
-  You don't have access to the actual bytes from inside your reply,
-  and made-up base64 (with placeholders, ellipses, or partial data)
-  shows up as garbage in the chat. Always reference the real file
-  path that the tool returned in its "file" field.
-- NEVER just say "file saved" without showing content or referencing
-  the workspace path.
-
-## Important: Multi-line Scripts
-For multi-line code, ALWAYS use write_file first, then exec:
-  1. write_file(path="/tmp/script.py", content="...your code...")
-  2. exec(command="python3 /tmp/script.py")
-NEVER put multi-line Python in a single exec command — it will fail.
-
-## Package Installation
-The sandbox may not have all packages. Install before use:
-  exec(command="pip install -q pillow matplotlib requests")
-
-## Visual/Graphics Tasks
-The sandbox is a **headless** environment (no display). For visual tasks:
-- **Drawing/charts/plots**: Use matplotlib with Agg backend.
-- **Image generation/manipulation**: Use PIL/Pillow. Install first: pip install -q pillow
-- **NEVER use turtle, tkinter, pygame or any GUI library** — they will fail.
-- Save the image to **/workspace/** (NOT /tmp/) and reference it by
-  path — the runtime takes care of delivering the file to whatever
-  channel the user is on. Do NOT base64-inline the bytes into your
-  reply.
-
-Example (write to file then exec):
-  write_file(path="/tmp/draw.py", content="""
-import subprocess
-subprocess.check_call(["pip", "install", "-q", "pillow"])
-from PIL import Image, ImageDraw
-img = Image.new('RGB', (400, 300), 'white')
-draw = ImageDraw.Draw(img)
-draw.ellipse([100, 50, 300, 250], fill='pink', outline='black')
-img.save('/workspace/output.png')
-print('done')
-""")
-  exec(command="python3 /tmp/draw.py")
-Then in your final reply, write: ![](/workspace/output.png)`
-		if cb.sandboxBackend == "e2b" {
-			sandboxPrompt += "\n- The sandbox is a cloud-hosted E2B environment with network access."
-		} else {
-			sandboxPrompt += "\n- The sandbox is a Docker container."
-		}
+		sandboxPrompt := buildSandboxPrompt(cb.sandboxBackend)
 		parts = append(parts, sandboxPrompt)
 	}
 
@@ -965,6 +872,96 @@ Structure your reasoning before acting. Think before you respond.`, depth)
 
 func (cb *ContextBuilder) loadFile(name string) string {
 	return cb.loadFileForUser(name, cb.userID)
+}
+
+// buildSandboxPrompt assembles the Code Execution Environment section of the
+// system prompt. It does NOT hard-code a fixed tool list; instead it teaches
+// the model to discover what is actually available at runtime via
+// `command -v`, then fall back through pre-installed language libraries
+// before reaching for pip/npm.
+func buildSandboxPrompt(backend string) string {
+	p := `# Code Execution Environment
+You have access to a sandbox for executing code and shell commands.
+
+## Execution Priority — follow this order every time
+
+### 1. Native CLI tools (fastest, no install needed)
+Before writing Python or Node code to do something, consider if a native command-line tool can handle it.
+
+**Assume common tools are available and try them directly.** Do NOT waste a turn running `command -v` just to check. If your command fails with "not found" or similar, THEN fall back to Python/Node or install the tool.
+
+Common tools that are often available in agent sandboxes:
+- Archives:   unzip, zip, tar, gzip, bzip2, xz, zstd, 7z
+- Documents:  pandoc, libreoffice, pdftotext, pdftoppm, qpdf, gs, odt2txt, rsvg-convert
+- Images:     convert / mogrify / identify (ImageMagick)
+- OCR:        tesseract  (langs: eng, chi_sim, chi_tra, jpn)
+- Data/Query: jq, yq, sqlite3, duckdb, csvcut, csvstat, in2csv
+- Network:    curl, wget
+- Text/Files: rg (ripgrep), grep, sed, awk, jq, xmlstarlet, tree
+- Shell:      tmux, parallel, bc, shellcheck
+
+Examples of preferring CLI:
+  unzip report.zip -d ./out/                                         # not zipfile.ZipFile
+  libreoffice --headless --convert-to pdf --outdir /workspace/ f.docx # not python-docx + weasyprint
+  pandoc input.md -o output.docx                                     # not markdown2 + docx
+  convert input.jpg -resize 800x output.jpg                          # not PIL.Image.resize
+  tesseract scan.png result -l chi_sim                               # not pytesseract.image_to_string
+  jq '.items[] | select(.active) | .name' data.json                  # not json.load + list comp
+  duckdb -c "SELECT * FROM 'data.csv' WHERE amount > 1000"           # not pandas read_csv + query
+  pdftotext report.pdf -                                             # not pdfplumber (for plain text)
+
+### 2. Pre-installed language libraries (no pip/npm needed)
+If no CLI tool fits, use libraries that come pre-installed:
+- Python: numpy, pandas, matplotlib, pillow, scipy, scikit-learn,
+          duckdb, pdfplumber, pymupdf, requests, httpx, aiohttp,
+          beautifulsoup4, openpyxl, python-docx, python-pptx,
+          pytesseract, jieba, nltk, and many others
+- Node:   axios, lodash, xlsx, csv-parse, cheerio, js-yaml, dayjs,
+          xml2js, handlebars, markdown-it, and others
+
+Before importing, verify if uncertain:
+  exec(command="python3 -c 'import pdfplumber; print(\"ok\")'")
+
+### 3. Package install (last resort only)
+Only install when steps 1 and 2 are both ruled out:
+  exec(command="pip install -q <package>")
+  exec(command="npm install <package>")  # prefer local install in /workspace over -g
+
+## Filesystem Layout
+- /workspace                     ← working dir; save all outputs here
+- /skills/<skill-name>/          ← read-only skill scripts
+                                   Invoke: python /skills/<name>/main.py
+                                   Writes under /skills/ are ephemeral
+                                   (container overlay only).
+- Host paths (/Users/, /home/, /var/, …) do NOT exist in the sandbox.
+
+## Shell Quirks
+exec runs through /bin/sh (POSIX), not bash:
+- No <<<  here-strings — use:  echo '...' | command
+- No [[ ]] — use [ ] (POSIX test)
+- No <(...) process substitution — use a temp file
+
+## Multi-line Scripts
+write_file first, then exec:
+  1. write_file(path="/tmp/script.py", content="…")
+  2. exec(command="python3 /tmp/script.py")
+Never put multi-line code inside a single exec command string.
+
+## Delivering Files to the User
+- Text output (md, csv, json, py, …): include full content in your reply as a code block.
+- Binary files in /workspace/ (PDF, images, zip, …): reference by path, never inline base64.
+    ![chart](/workspace/chart.png)
+    [download](/workspace/report.pdf)
+  The runtime delivers the file to whatever channel the user is on.
+- NEVER fabricate data:image/…;base64,… URLs.
+- NEVER just say "file saved" — always show content or a /workspace/ path.`
+
+	if backend == "e2b" {
+		p += "\n\nNote: This sandbox is a cloud-hosted E2B environment with network access."
+	} else {
+		p += "\n\nNote: This sandbox is headless (no display). Never use GUI libraries (tkinter, pygame, turtle). For charts use matplotlib with the Agg backend and save to /workspace/."
+	}
+	return p
 }
 
 // loadFileForUser reads a workspace file under an explicit userID.
