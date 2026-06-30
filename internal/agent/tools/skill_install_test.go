@@ -131,7 +131,7 @@ func TestInstallSkillAgentScopeInstallsForAdmin(t *testing.T) {
 	assertSkillBundleObjects(t, ws, "agent-1", "demo")
 }
 
-func TestPublishSkillPublishesConversationDraft(t *testing.T) {
+func TestApplySkillDraftPublishesConversationDraft(t *testing.T) {
 	t.Setenv("FASTCLAW_SKILL_REGISTRY", "skillhub")
 	root := t.TempDir()
 	userRoot := filepath.Join(root, "users", "u-1")
@@ -158,12 +158,12 @@ func TestPublishSkillPublishesConversationDraft(t *testing.T) {
 	if _, ok := ws.objects[draftKey]; !ok {
 		t.Fatalf("draft file not persisted, keys=%v", skillInstallObjectKeys(ws.objects))
 	}
-	out, err := callToolWithContext(t, r, ctx, "publish_skill", `{"name":"demo"}`)
+	out, err := callToolWithContext(t, r, ctx, "apply_skill_draft", `{"name":"demo"}`)
 	if err != nil {
-		t.Fatalf("publish_skill: %v", err)
+		t.Fatalf("apply_skill_draft: %v", err)
 	}
-	if !strings.Contains(out, `Published skill "demo"`) {
-		t.Fatalf("unexpected publish output: %s", out)
+	if !strings.Contains(out, `Applied skill "demo"`) {
+		t.Fatalf("unexpected apply output: %s", out)
 	}
 	if data, err := os.ReadFile(filepath.Join(userRoot, "skills", "demo", "SKILL.md")); err != nil {
 		t.Fatalf("published skill missing: %v", err)
@@ -173,7 +173,7 @@ func TestPublishSkillPublishesConversationDraft(t *testing.T) {
 	assertSkillBundleObjects(t, ws, skills.UserSkillOwner("u-1"), "demo")
 }
 
-func TestPublishSkillSharedHomeSkipsWorkspaceDraftAndBundle(t *testing.T) {
+func TestApplySkillDraftSharedHomeSkipsWorkspaceDraftAndBundle(t *testing.T) {
 	t.Setenv("FASTCLAW_SKILL_REGISTRY", "skillhub")
 	root := t.TempDir()
 	userRoot := filepath.Join(root, "users", "u-1")
@@ -202,12 +202,12 @@ func TestPublishSkillSharedHomeSkipsWorkspaceDraftAndBundle(t *testing.T) {
 	}
 	assertNoDirectFSSkillSyncPath(t, directRoot, "agent-1", "u-1")
 
-	out, err := callToolWithContext(t, r, ctx, "publish_skill", `{"name":"demo"}`)
+	out, err := callToolWithContext(t, r, ctx, "apply_skill_draft", `{"name":"demo"}`)
 	if err != nil {
-		t.Fatalf("publish_skill: %v", err)
+		t.Fatalf("apply_skill_draft: %v", err)
 	}
 	if strings.Contains(out, "bundle") {
-		t.Fatalf("shared-home publish output leaked bundle wording: %s", out)
+		t.Fatalf("shared-home apply output leaked bundle wording: %s", out)
 	}
 	if data, err := os.ReadFile(filepath.Join(userRoot, "skills", "demo", "SKILL.md")); err != nil {
 		t.Fatalf("published skill missing: %v", err)

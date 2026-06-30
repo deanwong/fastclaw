@@ -160,7 +160,7 @@ func RegisterSkillInstallWithWorkcodeResolver(r *Registry, agentSkillsDir string
 		},
 	)
 
-	registerPublishSkill(r, agentSkillsDir, onReload)
+	registerApplySkillDraft(r, agentSkillsDir, onReload)
 }
 
 func registerLegacySkillInstall(r *Registry, agentSkillsDir string, onReload func()) {
@@ -304,7 +304,7 @@ func registerLegacySkillInstall(r *Registry, agentSkillsDir string, onReload fun
 		},
 	)
 
-	registerPublishSkill(r, agentSkillsDir, onReload)
+	registerApplySkillDraft(r, agentSkillsDir, onReload)
 }
 
 func resolveSkillHubWorkcode(ctx context.Context, r *Registry, resolve WorkcodeResolver) (string, error) {

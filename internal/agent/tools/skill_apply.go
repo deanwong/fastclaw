@@ -9,10 +9,10 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/skills"
 )
 
-func registerPublishSkill(r *Registry, agentSkillsDir string, onReload func()) {
+func registerApplySkillDraft(r *Registry, agentSkillsDir string, onReload func()) {
 	r.Register(
-		"publish_skill",
-		"Publish unpublished changes for a skill draft. Use this after editing files under skills/<name>/... when the user wants the modified skill to become active.",
+		"apply_skill_draft",
+		"Apply unpublished changes for a skill draft. Use this after editing files under skills/<name>/... when the user wants the modified skill to become active.",
 		map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -23,7 +23,7 @@ func registerPublishSkill(r *Registry, agentSkillsDir string, onReload func()) {
 				"scope": map[string]interface{}{
 					"type":        "string",
 					"enum":        []string{"user", "agent"},
-					"description": "Where to publish the skill. Default is `user` when a user skill bucket is available.",
+					"description": "Where to apply the skill draft. Default is `user` when a user skill bucket is available.",
 				},
 			},
 			"required": []string{"name"},
@@ -47,28 +47,28 @@ func registerPublishSkill(r *Registry, agentSkillsDir string, onReload func()) {
 			if err != nil {
 				return "", err
 			}
-			return r.publishSkillDraft(ctx, params.Name, target, onReload)
+			return r.applySkillDraft(ctx, params.Name, target, onReload)
 		},
 	)
 }
 
-func (r *Registry) publishSkillDraft(ctx context.Context, name string, target skillInstallTarget, onReload func()) (string, error) {
+func (r *Registry) applySkillDraft(ctx context.Context, name string, target skillInstallTarget, onReload func()) (string, error) {
 	if !r.usesWorkspaceSkillBundles() {
 		result, err := skills.PublishSkillDraftLocal(ctx, name, target.dir)
 		if err != nil {
-			return "", fmt.Errorf("publish local skill draft: %w", err)
+			return "", fmt.Errorf("apply local skill draft: %w", err)
 		}
 		if onReload != nil {
 			onReload()
 		}
-		return fmt.Sprintf("Published skill %q to %s scope (%d files).", name, target.scope, result.FileCount), nil
+		return fmt.Sprintf("Applied skill %q to %s scope (%d files).", name, target.scope, result.FileCount), nil
 	}
 	manifest, err := skills.PublishSkillDraft(ctx, r.workspaceStore, target.owner, name, target.dir, skills.BundleSource{Type: "publish"})
 	if err != nil {
-		return "", fmt.Errorf("publish skill draft: %w", err)
+		return "", fmt.Errorf("apply skill draft: %w", err)
 	}
 	if onReload != nil {
 		onReload()
 	}
-	return fmt.Sprintf("Published skill %q to %s scope (%d files, %d bytes bundle).", name, target.scope, manifest.FileCount, manifest.BundleBytes), nil
+	return fmt.Sprintf("Applied skill %q to %s scope (%d files, %d bytes bundle).", name, target.scope, manifest.FileCount, manifest.BundleBytes), nil
 }

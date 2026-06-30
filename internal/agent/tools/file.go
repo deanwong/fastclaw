@@ -308,7 +308,7 @@ func skillPathParts(path string) (skillName, relPath string, ok bool) {
 }
 
 // writeSkillToHost lands a chat-created `skills/<name>/<rel>` file in the
-// active draft. The published runtime skill is changed only by publish_skill.
+// active draft. The published runtime skill is changed only by apply_skill_draft.
 //
 // The path arg must already pass isSkillPath. Returns the absolute
 // host path written so the caller can echo it back to the model.
@@ -816,7 +816,7 @@ func makeWriteFile(r *Registry) ToolFunc {
 		}
 
 		// Skill scaffolding takes a dedicated path so the same helper used by
-		// sandbox-mode also writes the active draft here. publish_skill is the
+		// sandbox-mode also writes the active draft here. apply_skill_draft is the
 		// only path that promotes draft content into the runtime skill bundle.
 		if r.isSkillPath(args.Path) && r.skillRoot() != "" {
 			full, err := r.writeSkillToHost(ctx, args.Path, args.Content)
