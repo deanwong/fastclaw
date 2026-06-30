@@ -24,6 +24,7 @@ type HTTPClient struct {
 	headers   map[string]string
 	client    *http.Client
 	mu        sync.Mutex
+	reconnect sync.Mutex
 	nextID    int
 	sessionID string
 }
@@ -51,6 +52,19 @@ func expandHeaders(headers map[string]string) map[string]string {
 }
 
 func (c *HTTPClient) sendRequest(method string, params interface{}) (*jsonRPCResponse, error) {
+	sessionID := c.currentSessionID()
+	rpcResp, err := c.sendRequestOnce(method, params)
+	if err == nil || method == "initialize" || !isSessionExpired(err) {
+		return rpcResp, err
+	}
+
+	if reconnectErr := c.reconnectSessionIfCurrent(sessionID); reconnectErr != nil {
+		return nil, reconnectErr
+	}
+	return c.sendRequestOnce(method, params)
+}
+
+func (c *HTTPClient) sendRequestOnce(method string, params interface{}) (*jsonRPCResponse, error) {
 	id := c.nextRequestID()
 
 	req := jsonRPCRequest{
@@ -138,10 +152,24 @@ func (c *HTTPClient) sendHTTP(body []byte) ([]byte, string, error) {
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusAccepted, http.StatusNoContent:
 	default:
-		return nil, "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(respBody))
+		return nil, "", &httpStatusError{StatusCode: resp.StatusCode, Body: string(respBody)}
 	}
 
 	return respBody, resp.Header.Get("Content-Type"), nil
+}
+
+type httpStatusError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("HTTP %d: %s", e.StatusCode, e.Body)
+}
+
+func isSessionExpired(err error) bool {
+	httpErr, ok := err.(*httpStatusError)
+	return ok && httpErr.StatusCode == http.StatusUnauthorized && strings.Contains(httpErr.Body, "SessionExpired")
 }
 
 func (c *HTTPClient) nextRequestID() int {
@@ -254,7 +282,22 @@ func parseSSEDataEvent(dataLines []string) (*jsonRPCResponse, bool, error) {
 
 // Connect initializes the connection with the MCP server.
 func (c *HTTPClient) Connect() error {
-	if _, err := c.sendRequest("initialize", initializeParams{
+	return c.initializeSession()
+}
+
+func (c *HTTPClient) reconnectSessionIfCurrent(expiredSessionID string) error {
+	c.reconnect.Lock()
+	defer c.reconnect.Unlock()
+
+	if expiredSessionID != "" && c.currentSessionID() != expiredSessionID {
+		return nil
+	}
+	return c.initializeSession()
+}
+
+func (c *HTTPClient) initializeSession() error {
+	c.setSessionID("")
+	if _, err := c.sendRequestOnce("initialize", initializeParams{
 		ProtocolVersion: "2024-11-05",
 		ClientInfo:      clientInfo{Name: "fastclaw", Version: "0.1.0"},
 	}); err != nil {

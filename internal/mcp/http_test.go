@@ -170,6 +170,75 @@ func TestHTTPClientIgnoresConfiguredSessionID(t *testing.T) {
 	}
 }
 
+func TestHTTPClientReconnectsAndRetriesOnSessionExpired(t *testing.T) {
+	const (
+		expiredSessionID = "expired-session"
+		freshSessionID   = "fresh-session"
+	)
+
+	var initializes int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertStreamableAccept(t, r)
+
+		var req struct {
+			Method string `json:"method"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+
+		switch req.Method {
+		case "initialize":
+			initializes++
+			sessionID := expiredSessionID
+			if initializes > 1 {
+				sessionID = freshSessionID
+			}
+			w.Header().Set(mcpSessionIDHeader, sessionID)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05"}}`))
+		case "notifications/initialized":
+			if got := r.Header.Get(mcpSessionIDHeader); got != expiredSessionID && got != freshSessionID {
+				t.Fatalf("initialized session id = %q, want known session", got)
+			}
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			switch got := r.Header.Get(mcpSessionIDHeader); got {
+			case expiredSessionID:
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"RequestId":"req-1","Code":"SessionExpired","Message":"session expired-session is expired"}`))
+			case freshSessionID:
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"search","description":"Search","inputSchema":{"type":"object"}}]}}`))
+			default:
+				t.Fatalf("tools/list session id = %q, want expired or fresh session", got)
+			}
+		default:
+			t.Fatalf("unexpected method %q", req.Method)
+		}
+	}))
+	defer server.Close()
+
+	client := NewHTTPClient(server.URL, nil)
+	if err := client.Connect(); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	tools, err := client.ListTools()
+	if err != nil {
+		t.Fatalf("list tools after reconnect: %v", err)
+	}
+	if len(tools) != 1 || tools[0].Name != "search" {
+		t.Fatalf("tools = %+v, want search tool", tools)
+	}
+	if initializes != 2 {
+		t.Fatalf("initializes = %d, want 2", initializes)
+	}
+	if got := client.currentSessionID(); got != freshSessionID {
+		t.Fatalf("current session = %q, want %q", got, freshSessionID)
+	}
+}
+
 func TestHTTPClientSessionsArePerClientForSameURL(t *testing.T) {
 	var (
 		mu            sync.Mutex
