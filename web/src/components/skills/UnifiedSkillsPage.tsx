@@ -8,7 +8,6 @@ import {
   Download,
   ExternalLink,
   FileUp,
-  HelpCircle,
   Info,
   Loader2,
   Puzzle,
@@ -31,7 +30,6 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   deleteAgentSkill,
   deleteSkill,
@@ -40,6 +38,7 @@ import {
   getInstalledSkills,
   getSkillDetail,
   installSkill,
+  installedSkillDownloadUrl,
   searchSkills,
   uploadSkill,
   type InstalledSkillsResponse,
@@ -57,7 +56,12 @@ type SkillsContext =
   | { kind: "user"; agentId?: undefined; agentName?: undefined }
   | { kind: "agent"; agentId: string; agentName?: string };
 
-const FEATURED_QUERIES = ["PDF", "browser", "translation", "automation"];
+type SkillHubSearchState = {
+  query: string;
+  lastQuery: string;
+  results: SkillSearchResult[];
+  searched: boolean;
+};
 
 const EMPTY_INSTALLED: InstalledSkillsResponse = {
   skills: [],
@@ -76,7 +80,7 @@ const EMPTY_INSTALLED: InstalledSkillsResponse = {
 export function UnifiedSkillsPage({ context }: { context: SkillsContext }) {
   const { t } = useLocale();
   const searchParams = useSearchParams();
-  const initialTab = searchParams?.get("tab") === "installed" ? "installed" : "skillhub";
+  const initialTab = searchParams?.get("tab") === "skillhub" ? "skillhub" : "installed";
   const [tab, setTab] = useState<"skillhub" | "installed">(initialTab);
   const [installed, setInstalled] = useState<InstalledSkillsResponse>(EMPTY_INSTALLED);
   const [loadingInstalled, setLoadingInstalled] = useState(true);
@@ -84,6 +88,12 @@ export function UnifiedSkillsPage({ context }: { context: SkillsContext }) {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [configureTarget, setConfigureTarget] = useState<SkillInfo | null>(null);
   const [skillEntries, setSkillEntries] = useState<Record<string, SkillEntryView>>({});
+  const [skillHubSearch, setSkillHubSearch] = useState<SkillHubSearchState>({
+    query: "",
+    lastQuery: "",
+    results: [],
+    searched: false,
+  });
 
   const refreshInstalled = useCallback(() => {
     setLoadingInstalled(true);
@@ -156,26 +166,15 @@ export function UnifiedSkillsPage({ context }: { context: SkillsContext }) {
 
       <Tabs value={tab} onValueChange={(value) => value && setTab(value as "skillhub" | "installed")}>
         <TabsList>
-          <TabsTrigger value="skillhub">
-            <Sparkles className="h-4 w-4" />
-            {t("skillHub.title")}
-          </TabsTrigger>
           <TabsTrigger value="installed">
             <Puzzle className="h-4 w-4" />
             {t("skillHub.installedSkills")}
           </TabsTrigger>
+          <TabsTrigger value="skillhub">
+            <Sparkles className="h-4 w-4" />
+            {t("skillHub.title")}
+          </TabsTrigger>
         </TabsList>
-        <TabsContent value="skillhub" className="mt-3">
-          <SkillHubTab
-            context={context}
-            installed={installed}
-            loadingInstalled={loadingInstalled}
-            onChanged={() => {
-              refreshInstalled();
-              refreshConfig();
-            }}
-          />
-        </TabsContent>
         <TabsContent value="installed" className="mt-3">
           <InstalledSkillsTab
             context={context}
@@ -183,6 +182,19 @@ export function UnifiedSkillsPage({ context }: { context: SkillsContext }) {
             loading={loadingInstalled}
             skillEntries={skillEntries}
             onConfigure={setConfigureTarget}
+            onChanged={() => {
+              refreshInstalled();
+              refreshConfig();
+            }}
+          />
+        </TabsContent>
+        <TabsContent value="skillhub" className="mt-3">
+          <SkillHubTab
+            context={context}
+            installed={installed}
+            loadingInstalled={loadingInstalled}
+            searchState={skillHubSearch}
+            onSearchStateChange={setSkillHubSearch}
             onChanged={() => {
               refreshInstalled();
               refreshConfig();
@@ -221,16 +233,18 @@ function SkillHubTab({
   context,
   installed,
   loadingInstalled,
+  searchState,
+  onSearchStateChange,
   onChanged,
 }: {
   context: SkillsContext;
   installed: InstalledSkillsResponse;
   loadingInstalled: boolean;
+  searchState: SkillHubSearchState;
+  onSearchStateChange: React.Dispatch<React.SetStateAction<SkillHubSearchState>>;
   onChanged: () => void;
 }) {
   const { t } = useLocale();
-  const [query, setQuery] = useState("");
-  const [results, setResults] = useState<SkillSearchResult[]>([]);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [installingId, setInstallingId] = useState<string | null>(null);
@@ -239,18 +253,33 @@ function SkillHubTab({
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const firstTarget = installed.targets[0];
+  const query = searchState.query;
+  const results = searchState.results;
 
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
     setError(null);
-    setSearching(true);
     const trimmed = query.trim();
+    if (searchState.searched && searchState.lastQuery === trimmed) {
+      setSearching(false);
+      return;
+    }
+    setSearching(true);
     debounceRef.current = setTimeout(() => {
-      const req = trimmed ? searchSkills(trimmed) : searchFeaturedSkills();
-      req
-        .then((items) => setResults(items.slice(0, 36)))
+      searchSkills(trimmed)
+        .then((items) => onSearchStateChange((prev) => ({
+          ...prev,
+          lastQuery: trimmed,
+          results: items.slice(0, 36),
+          searched: true,
+        })))
         .catch((err) => {
-          setResults([]);
+          onSearchStateChange((prev) => ({
+            ...prev,
+            lastQuery: trimmed,
+            results: [],
+            searched: true,
+          }));
           setError(err instanceof Error ? err.message : t("skillHub.searchFailed"));
         })
         .finally(() => setSearching(false));
@@ -258,7 +287,9 @@ function SkillHubTab({
     return () => {
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
-  }, [query, t]);
+  }, [query, searchState.lastQuery, searchState.searched, onSearchStateChange, t]);
+
+  const groupedResults = groupSkillResults(results);
 
   const handleInstall = async (skill: SkillSearchResult) => {
     const cardID = skillCardID(skill);
@@ -287,7 +318,13 @@ function SkillHubTab({
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              const next = event.target.value;
+              onSearchStateChange((prev) => ({
+                ...prev,
+                query: next,
+              }));
+            }}
             placeholder={t("skillHub.searchPlaceholder")}
             className="pl-9"
           />
@@ -309,83 +346,97 @@ function SkillHubTab({
       {searching ? (
         <EmptyState icon={<Loader2 className="h-8 w-8 animate-spin" />} text={t("skillHub.searching")} />
       ) : results.length === 0 ? (
-        <EmptyState icon={<Search className="h-8 w-8" />} text={t("skillHub.noResults")} />
+        <EmptyState icon={<Search className="h-8 w-8" />} text={searchState.searched ? t("skillHub.noResults") : t("skillHub.emptyTitle")} />
       ) : (
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {results.map((skill) => {
-            const cardID = skillCardID(skill);
-            const scopes = installedScopesForSkill(installed.installedScopes, skill);
-            const target = targetsById[cardID] || firstTarget || "user";
-            const busy = installingId === cardID;
-            return (
-              <article
-                key={cardID}
-                className="relative flex flex-col rounded-lg border border-border bg-card p-3 shadow-sm transition-colors hover:bg-muted/30 overflow-hidden"
-              >
-                {scopes.length > 0 && (
-                  <div className="absolute -left-9 top-2 flex w-28 -rotate-45 items-center justify-center bg-primary py-0.5 text-center text-[10px] font-bold text-primary-foreground shadow-sm z-10">
-                    {t("skillHub.installed")}
-                  </div>
-                )}
+        <div className="flex flex-col gap-5">
+          {groupedResults.map((group) => (
+            <section key={group.key} className="flex flex-col gap-2">
+              {group.showHeading && (
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-semibold">{group.label}</h3>
+                  <Badge variant="outline" className="text-[10px] text-muted-foreground">
+                    {t("skillHub.internetChannel")}
+                  </Badge>
+                </div>
+              )}
+              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                {group.items.map((skill) => {
+                  const cardID = skillCardID(skill);
+                  const scopes = installedScopesForSkill(installed.installedScopes, skill);
+                  const target = targetsById[cardID] || firstTarget || "user";
+                  const busy = installingId === cardID;
+                  return (
+                    <article
+                      key={cardID}
+                      className="relative flex flex-col rounded-lg border border-border bg-card p-3 shadow-sm transition-colors hover:bg-muted/30 overflow-hidden"
+                    >
+                      {scopes.length > 0 && (
+                        <div className="absolute -left-9 top-2 flex w-28 -rotate-45 items-center justify-center bg-primary py-0.5 text-center text-[10px] font-bold text-primary-foreground shadow-sm z-10">
+                          {t("skillHub.installed")}
+                        </div>
+                      )}
 
-                <div className="flex items-start justify-between min-w-0">
-                  <div className="flex min-w-0 flex-1 items-start gap-3">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary z-0 mt-0.5">
-                      <Sparkles className="h-5 w-5" />
-                    </div>
-                    <div className="flex min-w-0 flex-col py-0.5">
-                      <h3 className="truncate text-sm font-semibold">
-                        {skill.displayName || skill.skillName || skill.name || skill.skillId}
-                      </h3>
-                      <div className="mt-1 flex flex-wrap gap-1.5">
-                        {scopes.length > 0 ? (
-                          scopes.map((scope) => (
-                            <SkillScopeBadge key={scope} scope={scope} />
-                          ))
-                        ) : (
-                          <Badge variant="outline" className="text-[10px] text-muted-foreground">
-                            {t("skillHub.notInstalled")}
-                          </Badge>
-                        )}
+                      <div className="flex items-start justify-between min-w-0">
+                        <div className="flex min-w-0 flex-1 items-start gap-3">
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary z-0 mt-0.5">
+                            <Sparkles className="h-5 w-5" />
+                          </div>
+                          <div className="flex min-w-0 flex-col py-0.5">
+                            <h3 className="truncate text-sm font-semibold">
+                              {skill.displayName || skill.title || skill.skillName || skill.name || skill.skillId}
+                            </h3>
+                            <div className="mt-1 flex flex-wrap gap-1.5">
+                              {scopes.length > 0 ? (
+                                scopes.map((scope) => (
+                                  <SkillScopeBadge key={scope} scope={scope} />
+                                ))
+                              ) : (
+                                <Badge variant="outline" className="text-[10px] text-muted-foreground">
+                                  {t("skillHub.notInstalled")}
+                                </Badge>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="-mt-1.5 -mr-1.5 h-8 w-8 text-muted-foreground shrink-0 z-10 hover:bg-muted"
+                          onClick={() => setDetailSkill(skill)}
+                          title={t("skillHub.details")}
+                        >
+                          <Info className="h-4 w-4" />
+                        </Button>
                       </div>
-                    </div>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="-mt-1.5 -mr-1.5 h-8 w-8 text-muted-foreground shrink-0 z-10 hover:bg-muted"
-                    onClick={() => setDetailSkill(skill)}
-                    title={t("skillHub.details")}
-                  >
-                    <Info className="h-4 w-4" />
-                  </Button>
-                </div>
 
-                <p className="mt-3 line-clamp-2 min-h-[32px] text-xs text-muted-foreground">
-                  {skill.description || skill.descriptionCn || t("common.noDescription")}
-                </p>
+                      <p className="mt-3 line-clamp-2 min-h-[32px] text-xs text-muted-foreground">
+                        {skill.description || skill.descriptionCn || t("common.noDescription")}
+                      </p>
 
-                <div className="mt-auto flex items-center gap-1.5 pt-3">
-                  <Button
-                    variant="ghost"
-                    className="shrink-0 h-8 px-2.5 text-[10px] bg-muted/30 hover:bg-muted"
-                    onClick={() => handleInstall(skill)}
-                    disabled={busy || installed.targets.length === 0}
-                  >
-                    {busy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Download className="mr-1.5 h-3.5 w-3.5" />}
-                    {t("skillHub.installTo")}
-                  </Button>
-                  <SkillTargetTabs
-                    targets={installed.targets}
-                    value={target}
-                    onValueChange={(next) =>
-                      setTargetsById((prev) => ({ ...prev, [cardID]: next }))
-                    }
-                  />
-                </div>
-              </article>
-            );
-          })}
+                      <div className="mt-auto flex items-center gap-1.5 pt-3">
+                        <Button
+                          variant="ghost"
+                          className="shrink-0 h-8 px-2.5 text-[10px] bg-muted/30 hover:bg-muted"
+                          onClick={() => handleInstall(skill)}
+                          disabled={busy || installed.targets.length === 0}
+                        >
+                          {busy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Download className="mr-1.5 h-3.5 w-3.5" />}
+                          {t("skillHub.installTo")}
+                        </Button>
+                        <SkillTargetTabs
+                          targets={installed.targets}
+                          value={target}
+                          onValueChange={(next) =>
+                            setTargetsById((prev) => ({ ...prev, [cardID]: next }))
+                          }
+                        />
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
         </div>
       )}
 
@@ -477,7 +528,7 @@ function InstalledSkillsTab({
                       id: skill.name,
                       skillId: skill.name,
                       name: skill.name,
-                      source: skill.location || "local",
+                      source: "local",
                       installs: 0,
                       description: skill.description,
                       displayName: skill.name,
@@ -495,6 +546,19 @@ function InstalledSkillsTab({
                     >
                       <Settings className="h-4 w-4" />
                     </Button>
+                  )}
+                  {canDownloadInstalledSkill(skill) && (
+                    <a
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                      title={t("skillHub.downloadZip")}
+                      href={installedSkillDownloadUrl(
+                        skill,
+                        context.kind === "agent" ? context.agentId : undefined,
+                      )}
+                      download={`${skill.name}.zip`}
+                    >
+                      <Download className="h-4 w-4" />
+                    </a>
                   )}
                   {skill.canDelete && (
                     <Button
@@ -735,7 +799,7 @@ function installedScopesForSkill(
   installedScopes: Record<string, SkillInstallScope[]>,
   skill: SkillSearchResult,
 ): SkillInstallScope[] {
-  const keys = [skill.name, skill.skillId, skill.skillName, skill.displayName].filter(Boolean) as string[];
+  const keys = [skill.installName, skill.skillName, skill.id, skill.skillId, skill.name, skill.displayName].filter(Boolean) as string[];
   for (const key of keys) {
     if (installedScopes[key]?.length) return installedScopes[key];
   }
@@ -750,7 +814,7 @@ function buildInstallRequest(
   if (skill.source === "skillhub") {
     return {
       source: "skillhub",
-      name: skill.name || skill.skillId,
+      name: skill.installName || skill.skillName || skill.id || skill.skillId,
       skillId: skill.skillId,
       version: skill.version || skill.latestVersion,
       scope,
@@ -759,7 +823,7 @@ function buildInstallRequest(
   }
   return {
     source: "skills.sh",
-    name: skill.name || skill.skillId,
+    name: skill.installName || skill.skillId || skill.id || skill.name,
     skillId: skill.skillId,
     repo: skill.source,
     version: skill.version || skill.latestVersion,
@@ -770,6 +834,41 @@ function buildInstallRequest(
 
 function skillCardID(skill: SkillSearchResult): string {
   return `${skill.source || "skill"}:${skill.id || skill.skillId || skill.name || skill.displayName || ""}:${skill.version || skill.latestVersion || ""}`;
+}
+
+function groupSkillResults(results: SkillSearchResult[]): Array<{
+  key: string;
+  label: string;
+  showHeading: boolean;
+  items: SkillSearchResult[];
+}> {
+  const groups = new Map<string, { key: string; label: string; showHeading: boolean; items: SkillSearchResult[] }>();
+  const hasInternet = results.some(isInternetSkill);
+  for (const skill of results) {
+    const isInternet = isInternetSkill(skill);
+    const label = isInternet ? internetChannelLabel(skill) : "SkillHub";
+    const key = isInternet ? `internet:${label}` : "skillhub";
+    const existing = groups.get(key);
+    if (existing) {
+      existing.items.push(skill);
+      continue;
+    }
+    groups.set(key, {
+      key,
+      label,
+      showHeading: isInternet && hasInternet,
+      items: [skill],
+    });
+  }
+  return Array.from(groups.values());
+}
+
+function isInternetSkill(skill: SkillSearchResult): boolean {
+  return skill.registry === "internet" || (skill.source !== "skillhub" && skill.channel !== "skillhub");
+}
+
+function internetChannelLabel(skill: SkillSearchResult): string {
+  return skill.channel || skill.source || "Internet";
 }
 
 function SkillDetailDialog({
@@ -787,12 +886,16 @@ function SkillDetailDialog({
     error?: string;
   }>({ key: "" });
   const display = detail.key === detailKey && detail.skill ? detail.skill : skill;
-  const loading = !!skill && detail.key !== detailKey;
+  const localDetail = !!skill && isLocalInstalledSkill(skill);
+  const loading = !!skill && !localDetail && detail.key !== detailKey;
   const error = detail.key === detailKey ? detail.error : undefined;
   const sourceURL = display ? skillSourceURL(display) : "";
 
   useEffect(() => {
     if (!skill) return;
+    if (isLocalInstalledSkill(skill)) {
+      return;
+    }
     let cancelled = false;
     getSkillDetail(skill)
       .then((next) => {
@@ -879,21 +982,6 @@ function DetailRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-async function searchFeaturedSkills(): Promise<SkillSearchResult[]> {
-  const groups = await Promise.all(FEATURED_QUERIES.map((query) => searchSkills(query)));
-  const seen = new Set<string>();
-  const out: SkillSearchResult[] = [];
-  for (const group of groups) {
-    for (const item of group) {
-      const key = item.id || item.skillId || item.name;
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      out.push(item);
-    }
-  }
-  return out;
-}
-
 function skillSourceURL(skill: SkillSearchResult): string {
   if (!skill.source) return "";
   if (/^https?:\/\//i.test(skill.source)) return skill.source;
@@ -902,6 +990,11 @@ function skillSourceURL(skill: SkillSearchResult): string {
     return `https://github.com/${parts[0]}/${parts[1]}`;
   }
   return "";
+}
+
+function isLocalInstalledSkill(skill: SkillSearchResult): boolean {
+  const source = (skill.source || "").trim();
+  return source === "" || source === "local" || source.startsWith("/") || source.includes("\\");
 }
 
 function scopeLabel(
@@ -941,4 +1034,8 @@ function isSkillEntryConfigured(entry?: SkillEntryView) {
   if (entry.apiKey && entry.apiKey.includes("****")) return true;
   if (entry.env && Object.values(entry.env).some((value) => value !== "")) return true;
   return false;
+}
+
+function canDownloadInstalledSkill(skill: SkillInfo): boolean {
+  return skill.actions?.download ?? skill.canConfigure ?? skill.canDelete ?? false;
 }
