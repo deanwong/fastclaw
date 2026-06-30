@@ -1,8 +1,8 @@
 package store
 
 import (
-	"database/sql"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -100,12 +100,16 @@ func (d *DBStore) GetWorkspaceFSUserUsage(ctx context.Context, userID string) (W
 	rows, err := d.db.QueryContext(ctx,
 		fmt.Sprintf(`SELECT u.user_id,
 				COALESCE(SUM(u.hot_size_bytes), 0), COALESCE(SUM(u.file_count), 0), COALESCE(SUM(u.dir_count), 0),
-				COUNT(*), MAX(u.scanned_at), COALESCE(q.soft_limit_bytes, -1)
+				COUNT(*), MAX(u.scanned_at), COALESCE(q.soft_limit_bytes, -1),
+				COALESCE(q.hard_limit_bytes, 0), COALESCE(q.enforcement_mode, ''), COALESCE(q.state, ''),
+				COALESCE(q.last_evaluated_bytes, 0)
 			FROM workspace_fs_usage_session u
 			LEFT JOIN workspace_fs_quota_user q ON q.user_id = u.user_id
 			WHERE u.user_id = %s
-			GROUP BY u.user_id, q.soft_limit_bytes`, d.ph(1)), userID)
-	if err != nil { return WorkspaceFSUsageRank{}, err }
+			GROUP BY u.user_id, q.soft_limit_bytes, q.hard_limit_bytes, q.enforcement_mode, q.state, q.last_evaluated_bytes`, d.ph(1)), userID)
+	if err != nil {
+		return WorkspaceFSUsageRank{}, err
+	}
 	defer rows.Close()
 	if rows.Next() {
 		return scanWorkspaceFSUsageRank(rows, true)
@@ -118,10 +122,12 @@ func (d *DBStore) ListWorkspaceFSUserUsage(ctx context.Context, opts PagingOptio
 	rows, err := d.db.QueryContext(ctx,
 		fmt.Sprintf(`SELECT u.user_id,
 				COALESCE(SUM(u.hot_size_bytes), 0), COALESCE(SUM(u.file_count), 0), COALESCE(SUM(u.dir_count), 0),
-				COUNT(*), MAX(u.scanned_at), COALESCE(q.soft_limit_bytes, -1)
+				COUNT(*), MAX(u.scanned_at), COALESCE(q.soft_limit_bytes, -1),
+				COALESCE(q.hard_limit_bytes, 0), COALESCE(q.enforcement_mode, ''), COALESCE(q.state, ''),
+				COALESCE(q.last_evaluated_bytes, 0)
 			FROM workspace_fs_usage_session u
 			LEFT JOIN workspace_fs_quota_user q ON q.user_id = u.user_id
-			GROUP BY u.user_id, q.soft_limit_bytes
+			GROUP BY u.user_id, q.soft_limit_bytes, q.hard_limit_bytes, q.enforcement_mode, q.state, q.last_evaluated_bytes
 			ORDER BY COALESCE(SUM(u.hot_size_bytes), 0) DESC
 			LIMIT %s OFFSET %s`, d.ph(1), d.ph(2)), paging.Limit, paging.Offset)
 	if err != nil {

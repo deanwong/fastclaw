@@ -185,6 +185,7 @@ func (a *Agent) bindSession(ctx context.Context, ts *tools.TurnState, channel, c
 	if ts == nil {
 		ts = a.registry.NewTurnState()
 	}
+	ts.AgentID = a.agentID
 	ts.SessionID = workspaceSessionID
 	ts.ProjectID = projectID
 	ts.MessageChannel = channel

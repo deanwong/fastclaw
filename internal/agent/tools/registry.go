@@ -10,8 +10,10 @@ import (
 	"sync"
 
 	"github.com/fastclaw-ai/fastclaw/internal/buildinfo"
+	"github.com/fastclaw-ai/fastclaw/internal/guardrail"
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
 	"github.com/fastclaw-ai/fastclaw/internal/sandbox"
+	"github.com/fastclaw-ai/fastclaw/internal/store"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
@@ -202,6 +204,7 @@ type TurnState struct {
 	SessionID          string
 	RequestID          string
 	ProjectID          string
+	AgentID            string
 	MessageChannel     string
 	MessageChatID      string
 	GoalSessionKey     string
@@ -228,7 +231,16 @@ func WithTurnState(ctx context.Context, ts *TurnState) context.Context {
 	if ts == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, turnStateKey{}, ts)
+	ctx = context.WithValue(ctx, turnStateKey{}, ts)
+	if ts.ChatterUserID != "" {
+		ctx = workspace.WithQuotaSubject(ctx, workspace.QuotaSubject{
+			UserID:    ts.ChatterUserID,
+			AgentID:   ts.AgentID,
+			ProjectID: ts.ProjectID,
+			SessionID: ts.SessionID,
+		})
+	}
+	return ctx
 }
 
 // TurnStateFromContext returns per-turn state, if bound.
@@ -257,6 +269,7 @@ type Registry struct {
 	// builder still reads them via the separate small-state Store.
 	workspaceStore workspace.Store
 	agentID        string
+	workspaceUsage store.WorkspaceFSUsageStore
 	// systemFileStore is the optional durable store for identity files
 	// (SOUL.md, IDENTITY.md, USER.md, MEMORY.md, ...). In cloud/K8s
 	// deployments Server.readIdentityFile / writeIdentityFile go through
@@ -323,7 +336,8 @@ type Registry struct {
 	// agent can later read their output via bash_output and terminate
 	// them via kill_shell. Sessions outlive individual turns; they die
 	// only on explicit kill or on Registry.Close.
-	shellMgr *shellManager
+	shellMgr        *shellManager
+	guardrailEngine *guardrail.Engine
 }
 
 type turnFailKey struct {
@@ -357,6 +371,10 @@ type SystemFileStore interface {
 func (r *Registry) SetWorkspaceStore(ws workspace.Store, agentID string) {
 	r.workspaceStore = ws
 	r.agentID = agentID
+}
+
+func (r *Registry) SetWorkspaceUsageStore(st store.WorkspaceFSUsageStore) {
+	r.workspaceUsage = st
 }
 
 // SetSystemFileStore installs a durable store for identity files so the
@@ -675,6 +693,9 @@ func (r *Registry) Execute(ctx context.Context, name string, args string) (strin
 	if !ok {
 		return "", fmt.Errorf("unknown tool: %s", name)
 	}
+	if err := r.checkGuardrail(ctx, name, args); err != nil {
+		return "", err
+	}
 
 	result, err := tool.fn(ctx, json.RawMessage(args))
 	if err != nil {
@@ -694,6 +715,9 @@ func (r *Registry) SetSandboxRoot(root string) {
 }
 
 func (r *Registry) registerBuiltins() {
+	if r.guardrailEngine == nil {
+		r.guardrailEngine = guardrail.DefaultEngine()
+	}
 	registerExec(r)
 	registerFile(r)
 	registerApplyPatch(r)

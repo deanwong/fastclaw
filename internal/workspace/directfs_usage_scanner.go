@@ -120,6 +120,32 @@ func (s *DirectFSUsageScanner) scanSession(c store.WorkspaceFSSessionCandidate) 
 	return rec
 }
 
+func ScanSessionUsage(ctx context.Context, scoper SessionScoper, st store.WorkspaceFSUsageStore, c store.WorkspaceFSSessionCandidate) (store.WorkspaceFSSessionUsage, error) {
+	if scoper == nil {
+		return store.WorkspaceFSSessionUsage{}, errors.New("workspace usage scan requires scoper")
+	}
+	if st == nil {
+		return store.WorkspaceFSSessionUsage{}, errors.New("workspace usage scan requires store")
+	}
+	scanner := &DirectFSUsageScanner{st: st, scoper: scoper}
+	rec := scanner.scanSession(c)
+	logx.Info(ctx, "directfs usage scanned",
+		"user_id", rec.UserID,
+		"agent_id", rec.AgentID,
+		"session_id", rec.SessionID,
+		"project_id", rec.ProjectID,
+		"state", rec.State,
+		"hot_bytes", rec.HotSizeBytes,
+		"files", rec.FileCount,
+		"dirs", rec.DirCount,
+		"error", rec.ErrorMessage,
+	)
+	if err := st.UpsertWorkspaceFSSessionUsage(ctx, &rec); err != nil {
+		return rec, err
+	}
+	return rec, nil
+}
+
 type directFSUsageSummary struct {
 	hotBytes int64
 	files    int64

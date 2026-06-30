@@ -65,6 +65,69 @@ func TestWorkspaceFSUsageRollupsAndQuota(t *testing.T) {
 	}
 }
 
+func TestWorkspaceFSUserQuotaHardLimitEvaluation(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	if err := db.UpsertWorkspaceFSSessionUsage(ctx, &WorkspaceFSSessionUsage{
+		UserID:       "u-hard",
+		AgentID:      "agt",
+		SessionID:    "s-1",
+		State:        WorkspaceFSUsageHot,
+		HotSizeBytes: 120,
+		ScannedAt:    now,
+		LastSeenAt:   now,
+	}); err != nil {
+		t.Fatalf("upsert usage: %v", err)
+	}
+	if err := db.SetWorkspaceFSUserQuota(ctx, &WorkspaceFSUserQuota{
+		UserID:          "u-hard",
+		SoftLimitBytes:  80,
+		HardLimitBytes:  100,
+		EnforcementMode: WorkspaceFSQuotaModeBlock,
+		UpdatedBy:       "admin",
+	}); err != nil {
+		t.Fatalf("set quota: %v", err)
+	}
+	quota, err := db.GetWorkspaceFSUserQuota(ctx, "u-hard")
+	if err != nil {
+		t.Fatalf("get quota: %v", err)
+	}
+	if quota.State != WorkspaceFSQuotaStateBlocked || quota.LastEvaluatedBytes != 120 || quota.BlockedAt == nil {
+		t.Fatalf("quota = %+v, want blocked at 120 bytes", quota)
+	}
+	if err := db.SetWorkspaceFSUserQuota(ctx, &WorkspaceFSUserQuota{
+		UserID:          "u-hard",
+		SoftLimitBytes:  80,
+		HardLimitBytes:  200,
+		EnforcementMode: WorkspaceFSQuotaModeBlock,
+		UpdatedBy:       "admin",
+	}); err != nil {
+		t.Fatalf("raise quota: %v", err)
+	}
+	quota, err = db.GetWorkspaceFSUserQuota(ctx, "u-hard")
+	if err != nil {
+		t.Fatalf("get raised quota: %v", err)
+	}
+	if quota.State != WorkspaceFSQuotaStateOverSoft || quota.BlockedAt != nil {
+		t.Fatalf("raised quota = %+v, want over_soft and unblocked", quota)
+	}
+}
+
+func TestWorkspaceFSUserQuotaMissingDefaultsUnlimited(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+	quota, err := db.GetWorkspaceFSUserQuota(context.Background(), "missing-user")
+	if err != nil {
+		t.Fatalf("GetWorkspaceFSUserQuota missing: %v", err)
+	}
+	if quota.UserID != "missing-user" || quota.EnforcementMode != WorkspaceFSQuotaModeOff || quota.State != WorkspaceFSQuotaStateOK {
+		t.Fatalf("quota = %+v, want unlimited default", quota)
+	}
+}
+
 func TestWorkspaceFSUsageCandidatesIncludeArchivedSessionsForZeroing(t *testing.T) {
 	db := openTestDB(t)
 	defer db.Close()

@@ -237,16 +237,48 @@ func TestWriteSessionAttachmentsRollsBackPreviousStoreWrites(t *testing.T) {
 	}
 }
 
+func TestWriteSessionAttachmentsKeepsExistingQuotaSubject(t *testing.T) {
+	store := &attachmentFailingStore{objects: map[string][]byte{}}
+	agent := &Agent{
+		name:           "agent-1",
+		agentID:        "agent-1",
+		ownerUserID:    "owner-user",
+		workspaceStore: store,
+		workspacePath:  t.TempDir(),
+	}
+	payload := "data:text/plain;base64," + base64.StdEncoding.EncodeToString([]byte("hello"))
+	ctx := workspace.WithQuotaSubject(context.Background(), workspace.QuotaSubject{
+		UserID:    "chatter-user",
+		AgentID:   "agent-1",
+		ProjectID: "project-1",
+		SessionID: "session-1",
+	})
+
+	if _, err := agent.WriteSessionAttachments(ctx, "session-1", "project-1", []Attachment{{URL: payload, Name: "note.txt"}}); err != nil {
+		t.Fatalf("WriteSessionAttachments: %v", err)
+	}
+	if len(store.subjects) != 1 {
+		t.Fatalf("captured subjects = %d, want 1", len(store.subjects))
+	}
+	if got := store.subjects[0].UserID; got != "chatter-user" {
+		t.Fatalf("quota subject user = %q, want chatter-user", got)
+	}
+}
+
 type attachmentFailingStore struct {
 	err         error
 	failPutPath string
 	objects     map[string][]byte
 	puts        int
 	deletes     int
+	subjects    []workspace.QuotaSubject
 }
 
 func (s *attachmentFailingStore) Put(ctx context.Context, agentID, projectID, sessionID, path string, r io.Reader, size int64, contentType string) error {
 	s.puts++
+	if subject, ok := workspace.QuotaSubjectFromContext(ctx); ok {
+		s.subjects = append(s.subjects, subject)
+	}
 	if s.failPutPath == "" || path == s.failPutPath {
 		return s.err
 	}

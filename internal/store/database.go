@@ -166,6 +166,42 @@ func (d *DBStore) Migrate(ctx context.Context) error {
 	if err := d.migrateSessionArchiveIdentity(ctx); err != nil {
 		return fmt.Errorf("migrate session_archive identity: %w", err)
 	}
+	if err := d.migrateWorkspaceFSQuotaHardLimit(ctx); err != nil {
+		return fmt.Errorf("migrate workspace_fs_quota_user hard limit: %w", err)
+	}
+	return nil
+}
+
+func (d *DBStore) migrateWorkspaceFSQuotaHardLimit(ctx context.Context) error {
+	exists, err := d.tableExists(ctx, "workspace_fs_quota_user")
+	if err != nil || !exists {
+		return err
+	}
+	columns := []struct {
+		name string
+		def  string
+	}{
+		{"hard_limit_bytes", "BIGINT NOT NULL DEFAULT 0"},
+		{"enforcement_mode", "TEXT NOT NULL DEFAULT 'off'"},
+		{"state", "TEXT NOT NULL DEFAULT 'ok'"},
+		{"last_evaluated_bytes", "BIGINT NOT NULL DEFAULT 0"},
+		{"last_evaluated_at", "TIMESTAMP"},
+		{"blocked_at", "TIMESTAMP"},
+		{"blocked_reason", "TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, col := range columns {
+		has, err := d.tableHasColumn(ctx, "workspace_fs_quota_user", col.name)
+		if err != nil {
+			return err
+		}
+		if has {
+			continue
+		}
+		if _, err := d.db.ExecContext(ctx,
+			fmt.Sprintf(`ALTER TABLE workspace_fs_quota_user ADD COLUMN %s %s`, col.name, col.def)); err != nil {
+			return fmt.Errorf("add %s: %w", col.name, err)
+		}
+	}
 	return nil
 }
 
@@ -1801,6 +1837,13 @@ func (d *DBStore) migrationSQL() []string {
 		`CREATE TABLE IF NOT EXISTS workspace_fs_quota_user (
 			user_id TEXT PRIMARY KEY,
 			soft_limit_bytes BIGINT NOT NULL,
+			hard_limit_bytes BIGINT NOT NULL DEFAULT 0,
+			enforcement_mode TEXT NOT NULL DEFAULT 'off',
+			state TEXT NOT NULL DEFAULT 'ok',
+			last_evaluated_bytes BIGINT NOT NULL DEFAULT 0,
+			last_evaluated_at TIMESTAMP,
+			blocked_at TIMESTAMP,
+			blocked_reason TEXT NOT NULL DEFAULT '',
 			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			updated_by TEXT NOT NULL DEFAULT ''
 		)`,

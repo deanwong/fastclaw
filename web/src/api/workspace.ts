@@ -33,6 +33,10 @@ export interface WorkspaceUsageRank {
   sessionCount: number;
   scannedAt?: string;
   softLimitBytes?: number;
+  hardLimitBytes?: number;
+  enforcementMode?: string;
+  quotaState?: string;
+  lastEvaluatedBytes?: number;
   quotaStatus?: string;
 }
 

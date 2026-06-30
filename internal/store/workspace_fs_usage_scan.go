@@ -9,7 +9,10 @@ func scanWorkspaceFSUsageRank(rows *sql.Rows, withQuota bool) (WorkspaceFSUsageR
 	var r WorkspaceFSUsageRank
 	var scanned any
 	if withQuota {
-		if err := rows.Scan(&r.Key, &r.HotSizeBytes, &r.FileCount, &r.DirCount, &r.SessionCount, &scanned, &r.SoftLimitBytes); err != nil {
+		if err := rows.Scan(
+			&r.Key, &r.HotSizeBytes, &r.FileCount, &r.DirCount, &r.SessionCount, &scanned,
+			&r.SoftLimitBytes, &r.HardLimitBytes, &r.EnforcementMode, &r.QuotaState, &r.LastEvaluatedBytes,
+		); err != nil {
 			return WorkspaceFSUsageRank{}, err
 		}
 		r.QuotaStatus = WorkspaceFSQuotaStatus(r.HotSizeBytes, r.SoftLimitBytes)

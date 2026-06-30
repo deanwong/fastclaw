@@ -1,8 +1,9 @@
 package setup
 
 import (
-	"strings"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
@@ -96,7 +97,9 @@ func (s *Server) handleListWorkspaceUsageAgentSessions(w http.ResponseWriter, r 
 }
 
 type workspaceUsageQuotaReq struct {
-	SoftLimitBytes int64 `json:"softLimitBytes"`
+	SoftLimitBytes  int64  `json:"softLimitBytes"`
+	HardLimitBytes  int64  `json:"hardLimitBytes"`
+	EnforcementMode string `json:"enforcementMode"`
 }
 
 func (s *Server) handlePutWorkspaceUsageUserQuota(w http.ResponseWriter, r *http.Request) {
@@ -113,11 +116,17 @@ func (s *Server) handlePutWorkspaceUsageUserQuota(w http.ResponseWriter, r *http
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "softLimitBytes must be >= 0"})
 		return
 	}
+	if req.HardLimitBytes < 0 {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "hardLimitBytes must be >= 0"})
+		return
+	}
 	ident, _ := auth.FromContext(r.Context())
 	quota := &store.WorkspaceFSUserQuota{
-		UserID:         r.PathValue("userId"),
-		SoftLimitBytes: req.SoftLimitBytes,
-		UpdatedBy:      ident.UserID,
+		UserID:          r.PathValue("userId"),
+		SoftLimitBytes:  req.SoftLimitBytes,
+		HardLimitBytes:  req.HardLimitBytes,
+		EnforcementMode: req.EnforcementMode,
+		UpdatedBy:       ident.UserID,
 	}
 	if err := s.workspaceUsage.SetWorkspaceFSUserQuota(r.Context(), quota); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
@@ -137,10 +146,9 @@ func (s *Server) handleGetMyWorkspaceUsage(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	ident, _ := auth.FromContext(r.Context())
-	rank, err := s.workspaceUsage.GetWorkspaceFSUserUsage(r.Context(), ident.UserID)
-	// if no sessions yet, GetWorkspaceFSUserUsage will return sql.ErrNoRows. We handle it as null result.
-	if err != nil && !strings.Contains(err.Error(), "no rows in result set") {
-		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+	rank, rankErr := s.workspaceUsage.GetWorkspaceFSUserUsage(r.Context(), ident.UserID)
+	if rankErr != nil && !errors.Is(rankErr, sql.ErrNoRows) {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": rankErr.Error()})
 		return
 	}
 
@@ -153,8 +161,8 @@ func (s *Server) handleGetMyWorkspaceUsage(w http.ResponseWriter, r *http.Reques
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	
-	if err != nil && strings.Contains(err.Error(), "no rows in result set") {
+
+	if errors.Is(rankErr, sql.ErrNoRows) {
 		jsonResponse(w, http.StatusOK, map[string]any{"rank": nil, "sessions": sessions})
 		return
 	}

@@ -275,6 +275,13 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open workspace runtime: %w", err)
 	}
+	if usageStore, ok := st.(store.WorkspaceFSUsageStore); ok && wsRuntime.Store != nil {
+		guarded := workspace.NewQuotaGuardedStore(wsRuntime.Store, usageStore)
+		wsRuntime.Store = guarded
+		if backend, ok := guarded.(workspace.WorkspaceBackend); ok {
+			wsRuntime.Backend = backend
+		}
+	}
 	logWorkspaceRuntimeCapabilities(context.Background(), wsRuntime, wsCfg, workspaceRoot, archiveCfg.Enabled)
 	if archiveCfg.Enabled {
 		archiveBlobs, err := workspace.NewConfiguredBlobStore(osCfg, filepath.Join(workspaceRoot, "session-archives"))

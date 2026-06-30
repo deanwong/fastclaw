@@ -23,14 +23,6 @@ type execArgs struct {
 // Uses the ASCII Unit Separator so it never collides with shell output.
 const MetaSandboxPrefix = "\x1fFC_META:sandbox\x1f\n"
 
-var dangerousCommands = []string{
-	"rm -rf /",
-	"mkfs",
-	"dd if=",
-	":(){:|:&};:",
-	"> /dev/sda",
-}
-
 // SandboxConfig holds sandbox settings passed to the exec tool registration.
 type SandboxConfig struct {
 	Enabled bool
@@ -121,14 +113,6 @@ func makeExecToolFull(r *Registry, sbCfg *SandboxConfig, envProvider SkillEnvPro
 			return "", fmt.Errorf("command is required")
 		}
 
-		// Check for dangerous commands
-		lower := strings.ToLower(args.Command)
-		for _, dc := range dangerousCommands {
-			if strings.Contains(lower, dc) {
-				return "", fmt.Errorf("dangerous command blocked: %s", args.Command)
-			}
-		}
-
 		timeout := 120
 		if args.Timeout > 0 {
 			timeout = args.Timeout
@@ -164,6 +148,12 @@ func makeExecToolFull(r *Registry, sbCfg *SandboxConfig, envProvider SkillEnvPro
 			if useSandbox {
 				return "", fmt.Errorf("run_in_background is not yet supported in sandbox mode — start the long-running command via tmux inside the sandbox instead, e.g. exec({command: \"tmux new-session -d -s job '<your command>'\"}) then exec({command: \"tmux capture-pane -t job -p\"}) to read output and exec({command: \"tmux kill-session -t job\"}) to stop")
 			}
+			if err := r.beforeExecQuotaCheck(ctx); err != nil {
+				return "", err
+			}
+			if err := r.rejectBackgroundExecIfQuotaBlockMode(ctx); err != nil {
+				return "", err
+			}
 			if r == nil || r.shellMgr == nil {
 				return "", fmt.Errorf("run_in_background unavailable: shell manager not initialised")
 			}
@@ -187,6 +177,11 @@ func makeExecToolFull(r *Registry, sbCfg *SandboxConfig, envProvider SkillEnvPro
 			}
 			return fmt.Sprintf("Started background shell %s for command: %s\nUse bash_output(bash_id=%q) to read output, kill_shell(bash_id=%q) to terminate.", s.id, args.Command, s.id, s.id), nil
 		}
+
+		if err := r.beforeExecQuotaCheck(ctx); err != nil {
+			return "", err
+		}
+		defer r.afterExecQuotaCheck(ctx)
 
 		if useSandbox && r != nil {
 			if exec := r.executorFor(ctx); exec != nil {
@@ -333,8 +328,8 @@ const HostExecToolName = "host_exec"
 // `exec` (sandbox) by default and only escapes to host_exec for
 // genuine operator-environment work (`fastclaw upgrade`, `~/Downloads`,
 // `launchctl`, system services, anything tied to the user's actual
-// machine). The dangerousCommands shortlist still applies — sandbox vs
-// host doesn't change the "no rm -rf /" rule.
+// machine). The shared guardrail layer still applies — sandbox vs host
+// doesn't change the "no rm -rf /" rule.
 //
 // Default-OFF rationale: in any deployment reachable through an
 // external IM channel (WeChat, Discord, Feishu, …), an unsuspecting
@@ -375,12 +370,6 @@ func registerHostExec(r *Registry, envProvider SkillEnvProvider, skillDirs []str
 			if args.Command == "" {
 				return "", fmt.Errorf("command is required")
 			}
-			lower := strings.ToLower(args.Command)
-			for _, dc := range dangerousCommands {
-				if strings.Contains(lower, dc) {
-					return "", fmt.Errorf("dangerous command blocked: %s", args.Command)
-				}
-			}
 			timeout := 120
 			if args.Timeout > 0 {
 				timeout = args.Timeout
@@ -391,6 +380,10 @@ func registerHostExec(r *Registry, envProvider SkillEnvProvider, skillDirs []str
 			if args.Stdin != "" {
 				command = fmt.Sprintf("(cat <<'__FCSTDIN__'\n%s\n__FCSTDIN__\n) | %s", args.Stdin, args.Command)
 			}
+			if err := r.beforeExecQuotaCheck(ctx); err != nil {
+				return "", err
+			}
+			defer r.afterExecQuotaCheck(ctx)
 			cmd := exec.CommandContext(execCtx, "sh", "-c", command)
 			// host_exec is the operator's escape hatch — even so, scrub
 			// daemon secrets from the inherited env. The operator

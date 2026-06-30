@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
 // maxAttachmentBytes caps a single attachment regardless of whether it
@@ -76,6 +78,14 @@ type Attachment struct {
 func (a *Agent) WriteSessionAttachments(ctx context.Context, sessionID, projectID string, atts []Attachment) ([]string, error) {
 	if len(atts) == 0 {
 		return nil, nil
+	}
+	if _, ok := workspace.QuotaSubjectFromContext(ctx); !ok && a.ownerUserID != "" {
+		ctx = workspace.WithQuotaSubject(ctx, workspace.QuotaSubject{
+			UserID:    a.ownerUserID,
+			AgentID:   a.agentID,
+			ProjectID: projectID,
+			SessionID: sessionID,
+		})
 	}
 	type materializedAttachment struct {
 		name string

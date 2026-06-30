@@ -298,6 +298,9 @@ func (m *Manager) buildAgent(rc config.ResolvedAgent, prov provider.Provider, mb
 	}
 	if m.opts.workspaceStore != nil {
 		ag.registry.SetWorkspaceStore(m.opts.workspaceStore, rc.ID)
+		if usageStore, ok := m.opts.dataStore.(store.WorkspaceFSUsageStore); ok {
+			ag.registry.SetWorkspaceUsageStore(usageStore)
+		}
 		// Also make the store available to SkillsLoader so object-store
 		// skills (global + per-agent) are hydrated on every turn. Without
 		// this, pods that didn't handle the original upload will never
