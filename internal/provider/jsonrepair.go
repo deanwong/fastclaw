@@ -75,6 +75,7 @@ func repairTruncatedToolCalls(calls []ToolCall, finishReason, providerTag, model
 			"after_len", len(fixed),
 		)
 		calls[i].Function.Arguments = fixed
+		calls[i].Function.Truncated = true
 		n++
 	}
 	return n

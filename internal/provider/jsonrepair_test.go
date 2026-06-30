@@ -83,9 +83,12 @@ func TestRepairTruncatedToolCallsOnlyOnLength(t *testing.T) {
 		if !json.Valid([]byte(c.Function.Arguments)) {
 			t.Fatalf("call %d args not valid JSON after repair: %q", i, c.Function.Arguments)
 		}
+		if !c.Function.Truncated {
+			t.Fatalf("call %d Truncated flag not set after repair", i)
+		}
 	}
 
-	// "stop" → no repair pass, args stay malformed.
+	// "stop" → no repair pass, args stay malformed and Truncated stays false.
 	calls2 := []ToolCall{
 		{ID: "t1", Function: FunctionCall{Arguments: `{"a":"b"`}},
 	}
@@ -95,5 +98,8 @@ func TestRepairTruncatedToolCallsOnlyOnLength(t *testing.T) {
 	}
 	if calls2[0].Function.Arguments != `{"a":"b"` {
 		t.Fatalf("args mutated under non-length reason")
+	}
+	if calls2[0].Function.Truncated {
+		t.Fatalf("Truncated flag set under non-length reason")
 	}
 }

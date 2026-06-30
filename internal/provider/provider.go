@@ -163,6 +163,12 @@ type ToolCall struct {
 type FunctionCall struct {
 	Name      string `json:"name"`
 	Arguments string `json:"arguments"`
+	// Truncated is set when the arguments JSON was truncated by the
+	// upstream LLM (finish_reason=="length") and repaired by the
+	// provider layer. It is not serialized on the wire; it is used
+	// internally so the agent loop can attach a recovery hint to the
+	// tool result instead of injecting a user-visible system note.
+	Truncated bool `json:"-"`
 }
 
 // Tool describes a tool available to the model.
