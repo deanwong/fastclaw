@@ -2,6 +2,7 @@ package setup
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -28,16 +29,34 @@ func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		memberIDs := make([]string, 0, len(members))
+		memberUsers := make([]map[string]any, 0, len(members))
 		for _, m := range members {
 			memberIDs = append(memberIDs, m.UserID)
+			u, err := s.dataStore.GetUser(r.Context(), m.UserID)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					continue
+				}
+				jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+				return
+			}
+			if u != nil {
+				memberUsers = append(memberUsers, map[string]any{
+					"id":          u.ID,
+					"username":    u.Username,
+					"email":       u.Email,
+					"displayName": u.DisplayName,
+				})
+			}
 		}
 		out = append(out, map[string]any{
-			"id":        g.ID,
-			"name":      g.Name,
-			"userId":    g.UserID,
-			"members":   memberIDs,
-			"createdAt": g.CreatedAt,
-			"updatedAt": g.UpdatedAt,
+			"id":          g.ID,
+			"name":        g.Name,
+			"userId":      g.UserID,
+			"members":     memberIDs,
+			"memberUsers": memberUsers,
+			"createdAt":   g.CreatedAt,
+			"updatedAt":   g.UpdatedAt,
 		})
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"groups": out})

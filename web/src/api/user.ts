@@ -207,6 +207,7 @@ export interface GroupDetail {
   userId: string;
   name: string;
   members?: string[];
+  memberUsers?: UserSummary[];
   createdAt?: string;
   updatedAt?: string;
 }

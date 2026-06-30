@@ -218,3 +218,68 @@ func TestCreateGroupDoesNotAutoAddOwner(t *testing.T) {
 		t.Fatalf("member role = %q, want member", members[0].Role)
 	}
 }
+
+func TestListGroupsIncludesMemberUserSummaries(t *testing.T) {
+	ctx := context.Background()
+	s, resolver, _, owner := newAuthTestServer(t, ctx)
+	member := createAuthTestUser(t, ctx, s.accounts, "group-member-summary", "user")
+
+	group := &store.GroupRecord{
+		ID:     "grp_member_summaries",
+		UserID: owner.ID,
+		Name:   "Readers",
+	}
+	if err := s.dataStore.SaveGroup(ctx, group); err != nil {
+		t.Fatalf("SaveGroup: %v", err)
+	}
+	if err := s.dataStore.SetGroupMembers(ctx, group.ID, []store.GroupMemberRecord{
+		{GroupID: group.ID, UserID: member.ID, Role: "member"},
+	}); err != nil {
+		t.Fatalf("SetGroupMembers: %v", err)
+	}
+
+	req := authTestRequest(t, ctx, resolver, http.MethodGet, "/api/groups", owner.ID)
+	rr := httptest.NewRecorder()
+	s.authMiddleware(s.handleListGroups)(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rr.Code, http.StatusOK)
+	}
+
+	var resp struct {
+		Groups []struct {
+			ID          string   `json:"id"`
+			Members     []string `json:"members"`
+			MemberUsers []struct {
+				ID          string `json:"id"`
+				Username    string `json:"username"`
+				Email       string `json:"email"`
+				DisplayName string `json:"displayName"`
+			} `json:"memberUsers"`
+		} `json:"groups"`
+	}
+	if err := json.NewDecoder(bytes.NewReader(rr.Body.Bytes())).Decode(&resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp.Groups) != 1 {
+		t.Fatalf("groups len = %d, want 1", len(resp.Groups))
+	}
+	got := resp.Groups[0]
+	if got.ID != group.ID {
+		t.Fatalf("group id = %q, want %q", got.ID, group.ID)
+	}
+	if len(got.Members) != 1 || got.Members[0] != member.ID {
+		t.Fatalf("members = %#v, want [%q]", got.Members, member.ID)
+	}
+	if len(got.MemberUsers) != 1 {
+		t.Fatalf("memberUsers len = %d, want 1", len(got.MemberUsers))
+	}
+	if got.MemberUsers[0].ID != member.ID {
+		t.Fatalf("member user id = %q, want %q", got.MemberUsers[0].ID, member.ID)
+	}
+	if got.MemberUsers[0].Username != member.Username {
+		t.Fatalf("member username = %q, want %q", got.MemberUsers[0].Username, member.Username)
+	}
+	if got.MemberUsers[0].Email != member.Email {
+		t.Fatalf("member email = %q, want %q", got.MemberUsers[0].Email, member.Email)
+	}
+}

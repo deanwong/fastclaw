@@ -58,6 +58,12 @@ export function GroupManagementDialog({
     setLoading(true);
     const rows = await listGroups().catch(() => []);
     setGroups(rows);
+    setKnownUsersById(prev => ({
+      ...prev,
+      ...Object.fromEntries(
+        rows.flatMap(group => (group.memberUsers || []).map(user => [user.id, user]))
+      )
+    }));
     setLoading(false);
   };
 
@@ -81,6 +87,10 @@ export function GroupManagementDialog({
       if (g) {
         setDraftName(g.name);
         setDraftMemberIds(g.members || []);
+        setKnownUsersById(prev => ({
+          ...prev,
+          ...Object.fromEntries((g.memberUsers || []).map(user => [user.id, user]))
+        }));
         setMemberFilter("");
         setAddSearchTerm("");
         setError("");
@@ -119,7 +129,12 @@ export function GroupManagementDialog({
   }, [addSearchTerm]);
 
   const handleSave = async () => {
-    if (!draftName.trim()) return;
+    const newName = draftName.trim();
+    if (!newName) return;
+    if (groups.some(g => g.name === newName && g.id !== activeGroupId)) {
+      setError(t("groups.duplicateNameError") || "A group with this name already exists");
+      return;
+    }
     setSaving(true);
     setError("");
     if (isNew) {

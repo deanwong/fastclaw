@@ -913,7 +913,7 @@ export default function AgentsPage() {
               {editVisibility === "restricted" && (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 border-t border-border pt-4 mt-2">
                   <div className="flex flex-col gap-3 rounded-lg border border-border/50 bg-muted/10 p-4">
-                    <Label className="font-semibold text-foreground">{t("agents.restrictedUsersLabel")}</Label>
+                    <div className="flex items-center h-6"><Label className="font-semibold text-foreground">{t("agents.restrictedUsersLabel")}</Label></div>
                     <UserPicker
                       className="space-y-3"
                       selectedIds={editACLUsers}

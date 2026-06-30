@@ -43,7 +43,7 @@ export function GroupPicker({
         const id = group.id.toLowerCase();
         return name.includes(normalizedTerm) || id.includes(normalizedTerm);
       })
-    : groups;
+    : [];
 
   return (
     <div className={cn("space-y-3", className)}>
@@ -53,8 +53,9 @@ export function GroupPicker({
         placeholder={searchPlaceholder}
       />
 
-      {filteredGroups.length > 0 ? (
-        <div className="rounded-md border border-border">
+      {searchTerm.trim() ? (
+        filteredGroups.length > 0 ? (
+          <div className="rounded-md border border-border">
           {filteredGroups.map((group) => {
             const selected = selectedIds.includes(group.id);
             return (
@@ -67,9 +68,7 @@ export function GroupPicker({
               >
                 <span className="min-w-0">
                   <span className="block truncate">{group.name}</span>
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {group.id}
-                  </span>
+                  
                 </span>
                 <span className="truncate text-xs text-muted-foreground">
                   {selected ? selectedLabel : `${group.members?.length || 0}`}
@@ -80,7 +79,8 @@ export function GroupPicker({
         </div>
       ) : (
         <p className="text-sm text-muted-foreground">{emptySearchText}</p>
-      )}
+        )
+      ) : null}
 
       <div className="space-y-2">
         <p className="text-xs font-medium text-muted-foreground">
@@ -100,9 +100,7 @@ export function GroupPicker({
                   <span className="max-w-[220px] truncate">
                     {group?.name || groupId}
                   </span>
-                  <span className="font-mono text-muted-foreground">
-                    {groupId}
-                  </span>
+                  
                   <Button
                     type="button"
                     variant="ghost"

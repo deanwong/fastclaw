@@ -180,6 +180,7 @@ export const en = {
     remove: "Remove",
     deleteTitle: "Delete agent?",
         deleteDescription: "Deleting this group removes that grant source from any agent ACL that references it.",
+    duplicateNameError: "A group with this name already exists",
     filterMembers: "Filter existing members...",
     searchAdd: "Search global directory to add...",
     noMatchFilter: 'No members match your filter "{0}"',

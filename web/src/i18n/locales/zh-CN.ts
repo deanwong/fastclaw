@@ -182,6 +182,7 @@ export const zhCN: Messages = {
     remove: "删除",
     deleteTitle: "删除智能体？",
         deleteDescription: "删除后，引用该分组的智能体 ACL 将失去这一组授权。",
+    duplicateNameError: "当前用户下已存在同名分组，请更改名称",
     filterMembers: "过滤当前成员...",
     searchAdd: "搜索系统中全体用户以添加...",
     noMatchFilter: '未找到匹配 "{0}" 的成员',
