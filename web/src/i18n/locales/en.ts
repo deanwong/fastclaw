@@ -776,6 +776,7 @@ export const en = {
     promptLabel: "Prompt",
   },
   chat: {
+    historyHint: "Press ↑ or ↓ to navigate message history",
     heroTitle: "Let's Spin Ideas into Action ～",
     files: "Files",
     yourFiles: "Your files",

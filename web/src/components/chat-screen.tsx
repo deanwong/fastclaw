@@ -258,6 +258,8 @@ export function ChatScreen() {
   const [fileMentionIndex, setFileMentionIndex] = useState(0);
   const [fileMentionFiles, setFileMentionFiles] = useState<WorkspaceFile[]>([]);
   const [fileMentionLoading, setFileMentionLoading] = useState(false);
+  const [historyIndex, setHistoryIndex] = useState(-1);
+  const [historyDraft, setHistoryDraft] = useState("");
 
   const syncComposerMentionMirror = useCallback((e: UIEvent<HTMLTextAreaElement>) => {
     if (!composerMentionMirrorRef.current) return;
@@ -1323,6 +1325,7 @@ export function ChatScreen() {
     // is necessarily true here.
     if (!text || !selectedAgent || !sending) return;
     setInput("");
+    setHistoryIndex(-1);
     const sid = sessionId;
     const optimisticId = `s-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     chatSessionStore.updateMessages(sid, (prev) => [
@@ -1421,6 +1424,34 @@ export function ChatScreen() {
       if (e.key === "Escape") {
         e.preventDefault();
         closeFileMention();
+        return;
+      }
+    }
+
+    // History navigation logic
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      const userMsgs = messages.filter(m => m.role === "user");
+      // If we are navigating history (input was empty or we are already in history mode)
+      if (userMsgs.length > 0 && (input === "" || historyIndex >= 0)) {
+        e.preventDefault();
+        
+        if (e.key === "ArrowUp") {
+          const nextIndex = historyIndex + 1;
+          if (nextIndex < userMsgs.length) {
+            if (historyIndex === -1) setHistoryDraft(input);
+            setHistoryIndex(nextIndex);
+            setInput((userMsgs[userMsgs.length - 1 - nextIndex].content as string) || "");
+          }
+        } else if (e.key === "ArrowDown") {
+          const nextIndex = historyIndex - 1;
+          if (nextIndex === -1) {
+            setHistoryIndex(-1);
+            setInput(historyDraft);
+          } else if (nextIndex >= 0) {
+            setHistoryIndex(nextIndex);
+            setInput((userMsgs[userMsgs.length - 1 - nextIndex].content as string) || "");
+          }
+        }
         return;
       }
     }
@@ -1944,9 +1975,12 @@ export function ChatScreen() {
                 </div>
               )}
               {!composerDisabled && (
-                <p className="mt-2 text-center text-[11px] text-muted-foreground/60">
-                  {t("chat.composerHint")}
-                </p>
+                <div className="mt-2 flex flex-col items-center gap-0.5 text-[11px] text-muted-foreground/60">
+                  <p>{t("chat.composerHint")}</p>
+                  {(input === "" || historyIndex >= 0) && messages.some((m) => m.role === "user") && (
+                    <p className="animate-in fade-in duration-300">{t("chat.historyHint") || "Press ↑ or ↓ to navigate your message history"}</p>
+                  )}
+                </div>
               )}
             </div>
           </div>

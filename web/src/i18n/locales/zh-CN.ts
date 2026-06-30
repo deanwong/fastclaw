@@ -778,6 +778,7 @@ export const zhCN: Messages = {
     promptLabel: "提示词",
   },
   chat: {
+    historyHint: "按 ↑ 或 ↓ 键浏览历史消息",
     heroTitle: "想法，即刻激活 ~",
     files: "文件",
     yourFiles: "你的文件",
