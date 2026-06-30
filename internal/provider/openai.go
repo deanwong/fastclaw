@@ -15,9 +15,39 @@ import (
 
 // OpenAIProvider implements the Provider interface for OpenAI-compatible APIs.
 type OpenAIProvider struct {
-	apiKey  string
-	apiBase string
-	client  *http.Client
+	apiKey       string
+	apiBase      string
+	requestHooks []OpenAIRequestHook
+	client       *http.Client
+}
+
+type OpenAIOption func(*OpenAIProvider)
+
+type OpenAIRequestHook func(ctx context.Context, req *http.Request)
+
+func WithOpenAIRequestHook(hook OpenAIRequestHook) OpenAIOption {
+	return func(p *OpenAIProvider) {
+		if hook != nil {
+			p.requestHooks = append(p.requestHooks, hook)
+		}
+	}
+}
+
+func WithOpenAIWorkcodeHeader(header string) OpenAIOption {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return func(*OpenAIProvider) {}
+	}
+	return WithOpenAIRequestHook(func(ctx context.Context, req *http.Request) {
+		workcode, err := requestWorkcodeFromContext(ctx)
+		if err != nil {
+			logx.Warn(ctx, "provider workcode unavailable for request header", "header", header, "error", err)
+			return
+		}
+		if workcode != "" {
+			req.Header.Set(header, workcode)
+		}
+	})
 }
 
 // NewOpenAI creates a new OpenAI-compatible provider. apiBase is taken
@@ -27,12 +57,18 @@ type OpenAIProvider struct {
 // OpenAI" mysteries when users had only a deepseek provider configured
 // but the resolution path picked up an empty cfg. An empty apiBase now
 // causes calls to fail loudly, which is what we want.
-func NewOpenAI(apiKey, apiBase string) *OpenAIProvider {
-	return &OpenAIProvider{
+func NewOpenAI(apiKey, apiBase string, opts ...OpenAIOption) *OpenAIProvider {
+	p := &OpenAIProvider{
 		apiKey:  apiKey,
 		apiBase: NormalizeAPIBase(apiBase, "openai-chat"),
 		client:  newLLMHTTPClient(),
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(p)
+		}
+	}
+	return p
 }
 
 // apiMessage is the wire format for a message sent to the OpenAI API.
@@ -277,6 +313,11 @@ func (p *OpenAIProvider) buildRequest(ctx context.Context, messages []Message, t
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
+	for _, hook := range p.requestHooks {
+		if hook != nil {
+			hook(ctx, httpReq)
+		}
+	}
 	dumpHTTPRequest("openai-chat", model, httpReq, body)
 	return httpReq, nil
 }

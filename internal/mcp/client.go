@@ -26,6 +26,12 @@ type jsonRPCRequest struct {
 	Params  interface{} `json:"params"`
 }
 
+type jsonRPCNotification struct {
+	JSONRPC string      `json:"jsonrpc"`
+	Method  string      `json:"method"`
+	Params  interface{} `json:"params"`
+}
+
 type jsonRPCResponse struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      int             `json:"id"`
@@ -39,9 +45,9 @@ type jsonRPCError struct {
 }
 
 type initializeParams struct {
-	ProtocolVersion string       `json:"protocolVersion"`
-	Capabilities    struct{}     `json:"capabilities"`
-	ClientInfo      clientInfo   `json:"clientInfo"`
+	ProtocolVersion string     `json:"protocolVersion"`
+	Capabilities    struct{}   `json:"capabilities"`
+	ClientInfo      clientInfo `json:"clientInfo"`
 }
 
 type clientInfo struct {

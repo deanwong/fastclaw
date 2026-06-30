@@ -25,6 +25,13 @@ func IsMaaSProvider(name string) bool {
 	return strings.EqualFold(strings.TrimSpace(name), MaaSProviderKey())
 }
 
+func ProviderWorkcodeHeader(name string) string {
+	if IsMaaSProvider(name) {
+		return "USERID"
+	}
+	return ""
+}
+
 // ProviderDefaults returns built-in defaults for known provider keys.
 // The company MaaS transport settings are deployment-owned; users still
 // provide their own API key and model ids.

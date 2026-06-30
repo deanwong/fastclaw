@@ -167,6 +167,7 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 			})
 		}
 
+		iterCtx = a.contextWithProviderWorkcodeResolver(iterCtx)
 		resp, err := a.provider.Chat(iterCtx, llmMsgs, callTools, a.model, a.maxTokens, a.temperature)
 		if err != nil {
 			// If the ctx itself expired, the parent caller has more
@@ -273,6 +274,7 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 		"phase":     "final-delivery",
 	}})
 	finalMessages := append(messages, forcedFinalDeliveryNudge(terminationReason, maxIterations))
+	ctx = a.contextWithProviderWorkcodeResolver(ctx)
 	finalResp, err := a.provider.Chat(ctx, finalMessages, nil, a.model, a.maxTokens, a.temperature)
 	if err != nil {
 		emitTurnTerminated(ctx, TurnTerminationReasonLLMError, err.Error(), nil)
