@@ -304,6 +304,10 @@ func TestHandleAgentFileReadsDoubleEscapedChineseLogicalPath(t *testing.T) {
 	if got := rr.Header().Get("Content-Disposition"); !strings.Contains(got, "2026%E4%B8%96%E7%95%8C%E6%9D%AF") {
 		t.Fatalf("Content-Disposition = %q", got)
 	}
+	csp := rr.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "sandbox allow-scripts") || !strings.Contains(csp, "connect-src 'none'") || !strings.Contains(csp, "script-src 'self' 'unsafe-inline'") {
+		t.Fatalf("Content-Security-Policy = %q", csp)
+	}
 }
 
 func TestHandleAgentFileServesUniqueSessionFileWithoutQueryScope(t *testing.T) {

@@ -1895,12 +1895,13 @@ func openInFileBrowser(path string) error {
 
 // setFileResponseHeaders picks the right Content-Type for a user-produced
 // workspace file and locks down agent-generated HTML so it can't reach the
-// app's cookies/storage even if the user opens the URL in a bare tab. The
+// app's cookies/storage or wait on public CDNs even if the user opens the
+// URL in a bare tab. The
 // Content-Type derived from the extension is what lets iframes render the
 // file (octet-stream → about:blank, since iframes don't sniff). The CSP
-// `sandbox` header is the same protection the chat preview gets via the
-// iframe `sandbox` attribute, but applied at the HTTP layer so it kicks in
-// no matter how the file is loaded.
+// sandbox protection mirrors the chat preview's iframe sandbox, while the
+// source allow-list keeps offline/intranet deployments from hanging on
+// unreachable remote fonts, scripts, images, or fetches.
 func setFileResponseHeaders(w http.ResponseWriter, r *http.Request, path string) {
 	ext := strings.ToLower(filepath.Ext(path))
 	ctype := mime.TypeByExtension(ext)
@@ -1910,7 +1911,39 @@ func setFileResponseHeaders(w http.ResponseWriter, r *http.Request, path string)
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if ext == ".html" || ext == ".htm" {
-		w.Header().Set("Content-Security-Policy", "sandbox allow-scripts")
+		w.Header().Set("Content-Security-Policy", strings.Join([]string{
+			"sandbox allow-scripts",
+			"default-src 'none'",
+			"img-src 'self' data: blob:",
+			"media-src 'self' data: blob:",
+			"style-src 'self' 'unsafe-inline'",
+			"script-src 'self' 'unsafe-inline'",
+			"font-src 'self' data:",
+			"connect-src 'none'",
+			"frame-src 'none'",
+			"child-src 'none'",
+			"worker-src 'none'",
+			"object-src 'none'",
+			"manifest-src 'none'",
+			"prefetch-src 'none'",
+			"form-action 'none'",
+		}, "; "))
+	} else if ext == ".svg" {
+		w.Header().Set("Content-Security-Policy", strings.Join([]string{
+			"default-src 'none'",
+			"img-src 'self' data: blob:",
+			"style-src 'self' 'unsafe-inline'",
+			"script-src 'none'",
+			"font-src 'self' data:",
+			"connect-src 'none'",
+			"frame-src 'none'",
+			"child-src 'none'",
+			"worker-src 'none'",
+			"object-src 'none'",
+			"manifest-src 'none'",
+			"prefetch-src 'none'",
+			"form-action 'none'",
+		}, "; "))
 	}
 	if r != nil && r.URL.Query().Get("download") == "1" {
 		w.Header().Set("Content-Disposition", attachmentDisposition(path))

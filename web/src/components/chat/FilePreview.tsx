@@ -7,6 +7,7 @@ import type { ProducedFile, FileScope } from "@/types/chat";
 import { fileKind, formatBytes, producedFileURL } from "./file-utils";
 
 const TEXT_FETCH_LIMIT_BYTES = 512 * 1024;
+const HTML_RENDER_LIMIT_BYTES = 2 * 1024 * 1024;
 const RICH_MARKDOWN_LIMIT_BYTES = 160 * 1024;
 const RICH_CODE_LIMIT_BYTES = 160 * 1024;
 
@@ -20,6 +21,43 @@ type TextPreviewError = {
   key: string;
   message: string;
 };
+
+function escapeHTMLAttr(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;");
+}
+
+function offlineHTMLPreviewDoc(html: string, baseHref: string): string {
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const originSource = origin ? ` ${origin}` : "";
+  const csp = [
+    "default-src 'none'",
+    `img-src${originSource} data: blob:`,
+    `media-src${originSource} data: blob:`,
+    `style-src${originSource} 'unsafe-inline'`,
+    `script-src${originSource} 'unsafe-inline'`,
+    `font-src${originSource} data:`,
+    "connect-src 'none'",
+    "frame-src 'none'",
+    "child-src 'none'",
+    "worker-src 'none'",
+    "object-src 'none'",
+    "manifest-src 'none'",
+    "prefetch-src 'none'",
+    "form-action 'none'",
+  ].join("; ");
+  const guard = [
+    `<base href="${escapeHTMLAttr(baseHref)}">`,
+    `<meta http-equiv="Content-Security-Policy" content="${escapeHTMLAttr(csp)}">`,
+  ].join("");
+
+  if (/<head[\s>]/i.test(html)) {
+    return html.replace(/<head([^>]*)>/i, `<head$1>${guard}`);
+  }
+  return `<!doctype html><html><head>${guard}</head><body>${html}</body></html>`;
+}
 
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
@@ -83,11 +121,15 @@ export function FilePreview({ agentId, file, scope, onClose }: { agentId: string
   const downloadUrl = producedFileURL(agentId, file, true, scope);
   const basename = file.path.split("/").pop() || file.path;
   const [text, setText] = useState<TextPreviewState | null>(null);
+  const [htmlDoc, setHtmlDoc] = useState<TextPreviewState | null>(null);
   const [error, setError] = useState<TextPreviewError | null>(null);
   const [htmlView, setHtmlView] = useState<"rendered" | "source">("rendered");
   const textKey = `${src ?? ""}:${preview}${preview === "html" ? `:${htmlView}` : ""}`;
+  const htmlDocKey = `${src ?? ""}:html-rendered-offline`;
   const activeText = text?.key === textKey ? text : null;
+  const activeHtmlDoc = htmlDoc?.key === htmlDocKey ? htmlDoc : null;
   const activeError = error?.key === textKey ? error.message : null;
+  const activeHtmlError = error?.key === htmlDocKey ? error.message : null;
 
   useEffect(() => {
     // HTML fetches its text lazily only when the user switches to source view.
@@ -136,6 +178,30 @@ export function FilePreview({ agentId, file, scope, onClose }: { agentId: string
       controller.abort();
     };
   }, [src, preview, htmlView, activeText, textKey]);
+
+  useEffect(() => {
+    if (!src) return;
+    if (preview !== "html" || htmlView !== "rendered" || activeHtmlDoc !== null) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    fetchTextPreview(src, HTML_RENDER_LIMIT_BYTES, controller.signal)
+      .then((result) => {
+        if (cancelled) return;
+        const baseHref = new URL(src, window.location.href).href;
+        setHtmlDoc({
+          key: htmlDocKey,
+          content: offlineHTMLPreviewDoc(result.content, baseHref),
+          truncated: result.truncated,
+        });
+      })
+      .catch((e) => {
+        if (!cancelled && !isAbortError(e)) setError({ key: htmlDocKey, message: String(e) });
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [src, preview, htmlView, activeHtmlDoc, htmlDocKey]);
 
   if (!src || !downloadUrl) {
     return null;
@@ -254,15 +320,30 @@ export function FilePreview({ agentId, file, scope, onClose }: { agentId: string
           )}
           {preview === "html" && (
             htmlView === "rendered" ? (
+              activeHtmlError ? <p className="text-sm text-destructive">Failed to load: {activeHtmlError}</p>
+              : activeHtmlDoc === null ? <p className="text-sm text-muted-foreground">Loading…</p>
+              : activeHtmlDoc.truncated ? (
+                <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
+                  <File className="h-12 w-12 text-muted-foreground/50" />
+                  <div>
+                    <p className="text-sm font-medium text-foreground">HTML is too large for rendered preview.</p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Switch to source view or download the file to view everything.
+                    </p>
+                  </div>
+                </div>
+              ) : (
               // sandbox="allow-scripts" runs the page in a null origin: CSS,
-              // animations, charts work, but scripts can't reach parent
-              // cookies/storage/API — safe for untrusted agent output.
+              // animations, and same-origin local assets work, but scripts
+              // can't reach parent cookies/storage/API. The injected CSP
+              // blocks remote CDN/fonts/images/fetches for offline previews.
               <iframe
-                src={src}
+                srcDoc={activeHtmlDoc.content}
                 sandbox="allow-scripts"
                 className="h-full w-full border-0 rounded bg-white"
                 title={basename}
               />
+              )
             ) : activeError ? <p className="text-sm text-destructive">Failed to load: {activeError}</p>
             : activeText === null ? <p className="text-sm text-muted-foreground">Loading…</p>
             : (
