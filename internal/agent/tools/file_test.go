@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -117,5 +118,39 @@ func TestApplyEdit(t *testing.T) {
 				t.Errorf("count mismatch: got %d, want %d", count, tc.wantCount)
 			}
 		})
+	}
+}
+
+func TestWriteFileSchemaEmitsPathBeforeContent(t *testing.T) {
+	reg := NewRegistry(t.TempDir(), t.TempDir())
+	registerFile(reg)
+
+	defs := reg.Definitions()
+	var params interface{}
+	for _, def := range defs {
+		if def.Function.Name == "write_file" {
+			params = def.Function.Parameters
+			break
+		}
+	}
+	if params == nil {
+		t.Fatal("write_file definition not found")
+	}
+
+	raw, err := json.Marshal(params)
+	if err != nil {
+		t.Fatalf("marshal params: %v", err)
+	}
+	rawText := string(raw)
+	pathIdx := strings.Index(rawText, `"path"`)
+	contentIdx := strings.Index(rawText, `"content"`)
+	if pathIdx < 0 || contentIdx < 0 {
+		t.Fatalf("schema missing path/content: %s", rawText)
+	}
+	if pathIdx > contentIdx {
+		t.Fatalf("path appears after content in schema: %s", rawText)
+	}
+	if !strings.Contains(rawText, `"propertyOrdering":["path","content"]`) {
+		t.Fatalf("schema missing path-first propertyOrdering: %s", rawText)
 	}
 }

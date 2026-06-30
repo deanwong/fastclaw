@@ -147,11 +147,16 @@ func TestSandboxProvisionEnvFetchesTokensConcurrently(t *testing.T) {
 	default:
 	}
 
-	resolved := sandbox.ProvisionEnvFromContext(ctx)
+	resolvedCh := make(chan map[string]string, 1)
+	go func() {
+		resolvedCh <- sandbox.ProvisionEnvFromContext(ctx)
+	}()
+
 	waitStarted(t, started)
 	waitStarted(t, started)
 	close(release)
 
+	resolved := <-resolvedCh
 	if got := resolved["UNIT_TOKEN"]; got != "unit-token" {
 		t.Fatalf("UNIT_TOKEN = %q", got)
 	}

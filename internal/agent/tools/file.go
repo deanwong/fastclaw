@@ -396,41 +396,42 @@ func (r *Registry) rootForPath(path string) string {
 }
 
 func registerFile(r *Registry) {
-	r.Register("read_file", "Read the contents of a file", map[string]interface{}{
-		"type": "object",
-		"properties": map[string]interface{}{
-			"path": map[string]interface{}{
-				"type":        "string",
-				"description": "File path (relative to your working directory or absolute)",
+	r.Register("read_file", "Read the contents of a file", orderedToolSchema{
+		Properties: []toolSchemaProperty{
+			{
+				Name:        "path",
+				Type:        "string",
+				Description: "File path (relative to your working directory or absolute). Emit this before any other argument.",
 			},
 		},
-		"required": []string{"path"},
+		Required: []string{"path"},
 	}, makeReadFile(r))
 
-	r.Register("write_file", "Write content to a file (creates directories as needed)", map[string]interface{}{
-		"type": "object",
-		"properties": map[string]interface{}{
-			"path": map[string]interface{}{
-				"type":        "string",
-				"description": "File path (relative to your working directory or absolute)",
+	r.Register("write_file", "Write content to a file (creates directories as needed). Always provide path first, then content.", orderedToolSchema{
+		Properties: []toolSchemaProperty{
+			{
+				Name:        "path",
+				Type:        "string",
+				Description: "File path (relative to your working directory or absolute). Must be emitted before content so long content cannot truncate the filename.",
 			},
-			"content": map[string]interface{}{
-				"type":        "string",
-				"description": "Content to write",
+			{
+				Name:        "content",
+				Type:        "string",
+				Description: "Content to write. Emit only after path.",
 			},
 		},
-		"required": []string{"path", "content"},
+		Required: []string{"path", "content"},
 	}, makeWriteFile(r))
 
-	r.Register("list_dir", "List files and directories in a path", map[string]interface{}{
-		"type": "object",
-		"properties": map[string]interface{}{
-			"path": map[string]interface{}{
-				"type":        "string",
-				"description": "Directory path (relative to your working directory or absolute)",
+	r.Register("list_dir", "List files and directories in a path", orderedToolSchema{
+		Properties: []toolSchemaProperty{
+			{
+				Name:        "path",
+				Type:        "string",
+				Description: "Directory path (relative to your working directory or absolute). Emit this before any other argument.",
 			},
 		},
-		"required": []string{"path"},
+		Required: []string{"path"},
 	}, makeListDir(r))
 
 	r.Register("edit_file", editDescription, editSchema, makeEditFile(r))
