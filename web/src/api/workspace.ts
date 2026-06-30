@@ -32,7 +32,6 @@ export interface WorkspaceUsageRank {
   dirCount: number;
   sessionCount: number;
   scannedAt?: string;
-  softLimitBytes?: number;
   hardLimitBytes?: number;
   enforcementMode?: string;
   quotaState?: string;
@@ -53,7 +52,6 @@ export interface WorkspaceSessionUsage {
   lastSeenAt: string;
   errorMessage?: string;
   updatedAt: string;
-  softLimitBytes: number;
   quotaStatus: string;
 }
 
@@ -70,6 +68,37 @@ export async function adminGetWorkspaceUsage(
 ): Promise<WorkspaceUsageReport> {
   const res = await apiFetch(
     `/api/admin/workspace-usage?range=${range}&limit=${limit}`,
+  );
+  return res.json();
+}
+
+export interface WorkspaceUserQuota {
+  userId: string;
+  hardLimitBytes: number;
+  enforcementMode: "off" | "monitor" | "block" | string;
+  state: string;
+  lastEvaluatedBytes: number;
+  lastEvaluatedAt?: string;
+  blockedAt?: string;
+  blockedReason?: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export async function adminUpdateWorkspaceUserQuota(
+  userId: string,
+  req: {
+    hardLimitBytes: number;
+    enforcementMode: string;
+  },
+): Promise<{ ok: boolean; quota: WorkspaceUserQuota }> {
+  const res = await apiFetch(
+    `/api/admin/workspace-usage/users/${encodeURIComponent(userId)}/quota`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req),
+    },
   );
   return res.json();
 }
@@ -136,9 +165,7 @@ export function fileUrl(
   if (opts?.sessionId) params.set("sessionId", opts.sessionId);
   if (opts?.projectId) params.set("projectId", opts.projectId);
   const qs = params.toString();
-  return apiURL(
-    `/api/agents/${agentId}/files/${encoded}${qs ? "?" + qs : ""}`,
-  );
+  return apiURL(`/api/agents/${agentId}/files/${encoded}${qs ? "?" + qs : ""}`);
 }
 
 export interface UserWorkspaceUsageReport {
@@ -146,7 +173,12 @@ export interface UserWorkspaceUsageReport {
   sessions: WorkspaceSessionUsage[];
 }
 
-export async function getUserWorkspaceUsage(limit = 20, offset = 0): Promise<UserWorkspaceUsageReport> {
-  const res = await apiFetch(`/api/me/workspace-usage?limit=${limit}&offset=${offset}`);
+export async function getUserWorkspaceUsage(
+  limit = 20,
+  offset = 0,
+): Promise<UserWorkspaceUsageReport> {
+  const res = await apiFetch(
+    `/api/me/workspace-usage?limit=${limit}&offset=${offset}`,
+  );
   return res.json();
 }

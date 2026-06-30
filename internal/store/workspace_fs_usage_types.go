@@ -20,7 +20,6 @@ const (
 	WorkspaceFSQuotaModeBlock   = "block"
 
 	WorkspaceFSQuotaStateOK       = "ok"
-	WorkspaceFSQuotaStateOverSoft = "over_soft"
 	WorkspaceFSQuotaStateOverHard = "over_hard"
 	WorkspaceFSQuotaStateBlocked  = "blocked"
 )
@@ -34,20 +33,19 @@ type WorkspaceFSSessionCandidate struct {
 }
 
 type WorkspaceFSSessionUsage struct {
-	UserID         string    `json:"userId"`
-	AgentID        string    `json:"agentId"`
-	SessionID      string    `json:"sessionId"`
-	ProjectID      string    `json:"projectId,omitempty"`
-	State          string    `json:"scanState"`
-	HotSizeBytes   int64     `json:"hotSizeBytes"`
-	FileCount      int64     `json:"fileCount"`
-	DirCount       int64     `json:"dirCount"`
-	ScannedAt      time.Time `json:"scannedAt"`
-	LastSeenAt     time.Time `json:"lastSeenAt"`
-	ErrorMessage   string    `json:"errorMessage,omitempty"`
-	UpdatedAt      time.Time `json:"updatedAt"`
-	SoftLimitBytes int64     `json:"softLimitBytes"`
-	QuotaStatus    string    `json:"quotaStatus"`
+	UserID       string    `json:"userId"`
+	AgentID      string    `json:"agentId"`
+	SessionID    string    `json:"sessionId"`
+	ProjectID    string    `json:"projectId,omitempty"`
+	State        string    `json:"scanState"`
+	HotSizeBytes int64     `json:"hotSizeBytes"`
+	FileCount    int64     `json:"fileCount"`
+	DirCount     int64     `json:"dirCount"`
+	ScannedAt    time.Time `json:"scannedAt"`
+	LastSeenAt   time.Time `json:"lastSeenAt"`
+	ErrorMessage string    `json:"errorMessage,omitempty"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+	QuotaStatus  string    `json:"quotaStatus"`
 }
 
 type WorkspaceFSUsageTotals struct {
@@ -65,7 +63,6 @@ type WorkspaceFSUsageRank struct {
 	DirCount           int64     `json:"dirCount"`
 	SessionCount       int64     `json:"sessionCount"`
 	ScannedAt          time.Time `json:"scannedAt,omitempty"`
-	SoftLimitBytes     int64     `json:"softLimitBytes,omitempty"`
 	HardLimitBytes     int64     `json:"hardLimitBytes,omitempty"`
 	EnforcementMode    string    `json:"enforcementMode,omitempty"`
 	QuotaState         string    `json:"quotaState,omitempty"`
@@ -82,7 +79,6 @@ type WorkspaceFSSessionUsageQuery struct {
 
 type WorkspaceFSUserQuota struct {
 	UserID             string     `json:"userId"`
-	SoftLimitBytes     int64      `json:"softLimitBytes"`
 	HardLimitBytes     int64      `json:"hardLimitBytes"`
 	EnforcementMode    string     `json:"enforcementMode"`
 	State              string     `json:"state"`
@@ -108,14 +104,14 @@ type WorkspaceFSUsageStore interface {
 	SetWorkspaceFSUserQuotaState(ctx context.Context, userID, state string, evaluatedBytes int64, reason string) error
 }
 
-func WorkspaceFSQuotaStatus(usageBytes, softLimitBytes int64) string {
-	if softLimitBytes <= 0 {
+func WorkspaceFSQuotaStatus(usageBytes, hardLimitBytes int64) string {
+	if hardLimitBytes <= 0 {
 		return WorkspaceFSQuotaUnlimited
 	}
-	if usageBytes >= softLimitBytes {
+	if usageBytes >= hardLimitBytes {
 		return WorkspaceFSQuotaOver
 	}
-	if usageBytes*100 >= softLimitBytes*80 {
+	if usageBytes*100 >= hardLimitBytes*80 {
 		return WorkspaceFSQuotaWarning
 	}
 	return WorkspaceFSQuotaOK

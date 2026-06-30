@@ -101,7 +101,6 @@ func (s *quotaGuardedStore) checkPut(ctx context.Context, subject QuotaSubject, 
 		return nil
 	}
 	state, reason := store.WorkspaceFSQuotaEvaluationState(
-		evaluated.SoftLimitBytes,
 		evaluated.HardLimitBytes,
 		evaluated.EnforcementMode,
 		predicted,

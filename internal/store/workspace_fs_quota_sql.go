@@ -10,7 +10,7 @@ import (
 
 func (d *DBStore) GetWorkspaceFSUserQuota(ctx context.Context, userID string) (*WorkspaceFSUserQuota, error) {
 	row := d.db.QueryRowContext(ctx,
-		fmt.Sprintf(`SELECT user_id, soft_limit_bytes, hard_limit_bytes, enforcement_mode, state,
+		fmt.Sprintf(`SELECT user_id, hard_limit_bytes, enforcement_mode, state,
 				last_evaluated_bytes, last_evaluated_at, blocked_at, blocked_reason, updated_at, updated_by
 			FROM workspace_fs_quota_user WHERE user_id = %s`, d.ph(1)), userID)
 	q, err := scanWorkspaceFSUserQuota(row)
@@ -27,9 +27,6 @@ func (d *DBStore) SetWorkspaceFSUserQuota(ctx context.Context, quota *WorkspaceF
 	if quota == nil || quota.UserID == "" {
 		return errors.New("store: SetWorkspaceFSUserQuota requires user_id")
 	}
-	if quota.SoftLimitBytes < 0 {
-		return errors.New("store: soft_limit_bytes must be >= 0")
-	}
 	if quota.HardLimitBytes < 0 {
 		return errors.New("store: hard_limit_bytes must be >= 0")
 	}
@@ -39,10 +36,10 @@ func (d *DBStore) SetWorkspaceFSUserQuota(ctx context.Context, quota *WorkspaceF
 		if _, err := d.db.ExecContext(ctx,
 			`INSERT INTO workspace_fs_quota_user
 				(user_id, soft_limit_bytes, hard_limit_bytes, enforcement_mode, updated_at, updated_by)
-			 VALUES ($1, $2, $3, $4, $5, $6)
-			 ON CONFLICT (user_id) DO UPDATE SET
-				soft_limit_bytes=$2, hard_limit_bytes=$3, enforcement_mode=$4, updated_at=$5, updated_by=$6`,
-			quota.UserID, quota.SoftLimitBytes, quota.HardLimitBytes, mode, now, quota.UpdatedBy); err != nil {
+				 VALUES ($1, 0, $2, $3, $4, $5)
+				 ON CONFLICT (user_id) DO UPDATE SET
+					hard_limit_bytes=$2, enforcement_mode=$3, updated_at=$4, updated_by=$5`,
+			quota.UserID, quota.HardLimitBytes, mode, now, quota.UpdatedBy); err != nil {
 			return err
 		}
 		_, err := d.EvaluateWorkspaceFSUserQuota(ctx, quota.UserID)
@@ -51,14 +48,13 @@ func (d *DBStore) SetWorkspaceFSUserQuota(ctx context.Context, quota *WorkspaceF
 	if _, err := d.db.ExecContext(ctx,
 		`INSERT INTO workspace_fs_quota_user
 			(user_id, soft_limit_bytes, hard_limit_bytes, enforcement_mode, updated_at, updated_by)
-		 VALUES (?, ?, ?, ?, ?, ?)
+		 VALUES (?, 0, ?, ?, ?, ?)
 		 ON CONFLICT (user_id) DO UPDATE SET
-			soft_limit_bytes=excluded.soft_limit_bytes,
 			hard_limit_bytes=excluded.hard_limit_bytes,
 			enforcement_mode=excluded.enforcement_mode,
 			updated_at=excluded.updated_at,
 			updated_by=excluded.updated_by`,
-		quota.UserID, quota.SoftLimitBytes, quota.HardLimitBytes, mode, now, quota.UpdatedBy); err != nil {
+		quota.UserID, quota.HardLimitBytes, mode, now, quota.UpdatedBy); err != nil {
 		return err
 	}
 	_, err := d.EvaluateWorkspaceFSUserQuota(ctx, quota.UserID)
@@ -79,7 +75,7 @@ func (d *DBStore) EvaluateWorkspaceFSUserQuota(ctx context.Context, userID strin
 			FROM workspace_fs_usage_session WHERE user_id = %s`, d.ph(1)), userID).Scan(&usage); err != nil {
 		return nil, err
 	}
-	state, reason := WorkspaceFSQuotaEvaluationState(quota.SoftLimitBytes, quota.HardLimitBytes, quota.EnforcementMode, usage)
+	state, reason := WorkspaceFSQuotaEvaluationState(quota.HardLimitBytes, quota.EnforcementMode, usage)
 	if err := d.SetWorkspaceFSUserQuotaState(ctx, userID, state, usage, reason); err != nil {
 		return nil, err
 	}
@@ -125,17 +121,17 @@ func (d *DBStore) SetWorkspaceFSUserQuotaState(ctx context.Context, userID, stat
 	return err
 }
 
-func WorkspaceFSQuotaEvaluationState(softLimitBytes, hardLimitBytes int64, enforcementMode string, usageBytes int64) (string, string) {
+func WorkspaceFSQuotaEvaluationState(hardLimitBytes int64, enforcementMode string, usageBytes int64) (string, string) {
 	mode := normalizeWorkspaceFSQuotaMode(enforcementMode)
+	if mode == WorkspaceFSQuotaModeOff {
+		return WorkspaceFSQuotaStateOK, ""
+	}
 	if hardLimitBytes > 0 && usageBytes >= hardLimitBytes {
 		reason := fmt.Sprintf("workspace usage %d bytes exceeds hard limit %d bytes", usageBytes, hardLimitBytes)
 		if mode == WorkspaceFSQuotaModeBlock {
 			return WorkspaceFSQuotaStateBlocked, reason
 		}
 		return WorkspaceFSQuotaStateOverHard, reason
-	}
-	if softLimitBytes > 0 && usageBytes >= softLimitBytes {
-		return WorkspaceFSQuotaStateOverSoft, fmt.Sprintf("workspace usage %d bytes exceeds soft limit %d bytes", usageBytes, softLimitBytes)
 	}
 	return WorkspaceFSQuotaStateOK, ""
 }
@@ -153,7 +149,6 @@ func scanWorkspaceFSUserQuota(row interface{ Scan(dest ...any) error }) (*Worksp
 	var lastEvaluatedAt, blockedAt sql.NullTime
 	if err := row.Scan(
 		&q.UserID,
-		&q.SoftLimitBytes,
 		&q.HardLimitBytes,
 		&q.EnforcementMode,
 		&q.State,
@@ -190,7 +185,7 @@ func normalizeWorkspaceFSQuotaMode(mode string) string {
 
 func normalizeWorkspaceFSQuotaState(state string) string {
 	switch state {
-	case WorkspaceFSQuotaStateOverSoft, WorkspaceFSQuotaStateOverHard, WorkspaceFSQuotaStateBlocked:
+	case WorkspaceFSQuotaStateOverHard, WorkspaceFSQuotaStateBlocked:
 		return state
 	default:
 		return WorkspaceFSQuotaStateOK

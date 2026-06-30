@@ -74,7 +74,7 @@ func TestWorkspaceUsageAdminRoutes(t *testing.T) {
 		t.Fatalf("topUsers = %+v", overview.TopUsers)
 	}
 
-	quotaResp := workspaceUsageRequest(t, http.MethodPut, baseURL+"/api/admin/workspace-usage/users/u-usage/quota", adminCookie, []byte(`{"softLimitBytes":200}`))
+	quotaResp := workspaceUsageRequest(t, http.MethodPut, baseURL+"/api/admin/workspace-usage/users/u-usage/quota", adminCookie, []byte(`{"hardLimitBytes":200,"enforcementMode":"monitor"}`))
 	defer quotaResp.Body.Close()
 	if quotaResp.StatusCode != http.StatusOK {
 		t.Fatalf("quota status = %d, want 200", quotaResp.StatusCode)
@@ -83,7 +83,7 @@ func TestWorkspaceUsageAdminRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetWorkspaceFSUserQuota: %v", err)
 	}
-	if quota.SoftLimitBytes != 200 || quota.UpdatedBy != adminUser.ID {
+	if quota.HardLimitBytes != 200 || quota.EnforcementMode != store.WorkspaceFSQuotaModeMonitor || quota.UpdatedBy != adminUser.ID {
 		t.Fatalf("quota = %+v", quota)
 	}
 

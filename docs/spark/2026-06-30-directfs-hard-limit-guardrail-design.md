@@ -20,11 +20,12 @@ DirectFS is the primary workspace storage backend. Active workspace bytes live
 under the DirectFS workspace root, and `workspace_fs_usage_session` stores
 session-level scanner snapshots that can be rolled up by user.
 
-The current quota model is soft:
+The previous quota model was informational only:
 
 - `workspace_fs_usage_session` records observed hot bytes.
-- `workspace_fs_quota_user.soft_limit_bytes` drives warning status.
-- write paths are not blocked when usage exceeds the soft limit.
+- `workspace_fs_quota_user.soft_limit_bytes` exists only as a retained schema
+  column for compatibility.
+- write paths were not blocked before hard-limit enforcement.
 
 Operators now need a first version of hard limit control. The design should stay
 small at the data layer and use reusable application-layer enforcement because
@@ -70,6 +71,9 @@ workspace_fs_quota_user
   updated_by TEXT NOT NULL DEFAULT ''
 ```
 
+`soft_limit_bytes` is retained in the table for schema compatibility only. It is
+not read by runtime quota checks, APIs, or UI.
+
 Add minimal hard-limit fields:
 
 ```text
@@ -90,7 +94,6 @@ Field semantics:
 - `enforcement_mode = block`: reject write-like operations when the user is over
   the hard limit.
 - `state = ok`: latest evaluation is below the hard limit.
-- `state = over_soft`: latest evaluation is above the soft limit only.
 - `state = over_hard`: latest evaluation is above the hard limit, but mode is
   not blocking.
 - `state = blocked`: latest evaluation is above the hard limit and write-like
@@ -116,7 +119,6 @@ Extend the existing quota model:
 ```go
 type WorkspaceFSUserQuota struct {
     UserID             string
-    SoftLimitBytes     int64
     HardLimitBytes     int64
     EnforcementMode    string
     State              string
@@ -140,20 +142,19 @@ SetWorkspaceFSUserQuotaState(ctx, userID, state, evaluatedBytes, reason)
 ```
 
 `SetWorkspaceFSUserQuota` is the admin configuration write path. It updates
-`soft_limit_bytes`, `hard_limit_bytes`, `enforcement_mode`, `updated_at`, and
-`updated_by`. After changing hard-limit fields, it should trigger a lightweight
-reevaluation or mark the row so the next quota check reevaluates before
-blocking.
+`hard_limit_bytes`, `enforcement_mode`, `updated_at`, and `updated_by`. It may
+insert `soft_limit_bytes = 0` only to satisfy the retained NOT NULL column.
+After changing hard-limit fields, it should trigger a lightweight reevaluation
+or mark the row so the next quota check reevaluates before blocking.
 
 `EvaluateWorkspaceFSUserQuota` is the canonical state refresh path. It rolls up
 `workspace_fs_usage_session.hot_size_bytes` for the user, compares the result
-with soft and hard limits, and writes `state`, `last_evaluated_bytes`,
+with the hard limit, and writes `state`, `last_evaluated_bytes`,
 `last_evaluated_at`, `blocked_at`, and `blocked_reason`.
 
 `SetWorkspaceFSUserQuotaState` is a narrower helper for paths that already
 computed usage, such as exec post-scan. It must still centralize state
-transitions so every caller uses the same `ok / over_soft / over_hard / blocked`
-semantics.
+transitions so every caller uses the same `ok / over_hard / blocked` semantics.
 
 When no row exists for a user:
 

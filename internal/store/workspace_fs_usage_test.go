@@ -22,10 +22,10 @@ func TestWorkspaceFSUsageRollupsAndQuota(t *testing.T) {
 			t.Fatalf("upsert usage %d: %v", i, err)
 		}
 	}
-	if err := db.SetWorkspaceFSUserQuota(ctx, &WorkspaceFSUserQuota{UserID: "u-1", SoftLimitBytes: 100, UpdatedBy: "admin"}); err != nil {
+	if err := db.SetWorkspaceFSUserQuota(ctx, &WorkspaceFSUserQuota{UserID: "u-1", HardLimitBytes: 100, UpdatedBy: "admin"}); err != nil {
 		t.Fatalf("set quota u-1: %v", err)
 	}
-	if err := db.SetWorkspaceFSUserQuota(ctx, &WorkspaceFSUserQuota{UserID: "u-2", SoftLimitBytes: 100, UpdatedBy: "admin"}); err != nil {
+	if err := db.SetWorkspaceFSUserQuota(ctx, &WorkspaceFSUserQuota{UserID: "u-2", HardLimitBytes: 100, UpdatedBy: "admin"}); err != nil {
 		t.Fatalf("set quota u-2: %v", err)
 	}
 
@@ -84,7 +84,6 @@ func TestWorkspaceFSUserQuotaHardLimitEvaluation(t *testing.T) {
 	}
 	if err := db.SetWorkspaceFSUserQuota(ctx, &WorkspaceFSUserQuota{
 		UserID:          "u-hard",
-		SoftLimitBytes:  80,
 		HardLimitBytes:  100,
 		EnforcementMode: WorkspaceFSQuotaModeBlock,
 		UpdatedBy:       "admin",
@@ -100,7 +99,6 @@ func TestWorkspaceFSUserQuotaHardLimitEvaluation(t *testing.T) {
 	}
 	if err := db.SetWorkspaceFSUserQuota(ctx, &WorkspaceFSUserQuota{
 		UserID:          "u-hard",
-		SoftLimitBytes:  80,
 		HardLimitBytes:  200,
 		EnforcementMode: WorkspaceFSQuotaModeBlock,
 		UpdatedBy:       "admin",
@@ -111,8 +109,42 @@ func TestWorkspaceFSUserQuotaHardLimitEvaluation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get raised quota: %v", err)
 	}
-	if quota.State != WorkspaceFSQuotaStateOverSoft || quota.BlockedAt != nil {
-		t.Fatalf("raised quota = %+v, want over_soft and unblocked", quota)
+	if quota.State != WorkspaceFSQuotaStateOK || quota.BlockedAt != nil {
+		t.Fatalf("raised quota = %+v, want ok and unblocked", quota)
+	}
+}
+
+func TestWorkspaceFSUserQuotaOffModeDoesNotFlagOverHard(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	if err := db.UpsertWorkspaceFSSessionUsage(ctx, &WorkspaceFSSessionUsage{
+		UserID:       "u-off",
+		AgentID:      "agt",
+		SessionID:    "s-1",
+		State:        WorkspaceFSUsageHot,
+		HotSizeBytes: 120,
+		ScannedAt:    now,
+		LastSeenAt:   now,
+	}); err != nil {
+		t.Fatalf("upsert usage: %v", err)
+	}
+	if err := db.SetWorkspaceFSUserQuota(ctx, &WorkspaceFSUserQuota{
+		UserID:          "u-off",
+		HardLimitBytes:  100,
+		EnforcementMode: WorkspaceFSQuotaModeOff,
+		UpdatedBy:       "admin",
+	}); err != nil {
+		t.Fatalf("set quota: %v", err)
+	}
+	quota, err := db.GetWorkspaceFSUserQuota(ctx, "u-off")
+	if err != nil {
+		t.Fatalf("get quota: %v", err)
+	}
+	if quota.State != WorkspaceFSQuotaStateOK || quota.BlockedAt != nil || quota.BlockedReason != "" {
+		t.Fatalf("quota = %+v, want ok when enforcement is off", quota)
 	}
 }
 

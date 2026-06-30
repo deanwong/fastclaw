@@ -264,37 +264,50 @@ Permission model:
 - app users and API-key-created users follow the same effective-user scoping as
   session ownership
 
-## Soft Quota Model
+## Quota Model
 
-Quota values are advisory in the first version.
+The original usage visibility model was advisory. The current DirectFS-first
+quota model keeps usage observation separate from write enforcement, and uses a
+user-level hard limit when enforcement is enabled.
 
 Possible configuration layers:
 
-- global default per-user soft quota
+- global default per-user hard quota
 - per-user override managed by super admin
 - optional per-agent or per-session threshold later
 
-The first version should support at least:
+The table keeps `soft_limit_bytes` only as a retained compatibility column.
+Runtime quota logic, APIs, and UI should use `hard_limit_bytes` and
+`enforcement_mode`:
 
 ```text
 workspace_fs_quota_user
   user_id TEXT PRIMARY KEY
   soft_limit_bytes INTEGER NOT NULL
+  hard_limit_bytes INTEGER NOT NULL DEFAULT 0
+  enforcement_mode TEXT NOT NULL DEFAULT 'off'
+  state TEXT NOT NULL DEFAULT 'ok'
+  last_evaluated_bytes INTEGER NOT NULL DEFAULT 0
+  last_evaluated_at TIMESTAMP
+  blocked_at TIMESTAMP
+  blocked_reason TEXT NOT NULL DEFAULT ''
   updated_at TIMESTAMP NOT NULL
   updated_by TEXT NOT NULL
 ```
 
-If no row exists, the user has no explicit DirectFS soft quota. A global default
+If no row exists, the user has no explicit DirectFS hard quota. A global default
 can be added later or stored in config.
 
-Soft quota status is derived:
+Quota status is derived from the hard limit:
 
-- `ok`: usage < 80% of soft limit
-- `warning`: usage >= 80% of soft limit
-- `over`: usage >= soft limit
-- `unlimited`: no soft limit configured
+- `ok`: usage < 80% of hard limit
+- `warning`: usage >= 80% of hard limit
+- `over`: usage >= hard limit
+- `unlimited`: no hard limit configured
 
-No write path checks this status in the first version.
+Write enforcement depends on `enforcement_mode`: `off` disables checks,
+`monitor` updates state without blocking, and `block` rejects supported
+write-like operations when the user is over the hard limit.
 
 ## API Shape
 
@@ -324,7 +337,9 @@ Response fields should include:
 - `sessionCount`
 - `scannedAt`
 - `scanState`
-- `softLimitBytes`
+- `hardLimitBytes`
+- `enforcementMode`
+- `quotaState`
 - `quotaStatus`
 
 The API should make freshness explicit. A stale snapshot is still useful, but

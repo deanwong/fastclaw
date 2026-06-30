@@ -97,7 +97,6 @@ func (s *Server) handleListWorkspaceUsageAgentSessions(w http.ResponseWriter, r 
 }
 
 type workspaceUsageQuotaReq struct {
-	SoftLimitBytes  int64  `json:"softLimitBytes"`
 	HardLimitBytes  int64  `json:"hardLimitBytes"`
 	EnforcementMode string `json:"enforcementMode"`
 }
@@ -112,10 +111,6 @@ func (s *Server) handlePutWorkspaceUsageUserQuota(w http.ResponseWriter, r *http
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid request"})
 		return
 	}
-	if req.SoftLimitBytes < 0 {
-		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "softLimitBytes must be >= 0"})
-		return
-	}
 	if req.HardLimitBytes < 0 {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "hardLimitBytes must be >= 0"})
 		return
@@ -123,7 +118,6 @@ func (s *Server) handlePutWorkspaceUsageUserQuota(w http.ResponseWriter, r *http
 	ident, _ := auth.FromContext(r.Context())
 	quota := &store.WorkspaceFSUserQuota{
 		UserID:          r.PathValue("userId"),
-		SoftLimitBytes:  req.SoftLimitBytes,
 		HardLimitBytes:  req.HardLimitBytes,
 		EnforcementMode: req.EnforcementMode,
 		UpdatedBy:       ident.UserID,

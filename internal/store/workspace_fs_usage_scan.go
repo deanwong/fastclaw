@@ -11,11 +11,11 @@ func scanWorkspaceFSUsageRank(rows *sql.Rows, withQuota bool) (WorkspaceFSUsageR
 	if withQuota {
 		if err := rows.Scan(
 			&r.Key, &r.HotSizeBytes, &r.FileCount, &r.DirCount, &r.SessionCount, &scanned,
-			&r.SoftLimitBytes, &r.HardLimitBytes, &r.EnforcementMode, &r.QuotaState, &r.LastEvaluatedBytes,
+			&r.HardLimitBytes, &r.EnforcementMode, &r.QuotaState, &r.LastEvaluatedBytes,
 		); err != nil {
 			return WorkspaceFSUsageRank{}, err
 		}
-		r.QuotaStatus = WorkspaceFSQuotaStatus(r.HotSizeBytes, r.SoftLimitBytes)
+		r.QuotaStatus = WorkspaceFSQuotaStatus(r.HotSizeBytes, r.HardLimitBytes)
 	} else {
 		if err := rows.Scan(&r.Key, &r.HotSizeBytes, &r.FileCount, &r.DirCount, &r.SessionCount, &scanned); err != nil {
 			return WorkspaceFSUsageRank{}, err
@@ -28,17 +28,18 @@ func scanWorkspaceFSUsageRank(rows *sql.Rows, withQuota bool) (WorkspaceFSUsageR
 func scanWorkspaceFSSessionUsage(rows *sql.Rows) (WorkspaceFSSessionUsage, error) {
 	var rec WorkspaceFSSessionUsage
 	var scannedAt, lastSeenAt, updatedAt any
+	var hardLimitBytes int64
 	if err := rows.Scan(
 		&rec.UserID, &rec.AgentID, &rec.SessionID, &rec.ProjectID, &rec.State, &rec.HotSizeBytes,
 		&rec.FileCount, &rec.DirCount, &scannedAt, &lastSeenAt, &rec.ErrorMessage, &updatedAt,
-		&rec.SoftLimitBytes,
+		&hardLimitBytes,
 	); err != nil {
 		return WorkspaceFSSessionUsage{}, err
 	}
 	rec.ScannedAt = workspaceFSTimeFromDB(scannedAt)
 	rec.LastSeenAt = workspaceFSTimeFromDB(lastSeenAt)
 	rec.UpdatedAt = workspaceFSTimeFromDB(updatedAt)
-	rec.QuotaStatus = WorkspaceFSQuotaStatus(rec.HotSizeBytes, rec.SoftLimitBytes)
+	rec.QuotaStatus = WorkspaceFSQuotaStatus(rec.HotSizeBytes, hardLimitBytes)
 	return rec, nil
 }
 
