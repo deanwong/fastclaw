@@ -238,6 +238,30 @@ func TestHTTPClientSessionsArePerClientForSameURL(t *testing.T) {
 	}
 }
 
+func TestHTTPClientsShareTransportClientButNotSessionState(t *testing.T) {
+	first := NewHTTPClient("https://example.test/mcp", nil)
+	second := NewHTTPClient("https://example.test/mcp", nil)
+
+	if first == second {
+		t.Fatal("expected distinct MCP clients")
+	}
+	if first.client == nil || second.client == nil {
+		t.Fatal("expected HTTP client to be configured")
+	}
+	if first.client != second.client {
+		t.Fatal("expected MCP clients to share the default HTTP transport client")
+	}
+
+	first.setSessionID("session-a")
+	second.setSessionID("session-b")
+	if first.currentSessionID() != "session-a" {
+		t.Fatalf("first session = %q, want session-a", first.currentSessionID())
+	}
+	if second.currentSessionID() != "session-b" {
+		t.Fatalf("second session = %q, want session-b", second.currentSessionID())
+	}
+}
+
 func assertStreamableAccept(t *testing.T, r *http.Request) {
 	t.Helper()
 

@@ -33,7 +33,7 @@ func NewHTTPClient(url string, headers map[string]string) *HTTPClient {
 	return &HTTPClient{
 		url:     url,
 		headers: expandHeaders(headers),
-		client:  &http.Client{},
+		client:  defaultHTTPClientForMCP(),
 		nextID:  1,
 	}
 }
