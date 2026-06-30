@@ -392,12 +392,14 @@ func (s *Server) Run(ctx context.Context) error {
 	mux.HandleFunc("GET /api/skills/installed", auth(s.handleListInstalledSkills))
 	mux.HandleFunc("GET /api/skills/search", auth(s.handleSearchSkills))
 	mux.HandleFunc("GET /api/skills/detail", auth(s.handleSkillDetail))
+	mux.HandleFunc("GET /api/skills/download/{scope}/{name}", auth(s.handleDownloadInstalledSkill))
 	mux.HandleFunc("POST /api/skills/install", auth(s.handleInstallSkill))
 	mux.HandleFunc("POST /api/skills/upload", auth(s.handleUploadSkill))
 	mux.HandleFunc("DELETE /api/skills/user/{name}", auth(s.handleDeleteUserSkill))
 	mux.HandleFunc("DELETE /api/skills/{name}", admin(s.handleDeleteSkill))
 	mux.HandleFunc("GET /api/agents/{id}/skills", auth(s.handleListAgentSkills))
 	mux.HandleFunc("GET /api/agents/{id}/skills/installed", auth(s.handleListAgentInstalledSkills))
+	mux.HandleFunc("GET /api/agents/{id}/skills/{name}/download", auth(s.handleDownloadAgentInstalledSkill))
 	mux.HandleFunc("DELETE /api/agents/{id}/skills/{name}", auth(s.handleDeleteAgentSkill))
 
 	// Plugins (super_admin only).

@@ -823,6 +823,10 @@ func (s *Server) handleSearchSkills(w http.ResponseWriter, r *http.Request) {
 
 	switch source {
 	case "auto", "skillssh", "skills.sh":
+		if strings.TrimSpace(query) == "" {
+			jsonResponse(w, http.StatusOK, map[string]any{"source": "skillssh", "results": []skills.SkillHubResult{}})
+			return
+		}
 		results, err := searchSkillsSh(query)
 		if err != nil {
 			slog.Warn("skills.sh search failed",
@@ -833,11 +837,15 @@ func (s *Server) handleSearchSkills(w http.ResponseWriter, r *http.Request) {
 		out := make([]skills.SkillHubResult, 0, len(results))
 		for _, r := range results {
 			out = append(out, skills.SkillHubResult{
-				ID:       r.ID,
-				SkillID:  r.SkillID,
-				Name:     r.Name,
-				Source:   r.Source,
-				Installs: r.Installs,
+				ID:          r.ID,
+				SkillID:     r.SkillID,
+				Name:        r.Name,
+				Title:       r.Name,
+				InstallName: r.SkillID,
+				Source:      r.Source,
+				Registry:    "internet",
+				Channel:     "skills.sh",
+				Installs:    r.Installs,
 			})
 		}
 		jsonResponse(w, http.StatusOK, map[string]any{"source": "skillssh", "results": out})
@@ -901,11 +909,15 @@ func (s *Server) handleSkillDetail(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		detail := skills.SkillHubResult{
-			ID:       pick.ID,
-			SkillID:  pick.SkillID,
-			Name:     pick.Name,
-			Source:   pick.Source,
-			Installs: pick.Installs,
+			ID:          pick.ID,
+			SkillID:     pick.SkillID,
+			Name:        pick.Name,
+			Title:       pick.Name,
+			InstallName: pick.SkillID,
+			Source:      pick.Source,
+			Registry:    "internet",
+			Channel:     "skills.sh",
+			Installs:    pick.Installs,
 		}
 		jsonResponse(w, http.StatusOK, map[string]any{"ok": true, "source": "skillssh", "skill": detail})
 	default:

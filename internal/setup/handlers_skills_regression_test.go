@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -275,6 +276,57 @@ func TestListInstalledSkillsEnvelopeShowsUserGlobalScopesAndTargets(t *testing.T
 	}
 	if !adminResp.Permissions.CanInstallUser || !adminResp.Permissions.CanInstallGlobal || adminResp.Permissions.CanInstallAgent {
 		t.Fatalf("admin permissions = %+v, want user/global install permissions", adminResp.Permissions)
+	}
+}
+
+func TestDownloadInstalledUserSkillReturnsZip(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("FASTCLAW_HOME", home)
+	s := NewServer(0)
+	uid := "u_download_skill"
+	skillName := "downloadable"
+	skillDir := filepath.Join(home, "users", uid, "skills", skillName)
+	if err := os.MkdirAll(filepath.Join(skillDir, "scripts"), 0o755); err != nil {
+		t.Fatalf("mkdir skill: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# Downloadable\n"), 0o644); err != nil {
+		t.Fatalf("write SKILL.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "scripts", "run.sh"), []byte("echo ok\n"), 0o644); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/skills/download/user/"+skillName, nil)
+	req.SetPathValue("scope", "user")
+	req.SetPathValue("name", skillName)
+	req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{
+		UserID:     uid,
+		Role:       users.RoleUser,
+		AuthMethod: "session",
+	}))
+	rr := httptest.NewRecorder()
+	s.handleDownloadInstalledSkill(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rr.Code, rr.Body.String())
+	}
+	if got := rr.Header().Get("Content-Type"); got != "application/zip" {
+		t.Fatalf("Content-Type = %q, want application/zip", got)
+	}
+	if got := rr.Header().Get("Content-Disposition"); !strings.Contains(got, `filename="downloadable.zip"`) {
+		t.Fatalf("Content-Disposition = %q", got)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(rr.Body.Bytes()), int64(rr.Body.Len()))
+	if err != nil {
+		t.Fatalf("open zip: %v", err)
+	}
+	names := map[string]bool{}
+	for _, f := range zr.File {
+		names[f.Name] = true
+	}
+	for _, want := range []string{"downloadable/SKILL.md", "downloadable/scripts/run.sh"} {
+		if !names[want] {
+			t.Fatalf("zip missing %s; names=%v", want, names)
+		}
 	}
 }
 

@@ -3,6 +3,7 @@
  * upload, search, env-entry updates.
  */
 import { apiFetch } from "./core";
+import { apiURL } from "@/lib/base-path";
 
 export interface SkillEnvSpec {
   name: string;
@@ -44,11 +45,16 @@ export interface SkillSearchResult {
   id: string;
   skillId: string;
   name: string;
+  title?: string;
+  installName?: string;
   source: string;
+  registry?: "skillhub" | "internet" | string;
+  channel?: string;
   installs: number;
   version?: string;
   description?: string;
   descriptionCn?: string;
+  readme?: string;
   downloadCount?: number;
   latestVersion?: string;
   skillName?: string;
@@ -56,10 +62,27 @@ export interface SkillSearchResult {
   displayName?: string;
   category?: string;
   secondCategory?: string;
-  tags?: Record<string, string>;
+  tags?: Record<string, string> | string[];
   owner?: string;
   ownerName?: string;
+  businessOwnerId?: string;
+  businessOwnerName?: string;
+  author?: string;
+  license?: string;
+  dependencies?: unknown;
+  envVars?: unknown;
+  files?: unknown;
+  checksum?: string;
+  downloadUrl?: string;
+  status?: string;
+  permission?: unknown;
+  permissionApplicationStatus?: number;
+  createdAt?: string;
   updatedAt?: string;
+  lastUpdated?: string;
+  publishedAt?: string;
+  type?: unknown;
+  versions?: unknown;
 }
 
 export type SkillInstallScope = "agent" | "user" | "global";
@@ -172,12 +195,31 @@ export async function deleteAgentSkill(agentId: string, name: string) {
   return res.json();
 }
 
+export function installedSkillDownloadUrl(
+  skill: Pick<SkillInfo, "name" | "scope">,
+  agentId?: string,
+): string {
+  const name = encodeURIComponent(skill.name);
+  const params = new URLSearchParams();
+  if (typeof window !== "undefined") {
+    const actAs = new URLSearchParams(window.location.search).get("actAs");
+    if (actAs) params.set("actAs", actAs);
+  }
+  if (skill.scope === "agent" && agentId) {
+    const qs = params.toString();
+    return apiURL(`/api/agents/${encodeURIComponent(agentId)}/skills/${name}/download${qs ? `?${qs}` : ""}`);
+  }
+  const scope = encodeURIComponent(skill.scope || "global");
+  if (skill.scope === "agent" && agentId) params.set("agent", agentId);
+  const qs = params.toString();
+  return apiURL(`/api/skills/download/${scope}/${name}${qs ? `?${qs}` : ""}`);
+}
+
 export async function searchSkills(
   query: string,
 ): Promise<SkillSearchResult[]> {
-  if (!query.trim()) return [];
   const res = await apiFetch(
-    `/api/skills/search?source=auto&q=${encodeURIComponent(query)}`,
+    `/api/skills/search?source=auto&q=${encodeURIComponent(query.trim())}`,
   );
   if (!res.ok) return [];
   const data = await res.json();

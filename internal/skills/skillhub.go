@@ -21,9 +21,9 @@ import (
 
 const (
 	defaultSkillHubBaseURL = "http://talentshub-dev.sit.saas.htsc"
-	skillHubSearchPath   = "/ai_skillhub_service/api/v1/market/skills"
-	skillHubDetailPath   = "/ai_skillhub_service/api/v1/market/skills"
-	skillHubDownloadPath = "/ai_skillhub_service/api/v1/skills/download"
+	skillHubSearchPath     = "/ai_skillhub_service/api/v1/market/skills"
+	skillHubDetailPath     = "/ai_skillhub_service/api/v1/market/skills"
+	skillHubDownloadPath   = "/ai_skillhub_service/api/v1/skills/download"
 
 	skillHubDefaultEnv      = "all"
 	skillHubDefaultPage     = 1
@@ -36,25 +36,47 @@ const (
 )
 
 type SkillHubResult struct {
-	ID             string            `json:"id"`
-	SkillID        string            `json:"skillId"`
-	Name           string            `json:"name"`
-	Source         string            `json:"source"`
-	Installs       int               `json:"installs"`
-	DownloadCount  int               `json:"downloadCount,omitempty"`
-	Version        string            `json:"version,omitempty"`
-	LatestVersion  string            `json:"latestVersion,omitempty"`
-	Description    string            `json:"description,omitempty"`
-	DescriptionCn  string            `json:"descriptionCn,omitempty"`
-	SkillName      string            `json:"skillName,omitempty"`
-	SkillNameCn    string            `json:"skillNameCn,omitempty"`
-	DisplayName    string            `json:"displayName,omitempty"`
-	Category       string            `json:"category,omitempty"`
-	SecondCategory string            `json:"secondCategory,omitempty"`
-	Tags           map[string]string `json:"tags,omitempty"`
-	Owner          string            `json:"owner,omitempty"`
-	OwnerName      string            `json:"ownerName,omitempty"`
-	UpdatedAt      string            `json:"updatedAt,omitempty"`
+	ID                          string `json:"id"`
+	SkillID                     string `json:"skillId"`
+	Name                        string `json:"name"`
+	Title                       string `json:"title,omitempty"`
+	InstallName                 string `json:"installName,omitempty"`
+	Source                      string `json:"source"`
+	Registry                    string `json:"registry,omitempty"`
+	Channel                     string `json:"channel,omitempty"`
+	Installs                    int    `json:"installs"`
+	DownloadCount               int    `json:"downloadCount,omitempty"`
+	Version                     string `json:"version,omitempty"`
+	LatestVersion               string `json:"latestVersion,omitempty"`
+	Description                 string `json:"description,omitempty"`
+	DescriptionCn               string `json:"descriptionCn,omitempty"`
+	Readme                      string `json:"readme,omitempty"`
+	SkillName                   string `json:"skillName,omitempty"`
+	SkillNameCn                 string `json:"skillNameCn,omitempty"`
+	DisplayName                 string `json:"displayName,omitempty"`
+	Category                    string `json:"category,omitempty"`
+	SecondCategory              string `json:"secondCategory,omitempty"`
+	Tags                        any    `json:"tags,omitempty"`
+	Owner                       string `json:"owner,omitempty"`
+	OwnerName                   string `json:"ownerName,omitempty"`
+	BusinessOwnerID             string `json:"businessOwnerId,omitempty"`
+	BusinessOwnerName           string `json:"businessOwnerName,omitempty"`
+	Author                      string `json:"author,omitempty"`
+	License                     string `json:"license,omitempty"`
+	Dependencies                any    `json:"dependencies,omitempty"`
+	EnvVars                     any    `json:"envVars,omitempty"`
+	Files                       any    `json:"files,omitempty"`
+	Checksum                    string `json:"checksum,omitempty"`
+	DownloadURL                 string `json:"downloadUrl,omitempty"`
+	Status                      string `json:"status,omitempty"`
+	Permission                  any    `json:"permission,omitempty"`
+	PermissionApplicationStatus int    `json:"permissionApplicationStatus,omitempty"`
+	CreatedAt                   string `json:"createdAt,omitempty"`
+	UpdatedAt                   string `json:"updatedAt,omitempty"`
+	LastUpdated                 string `json:"lastUpdated,omitempty"`
+	PublishedAt                 string `json:"publishedAt,omitempty"`
+	Type                        any    `json:"type,omitempty"`
+	Versions                    any    `json:"versions,omitempty"`
 }
 
 type skillHubAPIResponse[T any] struct {
@@ -261,15 +283,24 @@ func skillHubOK(code string, success bool) bool {
 
 func normalizeSkillHubResult(r SkillHubResult) SkillHubResult {
 	skillName := firstNonEmpty(r.SkillName, r.ID, r.SkillID, r.Name)
-	displayName := firstNonEmpty(r.DisplayName, r.SkillNameCn, r.Name, skillName)
+	displayName := firstNonEmpty(r.DisplayName, r.Title, r.SkillNameCn, r.Name, skillName)
 	desc := firstNonEmpty(r.DescriptionCn, r.Description)
 	r.ID = skillName
+	r.SkillName = skillName
 	r.SkillID = safeSkillHubDirName(skillName)
+	r.InstallName = skillName
 	r.Name = displayName
+	r.DisplayName = displayName
+	r.Title = firstNonEmpty(r.Title, displayName)
 	r.Description = desc
 	r.Source = skillHubSource
+	r.Registry = skillHubSource
+	r.Channel = skillHubSource
 	if r.Installs == 0 {
 		r.Installs = r.DownloadCount
+	}
+	if r.UpdatedAt == "" {
+		r.UpdatedAt = firstNonEmpty(r.LastUpdated, r.PublishedAt, r.CreatedAt)
 	}
 	return r
 }
