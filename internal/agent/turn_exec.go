@@ -376,6 +376,7 @@ type agentChatModelCaller struct {
 }
 
 func (c agentChatModelCaller) Complete(ctx context.Context, req ModelCallRequest) (*provider.Response, error) {
+	ctx = c.agent.contextWithProviderWorkcodeResolver(ctx)
 	return c.agent.provider.Chat(ctx, req.Messages, req.Tools, c.agent.model, c.agent.maxTokens, c.agent.temperature)
 }
 
@@ -823,6 +824,7 @@ func (r turnRunner) forceFinalDelivery(ctx context.Context, msg bus.InboundMessa
 
 func (r turnRunner) streamFinalResponse(ctx context.Context, inboundMsg bus.InboundMessage, sess *session.Session, chatterMem *Memory, turnHandle observability.TurnHandle, messages []provider.Message, toolDefs []provider.Tool, toolCallCount int, fallbackContent string) *provider.StreamReader {
 	a := r.agent
+	ctx = a.contextWithProviderWorkcodeResolver(ctx)
 	sr, err := a.provider.ChatStream(ctx, messages, toolDefs, a.model, a.maxTokens, a.temperature)
 	if err != nil {
 		logx.Error(ctx, "LLM stream failed, falling back", "agent", a.name, "error", err)
@@ -1085,6 +1087,7 @@ func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.
 	capMeta := forcedFinalDeliveryMetadata(terminationReason, a.maxToolIterations)
 	terminationMessage := forcedFinalDeliveryTerminationMessage(terminationReason, a.maxToolIterations)
 	finalMessages := append(messages, forcedFinalDeliveryNudge(terminationReason, a.maxToolIterations))
+	ctx = a.contextWithProviderWorkcodeResolver(ctx)
 	sr, err := a.provider.ChatStream(ctx, finalMessages, nil, a.model, a.maxTokens, a.temperature)
 	if err != nil {
 		if isTurnContextTimeout(ctx, err) {

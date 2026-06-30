@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/fastclaw-ai/fastclaw/internal/config"
 )
 
 // newLLMHTTPClient returns an *http.Client suitable for streaming LLM
@@ -348,4 +350,20 @@ func NewProvider(apiKey, apiBase, apiType string) Provider {
 		return NewAnthropic(apiKey, apiBase)
 	}
 	return NewOpenAI(apiKey, apiBase)
+}
+
+func NewProviderForConfig(name string, pc config.ProviderConfig) Provider {
+	if pc.APIType == "anthropic-messages" {
+		return NewAnthropic(pc.APIKey, pc.APIBase)
+	}
+	opts := openAIOptionsForConfig(name)
+	return NewOpenAI(pc.APIKey, pc.APIBase, opts...)
+}
+
+func openAIOptionsForConfig(name string) []OpenAIOption {
+	var opts []OpenAIOption
+	if header := config.ProviderWorkcodeHeader(name); header != "" {
+		opts = append(opts, WithOpenAIWorkcodeHeader(header))
+	}
+	return opts
 }

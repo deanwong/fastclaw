@@ -903,7 +903,7 @@ func newProviderFromConfig(ctx context.Context, cfg *config.Config) provider.Pro
 		"key", key, "apiBase", p.APIBase, "apiType", p.APIType,
 		"defaultModel", defaultModel,
 	)
-	return provider.NewProvider(p.APIKey, p.APIBase, p.APIType)
+	return provider.NewProviderForConfig(key, p)
 }
 
 func providerKeyList(m map[string]config.ProviderConfig) []string {
