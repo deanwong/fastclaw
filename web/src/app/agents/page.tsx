@@ -52,6 +52,7 @@ import {
   type ProviderRow,
 } from "@/lib/api";
 import { absoluteAppURL, apiURL, appPath } from "@/lib/base-path";
+import { copyText } from "@/lib/utils";
 import { useLocale } from "@/i18n";
 import {
   Select,
@@ -887,12 +888,9 @@ export default function AgentsPage() {
                     onClick={async () => {
                       if (!editTarget) return;
                       const url = absoluteAppURL(`/agents/${editTarget.id}/chat/`);
-                      try {
-                        await navigator.clipboard.writeText(url);
+                      if (await copyText(url)) {
                         setEditLinkCopied(true);
                         setTimeout(() => setEditLinkCopied(false), 2000);
-                      } catch {
-                        // clipboard blocked — user can still select the input
                       }
                     }}
                   >
