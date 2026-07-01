@@ -21,7 +21,7 @@ can run a one-time migration before the new code starts.
 - Generate internal profile IDs automatically; users should not type them.
 - Allow Chinese and other free-form text in the user-facing profile name.
 - Keep scope override semantics consistent with the current implementation.
-- Make TalentsView-specific defaults and headers depend on `vendor`, not on the
+- Make TalentsView-specific defaults and headers depend on `vendorId`, not on the
   provider key string.
 - Add a system-level vendor allowlist for creating new provider profiles.
 - Migrate existing provider data to the new format instead of carrying long-term
@@ -93,9 +93,9 @@ Extend `ProviderConfig`:
 
 ```go
 type ProviderConfig struct {
-    Vendor      string       `json:"vendor"`
-    ProfileID  string       `json:"profileId"`
-    DisplayName string      `json:"displayName"`
+    VendorID    string       `json:"vendorId"`
+    ProfileID   string       `json:"profileId"`
+    DisplayName string       `json:"displayName"`
     APIKey      string      `json:"apiKey"`
     APIBase     string      `json:"apiBase"`
     APIType     string      `json:"apiType,omitempty"`
@@ -108,11 +108,16 @@ Rules:
 
 - `configs.name` is the stable runtime provider key.
 - `ProviderConfig.ProfileID` must equal `configs.name`.
-- `ProviderConfig.Vendor` is the authoritative vendor ID, for example
+- `ProviderConfig.VendorID` is the authoritative vendor ID, for example
   `TalentsView`, `OpenAI`, `Anthropic`, or `Custom`.
-- `ProviderConfig.DisplayName` is user-facing, editable, and can contain
-  Chinese or other non-key-safe characters.
-- New code treats missing `vendor`, missing `profileId`, or mismatched
+- Vendor display names come from the vendor registry. They are not stored on
+  individual provider rows.
+- API responses may include `vendorDisplayName` so the UI does not have to
+  duplicate registry label logic.
+- `ProviderConfig.ProfileID` is system-generated. Users do not type it.
+- `ProviderConfig.DisplayName` is the profile display name. It is user-facing,
+  editable, and can contain Chinese or other non-key-safe characters.
+- New code treats missing `vendorId`, missing `profileId`, or mismatched
   `profileId != configs.name` as a data error after migration.
 
 Example:
@@ -123,7 +128,7 @@ configs.name = talentsview_p7k3x9
 
 ```json
 {
-  "vendor": "TalentsView",
+  "vendorId": "TalentsView",
   "profileId": "talentsview_p7k3x9",
   "displayName": "编程专用",
   "apiKey": "...",
@@ -141,7 +146,7 @@ configs.name = talentsview_p7k3x9
 New provider profiles use:
 
 ```text
-profileId = slug(vendor) + "_" + random
+profileId = slug(vendorId) + "_" + random
 ```
 
 Examples:
@@ -209,7 +214,7 @@ LockedTransport = true
 WorkcodeHeader = USERID
 ```
 
-Provider defaults and workcode header resolution must use `pc.Vendor`, not
+Provider defaults and workcode header resolution must use `pc.VendorID`, not
 `configs.name`.
 
 ## Vendor Allowlist
@@ -256,7 +261,8 @@ POST   /api/providers/{id}/test
       "scopeId": "",
       "name": "talentsview_p7k3x9",
       "profileId": "talentsview_p7k3x9",
-      "vendor": "TalentsView",
+      "vendorId": "TalentsView",
+      "vendorDisplayName": "TalentsView",
       "displayName": "编程专用",
       "apiBase": "https://...",
       "apiKey": "sk-****",
@@ -278,7 +284,7 @@ Normal create request:
 {
   "scope": "user",
   "scopeId": "u1",
-  "vendor": "TalentsView",
+  "vendorId": "TalentsView",
   "displayName": "编程专用",
   "apiKey": "...",
   "models": [
@@ -296,7 +302,7 @@ Response:
 }
 ```
 
-`POST /api/providers` should reject vendors not in
+`POST /api/providers` should reject `vendorId` values not in
 `FASTCLAW_PROVIDER_VENDORS`.
 
 `PUT /api/providers/{id}` updates:
@@ -311,7 +317,7 @@ models
 ```
 
 `PUT` must not change `profileId`. First phase should not allow changing
-`vendor`.
+`vendorId`.
 
 ## Runtime Model References
 
@@ -407,7 +413,7 @@ fastclaw provider migrate-profiles --apply
 
 The migration has two jobs:
 
-1. Convert provider rows to the new `vendor/profileId/displayName` format.
+1. Convert provider rows to the new `vendorId/profileId/displayName` format.
 2. Rewrite explicit model refs in `agents.defaults.data.model`.
 
 ### Provider Row Migration
@@ -426,10 +432,10 @@ mistral -> Mistral
 otherwise -> Custom
 ```
 
-Build one deterministic mapping per `(oldName, inferredVendor)`:
+Build one deterministic mapping per `(oldName, inferredVendorID)`:
 
 ```text
-targetProfileId = slug(vendor) + "_legacy_" + slug(oldName)
+targetProfileId = slug(vendorId) + "_legacy_" + slug(oldName)
 ```
 
 Examples:
@@ -447,7 +453,7 @@ talentsview_legacy_talentsview_a13f
 ```
 
 The mapping must be planned globally before any writes. Every scope row with
-the same `(oldName, inferredVendor)` must get the same `targetProfileId`, so
+the same `(oldName, inferredVendorID)` must get the same `targetProfileId`, so
 the old override chain remains intact.
 
 After migration, a provider row should look like:
@@ -459,7 +465,7 @@ name = talentsview_legacy_talentsview
 
 ```json
 {
-  "vendor": "TalentsView",
+  "vendorId": "TalentsView",
   "profileId": "talentsview_legacy_talentsview",
   "displayName": "TalentsView",
   "apiKey": "...",
@@ -501,7 +507,7 @@ ark-code-latest
 The dry-run output must include:
 
 - Provider rows to migrate.
-- `(oldName, vendor) -> targetProfileId` mappings.
+- `(oldName, vendorId) -> targetProfileId` mappings.
 - Model refs to rewrite.
 - Bare models skipped.
 - Conflicts requiring hash suffixes.
@@ -513,16 +519,16 @@ After migration, runtime and API code should not silently infer old fields.
 
 Invalid provider row conditions:
 
-- Missing `vendor`.
+- Missing `vendorId`.
 - Missing `profileId`.
 - `profileId != configs.name`.
 - Missing `displayName`.
-- Unknown vendor not present in the registry.
+- Unknown `vendorId` not present in the registry.
 
 Handlers and runtime loaders should return a clear error:
 
 ```text
-provider config is missing vendor/profileId; run provider profile migration
+provider config is missing vendorId/profileId; run provider profile migration
 ```
 
 This is intentional. It exposes missed migration data instead of hiding it
@@ -531,6 +537,8 @@ behind compatibility behavior.
 ## UI Behavior
 
 Users see vendor and profile display names, not internal migration details.
+Vendor display text comes from the vendor registry. Profile display text comes
+from `ProviderConfig.DisplayName`.
 
 Create flow:
 
@@ -547,7 +555,7 @@ Users do not enter `profileId`.
 If display name is empty:
 
 ```text
-DisplayName = Vendor
+DisplayName = vendor display name
 ```
 
 If there are existing profiles for that vendor in the same scope, UI may suggest:
@@ -601,7 +609,7 @@ Update:
 
 - Masked API key sentinel preserves the existing secret.
 - `profileId` changes are rejected.
-- Vendor changes are rejected in the first phase.
+- `vendorId` changes are rejected in the first phase.
 - `models` remains a full replacement, including empty arrays.
 
 Migration:
@@ -616,9 +624,9 @@ Migration:
 Unit tests:
 
 - Vendor registry returns TalentsView defaults and `USERID` header.
-- `ApplyProviderDefaults` uses `Vendor`, not provider key.
+- `ApplyProviderDefaults` uses `VendorID`, not provider key.
 - `NewProviderForConfig` applies TalentsView workcode header for
-  `vendor=TalentsView` with random profile IDs.
+  `vendorId=TalentsView` with random profile IDs.
 - Profile ID generation produces slugged vendor prefix and retries collisions.
 - Provider row validation rejects missing or mismatched `profileId`.
 
@@ -638,8 +646,8 @@ Runtime tests:
 
 API tests:
 
-- `GET /api/providers` returns `name`, `profileId`, `vendor`, and
-  `displayName`.
+- `GET /api/providers` returns `name`, `profileId`, `vendorId`,
+  `vendorDisplayName`, and `displayName`.
 - `POST /api/providers` generates profile ID when `name` is omitted.
 - `POST /api/providers` rejects a vendor outside `FASTCLAW_PROVIDER_VENDORS`.
 - `PUT /api/providers/{id}` rejects `profileId` changes.
@@ -677,4 +685,3 @@ UI validation:
 9. Verify provider list.
 10. Verify agent model settings.
 11. Run a TalentsView chat and confirm provider request succeeds.
-
