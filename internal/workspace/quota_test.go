@@ -75,7 +75,8 @@ func TestQuotaGuardedStoreRejectsPredictedOverHardLimit(t *testing.T) {
 		Name:    store.WorkspaceQuotaSettingsName,
 		Enabled: true,
 		Data: map[string]any{
-			"enabled": true,
+			"hardLimitBytes":  100,
+			"enforcementMode": store.WorkspaceFSQuotaModeBlock,
 		},
 	}); err != nil {
 		t.Fatalf("enable quota settings: %v", err)
@@ -125,7 +126,8 @@ func TestQuotaGuardedStoreMonitorModeAllowsAndUpdatesState(t *testing.T) {
 		Name:    store.WorkspaceQuotaSettingsName,
 		Enabled: true,
 		Data: map[string]any{
-			"enabled": true,
+			"hardLimitBytes":  100,
+			"enforcementMode": store.WorkspaceFSQuotaModeMonitor,
 		},
 	}); err != nil {
 		t.Fatalf("enable quota settings: %v", err)

@@ -10,26 +10,21 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
 import { useLocale } from "@/i18n";
 import { fmtBytes } from "./workspace-usage-cards";
 
 export function WorkspaceQuotaGlobalSettings({
-  enabled,
   hardGiB,
   mode,
   saving,
-  onEnabledChange,
   onHardGiBChange,
   onModeChange,
   onSave,
   preview,
 }: {
-  enabled: boolean;
   hardGiB: string;
   mode: "off" | "monitor" | "block";
   saving: boolean;
-  onEnabledChange: (checked: boolean) => void;
   onHardGiBChange: (value: string) => void;
   onModeChange: (value: "off" | "monitor" | "block") => void;
   onSave: () => void;
@@ -39,36 +34,17 @@ export function WorkspaceQuotaGlobalSettings({
 
   return (
     <>
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div>
-          <h3 className="text-sm font-medium">
-            {t("admin.workspaceUsage.quotaPolicyTitle")}
-          </h3>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {t("admin.workspaceUsage.quotaPolicySubtitle")}
-          </p>
-        </div>
-        <div className="flex items-center gap-3 rounded-lg border px-3 py-2">
-          <div className="min-w-0">
-            <div className="text-sm font-medium">
-              {t("admin.workspaceUsage.globalQuotaSwitch")}
-            </div>
-            <div className="text-xs text-muted-foreground">
-              {enabled
-                ? t("admin.workspaceUsage.globalQuotaEnabled")
-                : t("admin.workspaceUsage.globalQuotaDisabled")}
-            </div>
-          </div>
-          <Switch
-            checked={enabled}
-            onCheckedChange={onEnabledChange}
-            disabled={saving}
-          />
-        </div>
+      <div>
+        <h3 className="text-sm font-medium">
+          {t("admin.workspaceUsage.quotaPolicyTitle")}
+        </h3>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {t("admin.workspaceUsage.quotaPolicySubtitle")}
+        </p>
       </div>
 
-      <div className="grid gap-4 rounded-lg border p-4 lg:grid-cols-[1fr_220px_auto]">
-        <div className="grid gap-2">
+      <div className="grid gap-4 rounded-lg border p-4 md:grid-cols-[minmax(0,1fr)_220px_auto]">
+        <div className="grid gap-2 content-start">
           <Label htmlFor="workspace-global-hard-limit">
             {t("admin.workspaceUsage.hardLimitGiB")}
           </Label>
@@ -82,7 +58,7 @@ export function WorkspaceQuotaGlobalSettings({
             {preview === null ? "-" : fmtBytes(preview)}
           </p>
         </div>
-        <div className="grid gap-2">
+        <div className="grid gap-2 content-start">
           <Label>{t("admin.workspaceUsage.enforcementMode")}</Label>
           <Select
             value={mode}
@@ -103,9 +79,13 @@ export function WorkspaceQuotaGlobalSettings({
               </SelectItem>
             </SelectContent>
           </Select>
+          <div aria-hidden className="invisible text-xs">
+            placeholder
+          </div>
         </div>
-        <div className="flex items-end">
-          <Button onClick={onSave} disabled={saving}>
+        <div className="grid gap-2 content-start">
+          <div className="h-5" />
+          <Button onClick={onSave} disabled={saving} className="md:min-w-20">
             {t("common.save")}
           </Button>
         </div>

@@ -13,13 +13,11 @@ import (
 )
 
 type workspaceQuotaSettingsReq struct {
-	Enabled         bool   `json:"enabled"`
 	HardLimitBytes  int64  `json:"hardLimitBytes"`
 	EnforcementMode string `json:"enforcementMode"`
 }
 
 type workspaceQuotaSettingsResp struct {
-	Enabled         bool   `json:"enabled"`
 	HardLimitBytes  int64  `json:"hardLimitBytes"`
 	EnforcementMode string `json:"enforcementMode"`
 }
@@ -121,6 +119,7 @@ func (s *Server) handleListWorkspaceUsageQuotaUsers(w http.ResponseWriter, r *ht
 			"email":               user.Email,
 			"hardLimitBytes":      effectiveQuotaHardLimit(settings, quota),
 			"enforcementMode":     effectiveQuotaMode(settings, quota),
+			"hasOverride":         quota.HasOverride,
 			"userHardLimitBytes":  quota.HardLimitBytes,
 			"userEnforcementMode": quota.EnforcementMode,
 			"quotaState":          quota.State,
@@ -189,6 +188,7 @@ func (s *Server) handleListWorkspaceUsageAgentSessions(w http.ResponseWriter, r 
 type workspaceUsageQuotaReq struct {
 	HardLimitBytes  int64  `json:"hardLimitBytes"`
 	EnforcementMode string `json:"enforcementMode"`
+	HasOverride     *bool  `json:"hasOverride,omitempty"`
 }
 
 func (s *Server) handlePutWorkspaceUsageUserQuota(w http.ResponseWriter, r *http.Request) {
@@ -210,7 +210,11 @@ func (s *Server) handlePutWorkspaceUsageUserQuota(w http.ResponseWriter, r *http
 		UserID:          r.PathValue("userId"),
 		HardLimitBytes:  req.HardLimitBytes,
 		EnforcementMode: req.EnforcementMode,
+		HasOverride:     true,
 		UpdatedBy:       ident.UserID,
+	}
+	if req.HasOverride != nil {
+		quota.HasOverride = *req.HasOverride
 	}
 	if err := s.workspaceUsage.SetWorkspaceFSUserQuota(r.Context(), quota); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
@@ -248,7 +252,6 @@ func (s *Server) handlePutWorkspaceUsageSettings(w http.ResponseWriter, r *http.
 		Name:    store.WorkspaceQuotaSettingsName,
 		Enabled: true,
 		Data: map[string]any{
-			"enabled":         req.Enabled,
 			"hardLimitBytes":  req.HardLimitBytes,
 			"enforcementMode": req.EnforcementMode,
 		},
@@ -258,7 +261,6 @@ func (s *Server) handlePutWorkspaceUsageSettings(w http.ResponseWriter, r *http.
 		return
 	}
 	jsonResponse(w, http.StatusOK, workspaceQuotaSettingsResp{
-		Enabled:         req.Enabled,
 		HardLimitBytes:  req.HardLimitBytes,
 		EnforcementMode: req.EnforcementMode,
 	})
@@ -266,7 +268,7 @@ func (s *Server) handlePutWorkspaceUsageSettings(w http.ResponseWriter, r *http.
 
 func (s *Server) loadWorkspaceQuotaSettings(ctx context.Context) (workspaceQuotaSettingsResp, error) {
 	if s.dataStore == nil {
-		return workspaceQuotaSettingsResp{Enabled: false}, nil
+		return workspaceQuotaSettingsResp{}, nil
 	}
 	settings, err := s.workspaceUsage.GetWorkspaceFSQuotaSettings(ctx)
 	if err != nil {
@@ -279,7 +281,7 @@ func effectiveQuotaMode(settings workspaceQuotaSettingsResp, quota *store.Worksp
 	if quota == nil {
 		return settings.EnforcementMode
 	}
-	if quota.EnforcementMode != "" && quota.EnforcementMode != store.WorkspaceFSQuotaModeOff {
+	if quota.HasOverride {
 		return quota.EnforcementMode
 	}
 	return settings.EnforcementMode
@@ -289,7 +291,7 @@ func effectiveQuotaHardLimit(settings workspaceQuotaSettingsResp, quota *store.W
 	if quota == nil {
 		return settings.HardLimitBytes
 	}
-	if quota.HardLimitBytes > 0 {
+	if quota.HasOverride {
 		return quota.HardLimitBytes
 	}
 	return settings.HardLimitBytes

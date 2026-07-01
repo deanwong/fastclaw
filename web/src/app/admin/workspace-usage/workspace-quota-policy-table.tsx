@@ -74,7 +74,7 @@ export function WorkspaceQuotaPolicyTable({
                   {row.quotaState || row.quotaStatus || "ok"}
                 </div>
                 <div className="text-muted-foreground">
-                  {row.userHardLimitBytes && row.userHardLimitBytes > 0
+                  {row.hasOverride
                     ? t("admin.workspaceUsage.userOverride")
                     : t("admin.workspaceUsage.globalDefault")}
                 </div>

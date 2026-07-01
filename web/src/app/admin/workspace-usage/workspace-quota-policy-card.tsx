@@ -18,15 +18,16 @@ import { WorkspaceQuotaPolicyTable } from "./workspace-quota-policy-table";
 const GIB = 1024 * 1024 * 1024;
 
 export function WorkspaceQuotaPolicyCard({
+  reloadToken,
   onEdit,
 }: {
+  reloadToken: number;
   onEdit: (row: WorkspaceQuotaUserRow) => void;
 }) {
   const { t } = useLocale();
   const [items, setItems] = useState<WorkspaceQuotaUserRow[]>([]);
   const [query, setQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
-  const [enabled, setEnabled] = useState(false);
   const [globalHardGiB, setGlobalHardGiB] = useState("0");
   const [globalMode, setGlobalMode] = useState<"off" | "monitor" | "block">(
     "off",
@@ -39,7 +40,7 @@ export function WorkspaceQuotaPolicyCard({
 
   useEffect(() => {
     void load(appliedQuery, offset);
-  }, [appliedQuery, offset]);
+  }, [appliedQuery, offset, reloadToken]);
 
   async function load(nextQuery: string, nextOffset: number) {
     setLoading(true);
@@ -52,7 +53,6 @@ export function WorkspaceQuotaPolicyCard({
           offset: nextOffset,
         }),
       ]);
-      setEnabled(settings.enabled);
       setGlobalHardGiB(bytesToGiBInput(settings.hardLimitBytes || 0));
       setGlobalMode(normalizeMode(settings.enforcementMode));
       setItems(data.items);
@@ -62,34 +62,15 @@ export function WorkspaceQuotaPolicyCard({
     }
   }
 
-  async function toggleEnabled(next: boolean) {
-    const hardLimitBytes = parseGiB(globalHardGiB);
-    if (hardLimitBytes === null) return;
-    setSaving(true);
-    try {
-      const settings = await adminUpdateWorkspaceQuotaSettings({
-        enabled: next,
-        hardLimitBytes,
-        enforcementMode: globalMode,
-      });
-      setEnabled(settings.enabled);
-      await load(appliedQuery, offset);
-    } finally {
-      setSaving(false);
-    }
-  }
-
   async function saveGlobalPolicy() {
     const hardLimitBytes = parseGiB(globalHardGiB);
     if (hardLimitBytes === null) return;
     setSaving(true);
     try {
       const settings = await adminUpdateWorkspaceQuotaSettings({
-        enabled,
         hardLimitBytes,
         enforcementMode: globalMode,
       });
-      setEnabled(settings.enabled);
       setGlobalHardGiB(bytesToGiBInput(settings.hardLimitBytes || 0));
       setGlobalMode(normalizeMode(settings.enforcementMode));
       await load(appliedQuery, offset);
@@ -105,11 +86,9 @@ export function WorkspaceQuotaPolicyCard({
     <Card>
       <CardContent className="space-y-4">
         <WorkspaceQuotaGlobalSettings
-          enabled={enabled}
           hardGiB={globalHardGiB}
           mode={globalMode}
           saving={saving}
-          onEnabledChange={(checked) => void toggleEnabled(checked)}
           onHardGiBChange={setGlobalHardGiB}
           onModeChange={setGlobalMode}
           onSave={() => void saveGlobalPolicy()}

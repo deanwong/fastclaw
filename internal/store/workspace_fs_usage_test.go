@@ -155,8 +155,122 @@ func TestWorkspaceFSUserQuotaMissingDefaultsUnlimited(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetWorkspaceFSUserQuota missing: %v", err)
 	}
-	if quota.UserID != "missing-user" || quota.EnforcementMode != WorkspaceFSQuotaModeOff || quota.State != WorkspaceFSQuotaStateOK {
+	if quota.UserID != "missing-user" || quota.HasOverride || quota.EnforcementMode != WorkspaceFSQuotaModeOff || quota.State != WorkspaceFSQuotaStateOK {
 		t.Fatalf("quota = %+v, want unlimited default", quota)
+	}
+}
+
+func TestWorkspaceFSUserQuotaGlobalPolicyAppliesWithoutOverride(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	if err := db.SaveConfig(ctx, &ConfigRecord{
+		Kind:    KindSetting,
+		Name:    WorkspaceQuotaSettingsName,
+		Enabled: true,
+		Data: map[string]any{
+			"hardLimitBytes":  int64(100),
+			"enforcementMode": WorkspaceFSQuotaModeBlock,
+		},
+	}); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	if err := db.UpsertWorkspaceFSSessionUsage(ctx, &WorkspaceFSSessionUsage{
+		UserID:       "u-global",
+		AgentID:      "agt",
+		SessionID:    "s-1",
+		State:        WorkspaceFSUsageHot,
+		HotSizeBytes: 120,
+		ScannedAt:    now,
+		LastSeenAt:   now,
+	}); err != nil {
+		t.Fatalf("upsert usage: %v", err)
+	}
+	quota, err := db.EvaluateWorkspaceFSUserQuota(ctx, "u-global")
+	if err != nil {
+		t.Fatalf("evaluate quota: %v", err)
+	}
+	if quota.State != WorkspaceFSQuotaStateBlocked || quota.HasOverride {
+		t.Fatalf("quota = %+v, want blocked inherited policy without override", quota)
+	}
+}
+
+func TestWorkspaceFSUserQuotaExplicitOffOverrideWinsOverGlobal(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	if err := db.SaveConfig(ctx, &ConfigRecord{
+		Kind:    KindSetting,
+		Name:    WorkspaceQuotaSettingsName,
+		Enabled: true,
+		Data: map[string]any{
+			"hardLimitBytes":  int64(100),
+			"enforcementMode": WorkspaceFSQuotaModeBlock,
+		},
+	}); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	if err := db.UpsertWorkspaceFSSessionUsage(ctx, &WorkspaceFSSessionUsage{
+		UserID:       "u-override-off",
+		AgentID:      "agt",
+		SessionID:    "s-1",
+		State:        WorkspaceFSUsageHot,
+		HotSizeBytes: 120,
+		ScannedAt:    now,
+		LastSeenAt:   now,
+	}); err != nil {
+		t.Fatalf("upsert usage: %v", err)
+	}
+	if err := db.SetWorkspaceFSUserQuota(ctx, &WorkspaceFSUserQuota{
+		UserID:          "u-override-off",
+		HardLimitBytes:  0,
+		EnforcementMode: WorkspaceFSQuotaModeOff,
+		HasOverride:     true,
+		UpdatedBy:       "admin",
+	}); err != nil {
+		t.Fatalf("set override off: %v", err)
+	}
+	quota, err := db.EvaluateWorkspaceFSUserQuota(ctx, "u-override-off")
+	if err != nil {
+		t.Fatalf("evaluate quota: %v", err)
+	}
+	if !quota.HasOverride || quota.State != WorkspaceFSQuotaStateOK {
+		t.Fatalf("quota = %+v, want explicit off override to remain ok", quota)
+	}
+}
+
+func TestWorkspaceFSUserQuotaCanClearOverride(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+	ctx := context.Background()
+
+	if err := db.SetWorkspaceFSUserQuota(ctx, &WorkspaceFSUserQuota{
+		UserID:          "u-clear",
+		HardLimitBytes:  128,
+		EnforcementMode: WorkspaceFSQuotaModeBlock,
+		UpdatedBy:       "admin",
+	}); err != nil {
+		t.Fatalf("set override: %v", err)
+	}
+	if err := db.SetWorkspaceFSUserQuota(ctx, &WorkspaceFSUserQuota{
+		UserID:          "u-clear",
+		HardLimitBytes:  0,
+		EnforcementMode: WorkspaceFSQuotaModeOff,
+		HasOverride:     false,
+		UpdatedBy:       "admin",
+	}); err != nil {
+		t.Fatalf("clear override: %v", err)
+	}
+	quota, err := db.GetWorkspaceFSUserQuota(ctx, "u-clear")
+	if err != nil {
+		t.Fatalf("get quota: %v", err)
+	}
+	if quota.HasOverride || quota.HardLimitBytes != 0 || quota.EnforcementMode != WorkspaceFSQuotaModeOff {
+		t.Fatalf("quota = %+v, want cleared override", quota)
 	}
 }
 

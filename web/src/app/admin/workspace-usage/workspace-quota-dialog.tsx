@@ -81,6 +81,30 @@ export function WorkspaceQuotaDialog({
       await adminUpdateWorkspaceUserQuota(row.key, {
         hardLimitBytes: hard,
         enforcementMode: mode,
+        hasOverride: true,
+      });
+      await onSaved();
+      onOpenChange(false);
+    } catch (e) {
+      setError(
+        e instanceof Error
+          ? e.message
+          : t("admin.workspaceUsage.quotaSaveFailed"),
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function clearOverride() {
+    if (!row) return;
+    setSaving(true);
+    setError("");
+    try {
+      await adminUpdateWorkspaceUserQuota(row.key, {
+        hardLimitBytes: 0,
+        enforcementMode: "off",
+        hasOverride: false,
       });
       await onSaved();
       onOpenChange(false);
@@ -144,6 +168,13 @@ export function WorkspaceQuotaDialog({
           {error && <p className="text-sm text-destructive">{error}</p>}
         </div>
         <DialogFooter>
+          <Button
+            variant="ghost"
+            onClick={() => void clearOverride()}
+            disabled={saving || !row}
+          >
+            {t("admin.workspaceUsage.clearQuotaOverride")}
+          </Button>
           <Button
             variant="outline"
             onClick={() => onOpenChange(false)}

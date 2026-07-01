@@ -86,7 +86,6 @@ export interface WorkspaceUserQuota {
 }
 
 export interface WorkspaceQuotaSettings {
-  enabled: boolean;
   hardLimitBytes: number;
   enforcementMode: "off" | "monitor" | "block" | string;
 }
@@ -103,6 +102,7 @@ export interface WorkspaceQuotaUserRow {
   scannedAt?: string;
   hardLimitBytes: number;
   enforcementMode: "off" | "monitor" | "block" | string;
+  hasOverride?: boolean;
   userHardLimitBytes?: number;
   userEnforcementMode?: "off" | "monitor" | "block" | string;
   quotaState: string;
@@ -157,6 +157,7 @@ export async function adminUpdateWorkspaceUserQuota(
   req: {
     hardLimitBytes: number;
     enforcementMode: string;
+    hasOverride?: boolean;
   },
 ): Promise<{ ok: boolean; quota: WorkspaceUserQuota }> {
   const res = await apiFetch(

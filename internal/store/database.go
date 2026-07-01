@@ -183,6 +183,7 @@ func (d *DBStore) migrateWorkspaceFSQuotaHardLimit(ctx context.Context) error {
 	}{
 		{"hard_limit_bytes", "BIGINT NOT NULL DEFAULT 0"},
 		{"enforcement_mode", "TEXT NOT NULL DEFAULT 'off'"},
+		{"has_override", "BOOLEAN NOT NULL DEFAULT FALSE"},
 		{"state", "TEXT NOT NULL DEFAULT 'ok'"},
 		{"last_evaluated_bytes", "BIGINT NOT NULL DEFAULT 0"},
 		{"last_evaluated_at", "TIMESTAMP"},
@@ -1839,6 +1840,7 @@ func (d *DBStore) migrationSQL() []string {
 			soft_limit_bytes BIGINT NOT NULL,
 			hard_limit_bytes BIGINT NOT NULL DEFAULT 0,
 			enforcement_mode TEXT NOT NULL DEFAULT 'off',
+			has_override BOOLEAN NOT NULL DEFAULT FALSE,
 			state TEXT NOT NULL DEFAULT 'ok',
 			last_evaluated_bytes BIGINT NOT NULL DEFAULT 0,
 			last_evaluated_at TIMESTAMP,

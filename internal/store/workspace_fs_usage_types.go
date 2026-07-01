@@ -79,6 +79,7 @@ type WorkspaceFSSessionUsageQuery struct {
 
 type WorkspaceFSUserQuota struct {
 	UserID             string     `json:"userId"`
+	HasOverride        bool       `json:"hasOverride"`
 	HardLimitBytes     int64      `json:"hardLimitBytes"`
 	EnforcementMode    string     `json:"enforcementMode"`
 	State              string     `json:"state"`
@@ -91,9 +92,25 @@ type WorkspaceFSUserQuota struct {
 }
 
 type WorkspaceFSQuotaSettings struct {
-	Enabled         bool   `json:"enabled"`
 	HardLimitBytes  int64  `json:"hardLimitBytes"`
 	EnforcementMode string `json:"enforcementMode"`
+}
+
+func EffectiveWorkspaceFSQuota(settings WorkspaceFSQuotaSettings, quota *WorkspaceFSUserQuota) WorkspaceFSQuotaSettings {
+	effective := WorkspaceFSQuotaSettings{
+		HardLimitBytes:  settings.HardLimitBytes,
+		EnforcementMode: normalizeWorkspaceFSQuotaMode(settings.EnforcementMode),
+	}
+	if quota != nil && quota.HasOverride {
+		effective.HardLimitBytes = quota.HardLimitBytes
+		effective.EnforcementMode = normalizeWorkspaceFSQuotaMode(quota.EnforcementMode)
+	}
+	return effective
+}
+
+func WorkspaceFSQuotaActive(settings WorkspaceFSQuotaSettings, quota *WorkspaceFSUserQuota) bool {
+	effective := EffectiveWorkspaceFSQuota(settings, quota)
+	return effective.HardLimitBytes > 0 && effective.EnforcementMode != WorkspaceFSQuotaModeOff
 }
 
 type WorkspaceFSUsageStore interface {

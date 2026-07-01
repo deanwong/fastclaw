@@ -661,6 +661,7 @@ export const en = {
       modeOff: "Off",
       modeMonitor: "Monitor only",
       modeBlock: "Block writes",
+      clearQuotaOverride: "Clear user override",
       quotaInvalid: "Enter a number greater than or equal to 0",
       quotaSaveFailed: "Failed to save user workspace quota",
       savingQuota: "Saving...",

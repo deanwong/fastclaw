@@ -74,24 +74,23 @@ func (s *quotaGuardedStore) checkPut(ctx context.Context, subject QuotaSubject, 
 	if err != nil {
 		return fmt.Errorf("workspace quota settings lookup: %w", err)
 	}
-	if !settings.Enabled {
-		return nil
-	}
 	quota, err := s.quota.GetWorkspaceFSUserQuota(ctx, subject.UserID)
 	if err != nil {
 		return fmt.Errorf("workspace quota lookup: %w", err)
 	}
-	if quota.EnforcementMode == store.WorkspaceFSQuotaModeBlock && quota.State == store.WorkspaceFSQuotaStateBlocked {
-		return fmt.Errorf("%w: workspace quota exceeded; delete or archive files, or contact an admin", ErrQuotaExceeded)
-	}
-	if quota.HardLimitBytes <= 0 || quota.EnforcementMode == store.WorkspaceFSQuotaModeOff {
+	effective := store.EffectiveWorkspaceFSQuota(settings, quota)
+	if !store.WorkspaceFSQuotaActive(settings, quota) {
 		return nil
+	}
+	if effective.EnforcementMode == store.WorkspaceFSQuotaModeBlock && quota.State == store.WorkspaceFSQuotaStateBlocked {
+		return fmt.Errorf("%w: workspace quota exceeded; delete or archive files, or contact an admin", ErrQuotaExceeded)
 	}
 	evaluated, err := s.quota.EvaluateWorkspaceFSUserQuota(ctx, subject.UserID)
 	if err != nil {
 		return fmt.Errorf("workspace quota evaluate: %w", err)
 	}
-	if evaluated.EnforcementMode == store.WorkspaceFSQuotaModeBlock && evaluated.State == store.WorkspaceFSQuotaStateBlocked {
+	effective = store.EffectiveWorkspaceFSQuota(settings, evaluated)
+	if effective.EnforcementMode == store.WorkspaceFSQuotaModeBlock && evaluated.State == store.WorkspaceFSQuotaStateBlocked {
 		return fmt.Errorf("%w: workspace quota exceeded; delete or archive files, or contact an admin", ErrQuotaExceeded)
 	}
 	if size < 0 {
@@ -105,19 +104,19 @@ func (s *quotaGuardedStore) checkPut(ctx context.Context, subject QuotaSubject, 
 		}
 	}
 	predicted := evaluated.LastEvaluatedBytes + delta
-	if predicted < evaluated.HardLimitBytes {
+	if predicted < effective.HardLimitBytes {
 		return nil
 	}
 	state, reason := store.WorkspaceFSQuotaEvaluationState(
-		evaluated.HardLimitBytes,
-		evaluated.EnforcementMode,
+		effective.HardLimitBytes,
+		effective.EnforcementMode,
 		predicted,
 	)
 	if err := s.quota.SetWorkspaceFSUserQuotaState(ctx, subject.UserID, state, predicted, reason); err != nil {
 		return fmt.Errorf("workspace quota state update: %w", err)
 	}
 	decision := "monitor_allowed"
-	if evaluated.EnforcementMode == store.WorkspaceFSQuotaModeBlock {
+	if effective.EnforcementMode == store.WorkspaceFSQuotaModeBlock {
 		decision = "block_rejected"
 	}
 	logx.Warn(ctx, "workspace quota put would exceed",
@@ -129,11 +128,11 @@ func (s *quotaGuardedStore) checkPut(ctx context.Context, subject QuotaSubject, 
 		"size", size,
 		"delta", delta,
 		"predicted_bytes", predicted,
-		"hard_limit_bytes", evaluated.HardLimitBytes,
-		"mode", evaluated.EnforcementMode,
+		"hard_limit_bytes", effective.HardLimitBytes,
+		"mode", effective.EnforcementMode,
 		"decision", decision,
 	)
-	if evaluated.EnforcementMode == store.WorkspaceFSQuotaModeBlock {
+	if effective.EnforcementMode == store.WorkspaceFSQuotaModeBlock {
 		return fmt.Errorf("%w: workspace quota exceeded; delete or archive files, or contact an admin", ErrQuotaExceeded)
 	}
 	return nil

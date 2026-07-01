@@ -629,6 +629,7 @@ export const zhCN: Messages = {
       modeOff: "关闭",
       modeMonitor: "仅监控",
       modeBlock: "阻断写入",
+      clearQuotaOverride: "清空用户覆盖",
       quotaInvalid: "请输入大于或等于 0 的数字",
       quotaSaveFailed: "保存用户空间额度失败",
       savingQuota: "保存中...",

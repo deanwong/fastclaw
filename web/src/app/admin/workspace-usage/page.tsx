@@ -28,6 +28,7 @@ export default function AdminWorkspaceUsagePage() {
   const [userNames, setUserNames] = useState<Record<string, string>>({});
   const [agentNames, setAgentNames] = useState<Record<string, string>>({});
   const [editingUser, setEditingUser] = useState<EditableQuotaRow | null>(null);
+  const [quotaReloadToken, setQuotaReloadToken] = useState(0);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -129,6 +130,7 @@ export default function AdminWorkspaceUsagePage() {
         </TabsContent>
         <TabsContent value="quota">
           <WorkspaceQuotaPolicyCard
+            reloadToken={quotaReloadToken}
             onEdit={(row) =>
               setEditingUser({
                 key: row.userId,
@@ -157,7 +159,10 @@ export default function AdminWorkspaceUsagePage() {
         onOpenChange={(open) => {
           if (!open) setEditingUser(null);
         }}
-        onSaved={load}
+        onSaved={async () => {
+          setQuotaReloadToken((v) => v + 1);
+          await load();
+        }}
       />
     </div>
   );
