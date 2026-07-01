@@ -78,6 +78,55 @@ func TestAgentFileHandlersUseStoreWithoutFileService(t *testing.T) {
 	}
 }
 
+func TestAgentFilesZipCanFilterDisplayedDirectory(t *testing.T) {
+	ctx := context.Background()
+	s, st := newWorkspaceScopeTestServer(t, ctx)
+
+	const (
+		ownerID = "u-owner"
+		agentID = "agt-owner"
+		session = "s-store"
+	)
+	saveWorkspaceScopeAgent(t, ctx, st, agentID, ownerID)
+	ws := newMemoryWorkspaceStore()
+	s.SetWorkspace(&workspace.WorkspaceRuntime{Store: ws, Backend: memoryWorkspaceBackend{store: ws}})
+	putMemoryWorkspaceObject(t, ctx, ws, agentID, "", session, "docs/a.txt", "a")
+	putMemoryWorkspaceObject(t, ctx, ws, agentID, "", session, "docs/nested/b.txt", "b")
+	putMemoryWorkspaceObject(t, ctx, ws, agentID, "", session, "root.txt", "root")
+
+	req := workspaceScopeRequest(session, ownerID)
+	req.URL.RawQuery = req.URL.Query().Encode() + "&path=docs"
+	req.SetPathValue("id", agentID)
+	rr := httptest.NewRecorder()
+	s.handleAgentFilesZip(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("zip status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	if got := rr.Header().Get("Content-Disposition"); !strings.Contains(got, `filename="agt-owner-s-store-docs.zip"`) {
+		t.Fatalf("Content-Disposition = %q, want docs archive name", got)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(rr.Body.Bytes()), int64(rr.Body.Len()))
+	if err != nil {
+		t.Fatalf("read zip: %v", err)
+	}
+	names := make(map[string]bool)
+	for _, f := range zr.File {
+		names[f.Name] = true
+	}
+	want := []string{
+		"agt-owner-s-store-docs/docs/a.txt",
+		"agt-owner-s-store-docs/docs/nested/b.txt",
+	}
+	for _, name := range want {
+		if !names[name] {
+			t.Fatalf("zip missing %s; names=%v", name, names)
+		}
+	}
+	if names["agt-owner-s-store-docs/root.txt"] {
+		t.Fatalf("zip included root.txt; names=%v", names)
+	}
+}
+
 func TestHandleAgentFileServesEscapedSlashPathThroughMux(t *testing.T) {
 	ctx := context.Background()
 	s, st := newWorkspaceScopeTestServer(t, ctx)

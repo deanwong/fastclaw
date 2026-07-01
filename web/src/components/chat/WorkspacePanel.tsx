@@ -1,10 +1,10 @@
 "use client";
 
 import { useState, useEffect, useMemo, useCallback } from "react";
-import { Download, X, FolderSearch, RefreshCw, ChevronDown, ChevronRight, Folder } from "lucide-react";
-import { fileUrl, listAgentFiles, revealAgentWorkspace, getMe } from "@/lib/api";
+import { Download, X, RefreshCw, ChevronDown, ChevronRight, Folder } from "lucide-react";
+import { fileUrl, listAgentFiles } from "@/lib/api";
 import type { WorkspaceFile } from "@/lib/api";
-import type { ProducedFile, FileScope } from "@/types/chat";
+import type { ProducedFile } from "@/types/chat";
 import { shouldSurfaceWorkspaceFile } from "./utils";
 import {
   fileKind, formatBytes, zipUrl, formatRelativeTime,
@@ -28,26 +28,6 @@ export function WorkspacePanel({
   const [loading, setLoading] = useState(false);
   const [previewing, setPreviewing] = useState<ProducedFile | null>(null);
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set());
-  // Self-hosted-only "open in Finder" affordance. We learn the deploy
-  // mode from /api/me on mount; it doesn't change at runtime, so one
-  // fetch per panel instance is enough. Hosted deployments leave this
-  // null and the button never renders.
-  const [deployMode, setDeployMode] = useState<"self-hosted" | "hosted" | null>(null);
-  const [revealing, setRevealing] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    getMe()
-      .then((m) => {
-        if (cancelled) return;
-        if (m.deployMode === "self-hosted" || m.deployMode === "hosted") {
-          setDeployMode(m.deployMode);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
   const [width, setWidth] = useState<number>(() => {
     if (typeof window === "undefined") return FILES_PANEL_DEFAULT;
     const stored = Number(window.localStorage.getItem(FILES_PANEL_KEY));
@@ -84,23 +64,6 @@ export function WorkspacePanel({
       document.body.style.userSelect = "";
     };
   }, [resizing, width]);
-
-  const handleReveal = useCallback(async () => {
-    if (!agentId || (!sessionId && !projectId)) return;
-    setRevealing(true);
-    try {
-      const res = await revealAgentWorkspace(agentId, sessionId || undefined, projectId);
-      if (!res.ok) {
-        // Best-effort UX — surface the error inline rather than a
-        // toast lib we don't have. The message comes from the
-        // backend (e.g. "S3-backed store, no host path").
-        // eslint-disable-next-line no-alert
-        alert(res.error || "Could not open workspace folder");
-      }
-    } finally {
-      setRevealing(false);
-    }
-  }, [agentId, sessionId, projectId]);
 
   const refresh = useCallback(async () => {
     // Project scope (no session) is handled via projectId; chat scope
@@ -187,29 +150,43 @@ export function WorkspacePanel({
     return entries.map((entry) => {
       if (entry.kind === "dir") {
         const collapsed = collapsedDirs.has(entry.displayPath);
+        const downloadUrl = zipUrl(agentId, sessionId, projectId, entry.displayPath);
         return (
           <div key={`dir:${entry.displayPath}`}>
-            <button
-              type="button"
-              className="w-full flex items-center gap-1.5 rounded-md hover:bg-muted/40 transition-colors py-1.5 pr-3 text-left"
-              style={{ paddingLeft: `${12 + depth * 16}px` }}
-              onClick={() =>
-                setCollapsedDirs((prev) => {
-                  const next = new Set(prev);
-                  if (next.has(entry.displayPath)) next.delete(entry.displayPath);
-                  else next.add(entry.displayPath);
-                  return next;
-                })
-              }
-            >
-              {collapsed ? (
-                <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-              ) : (
-                <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-              )}
-              <Folder className="h-4 w-4 text-muted-foreground/80 shrink-0" />
-              <span className="text-sm text-foreground font-medium">{entry.name}</span>
-            </button>
+            <div className="group grid grid-cols-[minmax(0,1fr)_72px_56px_28px] items-center gap-3 rounded-md pr-3 transition-colors hover:bg-muted/40">
+              <button
+                type="button"
+                className="flex min-w-0 items-center gap-1.5 py-1.5 text-left"
+                style={{ paddingLeft: `${12 + depth * 16}px` }}
+                onClick={() =>
+                  setCollapsedDirs((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(entry.displayPath)) next.delete(entry.displayPath);
+                    else next.add(entry.displayPath);
+                    return next;
+                  })
+                }
+              >
+                {collapsed ? (
+                  <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                )}
+                <Folder className="h-4 w-4 text-muted-foreground/80 shrink-0" />
+                <span className="truncate text-sm font-medium text-foreground">{entry.name}</span>
+              </button>
+              <span aria-hidden="true" />
+              <span aria-hidden="true" />
+              <a
+                href={downloadUrl}
+                download={`${entry.name}.zip`}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground group-hover:opacity-100 focus:opacity-100"
+                title="Download folder as zip"
+                onClick={(event) => event.stopPropagation()}
+              >
+                <Download className="h-3.5 w-3.5" />
+              </a>
+            </div>
             {!collapsed && renderTreeEntries(entry.children, depth + 1)}
           </div>
         );
@@ -220,27 +197,30 @@ export function WorkspacePanel({
       return (
         <div
           key={f.path}
-          className="group grid grid-cols-[1fr_auto_auto] items-center gap-3 py-2 pr-3 hover:bg-muted/40 rounded-md transition-colors"
-          style={{ paddingLeft: `${12 + depth * 16}px` }}
+          className="group grid grid-cols-[minmax(0,1fr)_72px_56px_28px] items-center gap-3 rounded-md py-2 pr-3 transition-colors hover:bg-muted/40"
         >
           <button
             onClick={() => setPreviewing({ id: f.id || f.path, path: f.path, size: f.size })}
             className="flex items-center gap-2 min-w-0 text-left"
+            style={{ paddingLeft: `${12 + depth * 16}px` }}
             title="Open preview"
           >
             <Icon className="h-4 w-4 text-muted-foreground shrink-0" />
             <span className="text-sm text-foreground truncate">{entry.name}</span>
           </button>
-          <span className="text-[11px] text-muted-foreground/70 whitespace-nowrap">
+          <span className="text-right text-[11px] text-muted-foreground/70 whitespace-nowrap">
             {formatRelativeTime(f.modTime)}
+          </span>
+          <span className="text-right text-[11px] text-muted-foreground/70 whitespace-nowrap">
+            {formatBytes(f.size)}
           </span>
           <a
             href={downloadUrl}
             download={entry.name}
-            className="text-[11px] text-muted-foreground/70 whitespace-nowrap hover:text-foreground"
+            className="flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground group-hover:opacity-100 focus:opacity-100"
             title="Download"
           >
-            {formatBytes(f.size)}
+            <Download className="h-3.5 w-3.5" />
           </a>
         </div>
       );
@@ -269,37 +249,6 @@ export function WorkspacePanel({
             <span className="truncate">Workspace</span>
           </div>
           <div className="flex shrink-0 items-center gap-1">
-            <a
-              href={
-                files.length > 0
-                  ? zipUrl(agentId, sessionId, projectId)
-                  : undefined
-              }
-              aria-disabled={files.length === 0}
-              className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
-                files.length === 0
-                  ? "text-muted-foreground/40 pointer-events-none"
-                  : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
-              }`}
-              title="Download all as zip"
-            >
-              <Download className="h-4 w-4" />
-            </a>
-            {/* Open the workspace folder in the operator's native file
-                browser. Self-hosted only — hosted deployments don't
-                expose a meaningful "local folder" so the button is
-                hidden entirely (we learned the mode from /api/me at
-                mount). */}
-            {deployMode === "self-hosted" && (
-              <button
-                onClick={handleReveal}
-                disabled={revealing || (!sessionId && !projectId)}
-                className="flex h-8 w-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground disabled:opacity-50"
-                title="Open folder in Finder"
-              >
-                <FolderSearch className="h-4 w-4" />
-              </button>
-            )}
             <button
               onClick={refresh}
               disabled={loading}
@@ -327,10 +276,11 @@ export function WorkspacePanel({
             </p>
           ) : (
             <div className="flex flex-col">
-              <div className="grid grid-cols-[1fr_auto_auto] gap-3 px-3 py-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/70 border-b">
+              <div className="grid grid-cols-[minmax(0,1fr)_72px_56px_28px] gap-3 border-b px-3 py-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/70">
                 <span>Name</span>
-                <span>Modified</span>
-                <span>Size</span>
+                <span className="text-right">Modified</span>
+                <span className="text-right">Size</span>
+                <span className="sr-only">Download</span>
               </div>
               {renderTreeEntries(fileTree, 0)}
             </div>

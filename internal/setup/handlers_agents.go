@@ -1702,9 +1702,10 @@ func (s *Server) handleAgentFileUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleAgentFilesZip streams a zip of every workspace file for the agent
-// (or just one session when ?sessionId= is set). Files are added with
-// their session-relative path so the archive layout matches what the user
-// sees in the chat panel — no enclosing wrapper directory.
+// (or just one session when ?sessionId= is set). When ?path= is set, only
+// files at that displayed relative path, or below that directory, are
+// included. Files keep the same archive layout as the existing whole-workspace
+// download.
 func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if s.workspace == nil {
@@ -1724,6 +1725,7 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	filterPath := workspaceZipPathFilter(r.URL.Query().Get("path"))
 	archiveName := fmt.Sprintf("%s.zip", id)
 	switch view.Kind {
 	case workspace.ViewKindSession:
@@ -1736,6 +1738,9 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 		} else if view.ProjectID != "" {
 			archiveName = fmt.Sprintf("%s-%s.zip", id, view.ProjectID)
 		}
+	}
+	if filterPath != "" {
+		archiveName = strings.TrimSuffix(archiveName, ".zip") + "-" + workspaceZipArchiveSegment(filterPath) + ".zip"
 	}
 	wrapper := strings.TrimSuffix(archiveName, ".zip") + "/"
 
@@ -1751,6 +1756,11 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 		}
 		entryName := file.Path
 		if entryName == "" {
+			skipped++
+			continue
+		}
+		displayPath := strings.Trim(strings.TrimSpace(logicalPathForWorkspaceObject(view, entryName)), "/")
+		if filterPath != "" && !workspaceZipPathMatches(filterPath, displayPath, entryName) {
 			skipped++
 			continue
 		}
@@ -1785,6 +1795,62 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 	}
 	slog.Info("zip: archive sent", "agent", id, "archive", archiveName,
 		"files", len(files), "written", written, "skipped", skipped, "failed", failed)
+}
+
+func workspaceZipPathFilter(raw string) string {
+	raw = strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	if raw == "" {
+		return ""
+	}
+	parts := strings.Split(raw, "/")
+	cleaned := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			return ""
+		}
+		cleaned = append(cleaned, part)
+	}
+	return strings.Join(cleaned, "/")
+}
+
+func workspaceZipPathMatches(filterPath, displayPath, entryName string) bool {
+	return workspaceZipPathSingleMatch(filterPath, displayPath) || workspaceZipPathSingleMatch(filterPath, entryName)
+}
+
+func workspaceZipPathSingleMatch(filterPath, candidate string) bool {
+	candidate = strings.Trim(strings.TrimSpace(candidate), "/")
+	return candidate == filterPath || strings.HasPrefix(candidate, filterPath+"/")
+}
+
+func workspaceZipArchiveSegment(p string) string {
+	base := path.Base(strings.Trim(strings.TrimSpace(p), "/"))
+	if base == "." || base == "/" || base == "" {
+		return "workspace"
+	}
+	var b strings.Builder
+	for _, r := range base {
+		switch {
+		case r >= 'a' && r <= 'z':
+			b.WriteRune(r)
+		case r >= 'A' && r <= 'Z':
+			b.WriteRune(r)
+		case r >= '0' && r <= '9':
+			b.WriteRune(r)
+		case r == '-', r == '_', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-.")
+	if out == "" {
+		return "workspace"
+	}
+	return out
 }
 
 // handleAgentWorkspaceReveal opens the chatter's workspace folder in

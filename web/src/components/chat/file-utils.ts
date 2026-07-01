@@ -55,13 +55,19 @@ export function formatBytes(n?: number): string {
 // zipUrl carries NO bearer token — same cookie-auth rationale as fileUrl
 // (see lib/api): a token in the URL leaks a full API credential via Referer,
 // history, and proxy logs.
-export function zipUrl(agentId: string, sessionId: string, projectId?: string): string {
+export function zipUrl(
+  agentId: string,
+  sessionId: string,
+  projectId?: string,
+  path?: string,
+): string {
   const params = new URLSearchParams();
   // projectId wins when both are present — same precedence as the
   // backend's fileScopeForRequest, which treats projectId-without-
   // session as "whole project zip".
   if (projectId) params.set("projectId", projectId);
   else if (sessionId) params.set("sessionId", sessionId);
+  if (path) params.set("path", path);
   const qs = params.toString();
   return apiURL(`/api/agents/${agentId}/files.zip${qs ? "?" + qs : ""}`);
 }
@@ -126,4 +132,3 @@ export function formatRelativeTime(ts?: number): string {
   if (diff < 7 * 86400_000) return `${Math.floor(diff / 86400_000)}d ago`;
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
-
