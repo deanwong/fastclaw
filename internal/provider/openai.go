@@ -146,7 +146,7 @@ func toAPIMessages(msgs []Message) []json.RawMessage {
 		// to guarantee prompt cache hits (byte-identical prefix) —
 		// unless the cached message has orphan tool_calls, in which
 		// case rebuild it without them.
-		if m.Role == "assistant" && len(m.RawAssistant) > 0 && !orphanAssistant[i] {
+		if m.Role == "assistant" && validOpenAIRawAssistant(m.RawAssistant) && !orphanAssistant[i] {
 			out = append(out, m.RawAssistant)
 			continue
 		}

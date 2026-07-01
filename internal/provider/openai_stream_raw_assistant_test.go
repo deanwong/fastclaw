@@ -164,6 +164,36 @@ func TestToAPIMessagesRebuildAssistantKeepsReasoningContent(t *testing.T) {
 	}
 }
 
+func TestToAPIMessagesSkipsAnthropicThinkingRawAssistant(t *testing.T) {
+	msgs := []Message{
+		{Role: "user", Content: "hi"},
+		{
+			Role:         "assistant",
+			Content:      "hello",
+			Thinking:     "private reasoning",
+			RawAssistant: json.RawMessage(`{"signature":"sig","thinking":"private reasoning","type":"thinking"}`),
+		},
+		{Role: "user", Content: "again"},
+	}
+
+	wire := toAPIMessages(msgs)
+	if len(wire) != 3 {
+		t.Fatalf("toAPIMessages returned %d msgs, want 3", len(wire))
+	}
+	if strings.Contains(string(wire[1]), `"type":"thinking"`) {
+		t.Fatalf("Anthropic thinking block leaked into OpenAI messages:\n%s", string(wire[1]))
+	}
+	if !strings.Contains(string(wire[1]), `"role":"assistant"`) {
+		t.Fatalf("rebuilt assistant message missing role:\n%s", string(wire[1]))
+	}
+	if !strings.Contains(string(wire[1]), `"content":"hello"`) {
+		t.Fatalf("rebuilt assistant message missing content:\n%s", string(wire[1]))
+	}
+	if !strings.Contains(string(wire[1]), `"reasoning_content":"private reasoning"`) {
+		t.Fatalf("rebuilt assistant message missing reasoning_content:\n%s", string(wire[1]))
+	}
+}
+
 // Avoid an unused import on io when go vet is strict; keep one
 // reference so future edits don't break compile if io is needed.
 var _ = io.EOF
