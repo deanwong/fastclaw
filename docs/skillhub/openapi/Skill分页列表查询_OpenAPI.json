@@ -391,12 +391,12 @@
       "properties": {
         "role": {
           "type": "string",
-          "description": "角色：0-所有者, 1-使用者, 2-查看者",
-          "example": "0",
+          "description": "角色：owner-所有者, user-使用者, viewer-查看者",
+          "example": "owner",
           "enum": [
-            "0",
-            "1",
-            "2"
+            "owner",
+            "user",
+            "viewer"
           ],
           "refType": null
         },

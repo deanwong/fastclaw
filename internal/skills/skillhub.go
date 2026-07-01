@@ -69,7 +69,7 @@ type SkillHubResult struct {
 	Checksum                    string `json:"checksum,omitempty"`
 	DownloadURL                 string `json:"downloadUrl,omitempty"`
 	Status                      string `json:"status,omitempty"`
-	Permission                  any    `json:"permission,omitempty"`
+	Permission                  *SkillPermission `json:"permission,omitempty"`
 	PermissionApplicationStatus int    `json:"permissionApplicationStatus,omitempty"`
 	CreatedAt                   string `json:"createdAt,omitempty"`
 	UpdatedAt                   string `json:"updatedAt,omitempty"`
@@ -77,6 +77,13 @@ type SkillHubResult struct {
 	PublishedAt                 string `json:"publishedAt,omitempty"`
 	Type                        any    `json:"type,omitempty"`
 	Versions                    any    `json:"versions,omitempty"`
+}
+
+type SkillPermission struct {
+	Role        string `json:"role,omitempty"`
+	GrantedAt   string `json:"grantedAt,omitempty"`
+	GrantedBy   string `json:"grantedBy,omitempty"`
+	GrantedByName string `json:"grantedByName,omitempty"`
 }
 
 type skillHubAPIResponse[T any] struct {
@@ -246,6 +253,13 @@ func skillHubBaseURL() string {
 		return v
 	}
 	return defaultSkillHubBaseURL
+}
+
+func SkillHubPermissionRequestURL() string {
+	if v := strings.TrimSpace(config.LoadEnv().LLM.SkillHubPermissionRequestURL); v != "" {
+		return v
+	}
+	return ""
 }
 
 func newSkillHubJSONRequest(ctx context.Context, method, relPath string, q url.Values, body any, workcode string) (*http.Request, error) {

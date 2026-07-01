@@ -207,6 +207,7 @@ through the dashboard or `fastclaw agents config`.
 | `FASTCLAW_OBJECT_STORE_*` | unset | S3-compatible blob store for distributed deploys (multi-pod skill / file hydration). |
 | `FASTCLAW_SKILL_REGISTRY` | `skillhub` | `skillhub` uses the company SkillHub; `internet` uses skills.sh + ClawHub. |
 | `FASTCLAW_SKILLHUB_BASE_URL` | built-in default | Company SkillHub base URL when `FASTCLAW_SKILL_REGISTRY=skillhub`. |
+| `FASTCLAW_SKILLHUB_PERMISSION_REQUEST_URL` | unset | SkillHub permission request page base URL for viewer skills; FastClaw appends `skillId` and `name` query params. |
 | `FASTCLAW_ENTERPRISE_GATEWAY_SECRET_KEY` | unset | 32-byte AES-GCM key for the enterprise gateway `X-EIPGW-USERID` header. Overrides the DB setting. |
 | `FASTCLAW_ENTERPRISE_HR_SYNC_STRATEGY` | `hr_sync_v1` | `hr_sync_v1` (legacy) or `hr_sync_v2` for the HR directory sync source. |
 | `FASTCLAW_OBSERVABILITY_ENABLED` | `false` | Enable OpenTelemetry tracing. |

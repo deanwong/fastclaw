@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -852,6 +853,36 @@ func (s *Server) handleSearchSkills(w http.ResponseWriter, r *http.Request) {
 	default:
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "unsupported source; use auto or skillssh"})
 	}
+}
+
+// handleSkillPermissionApply returns the viewer permission request URL for SkillHub skills.
+// GET /api/skills/permission/apply?skillId=xxx&name=yyy
+func (s *Server) handleSkillPermissionApply(w http.ResponseWriter, r *http.Request) {
+	skillID := strings.TrimSpace(r.URL.Query().Get("skillId"))
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	if skillID == "" && name == "" {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "skillId or name required"})
+		return
+	}
+	baseURL := skills.SkillHubPermissionRequestURL()
+	if baseURL == "" {
+		jsonResponse(w, http.StatusNotFound, map[string]any{"ok": false, "error": "skillhub permission request url not configured"})
+		return
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": fmt.Sprintf("invalid skillhub permission request url: %v", err)})
+		return
+	}
+	q := u.Query()
+	if skillID != "" {
+		q.Set("skillId", skillID)
+	}
+	if name != "" {
+		q.Set("name", name)
+	}
+	u.RawQuery = q.Encode()
+	jsonResponse(w, http.StatusOK, map[string]any{"ok": true, "url": u.String()})
 }
 
 // handleSkillDetail returns one registry record by id/name. SkillHub has a

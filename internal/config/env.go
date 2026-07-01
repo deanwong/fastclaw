@@ -90,6 +90,7 @@ type EnvLLM struct {
 	MaaSAPIBase       string // FASTCLAW_MAAS_API_BASE — apiBase for the built-in company MaaS provider
 	SkillRegistry     string // FASTCLAW_SKILL_REGISTRY — "skillhub" (company) or "internet" (skills.sh + ClawHub)
 	SkillHubBaseURL   string // FASTCLAW_SKILLHUB_BASE_URL — base URL for the company SkillHub registry
+	SkillHubPermissionRequestURL string // FASTCLAW_SKILLHUB_PERMISSION_REQUEST_URL — permission request page base URL for SkillHub viewer skills
 }
 
 type EnvLog struct {
@@ -257,6 +258,9 @@ func LoadEnv() *EnvConfig {
 	}
 	if v := os.Getenv("FASTCLAW_SKILLHUB_BASE_URL"); v != "" {
 		cfg.LLM.SkillHubBaseURL = v
+	}
+	if v := os.Getenv("FASTCLAW_SKILLHUB_PERMISSION_REQUEST_URL"); v != "" {
+		cfg.LLM.SkillHubPermissionRequestURL = v
 	}
 
 	if v := os.Getenv("FASTCLAW_LOG_LEVEL"); v != "" {

@@ -391,6 +391,7 @@ func (s *Server) Run(ctx context.Context) error {
 	mux.HandleFunc("GET /api/skills/user", auth(s.handleListUserSkills))
 	mux.HandleFunc("GET /api/skills/installed", auth(s.handleListInstalledSkills))
 	mux.HandleFunc("GET /api/skills/search", auth(s.handleSearchSkills))
+	mux.HandleFunc("GET /api/skills/permission/apply", auth(s.handleSkillPermissionApply))
 	mux.HandleFunc("GET /api/skills/detail", auth(s.handleSkillDetail))
 	mux.HandleFunc("GET /api/skills/download/{scope}/{name}", auth(s.handleDownloadInstalledSkill))
 	mux.HandleFunc("POST /api/skills/install", auth(s.handleInstallSkill))

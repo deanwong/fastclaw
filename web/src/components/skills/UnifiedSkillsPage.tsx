@@ -37,6 +37,7 @@ import {
   getAgentInstalledSkills,
   getInstalledSkills,
   getSkillDetail,
+  getSkillPermissionApplyUrl,
   installSkill,
   installedSkillDownloadUrl,
   searchSkills,
@@ -365,6 +366,10 @@ function SkillHubTab({
                   const scopes = installedScopesForSkill(installed.installedScopes, skill);
                   const target = targetsById[cardID] || firstTarget || "user";
                   const busy = installingId === cardID;
+                  const isSkillHubViewer =
+                    skill.source === "skillhub" && skill.permission?.role === "viewer";
+                  const isSkillHubApplying =
+                    isSkillHubViewer && skill.permissionApplicationStatus === 1;
                   return (
                     <article
                       key={cardID}
@@ -414,22 +419,47 @@ function SkillHubTab({
                       </p>
 
                       <div className="mt-auto flex items-center gap-1.5 pt-3">
-                        <Button
-                          variant="ghost"
-                          className="shrink-0 h-8 px-2.5 text-[10px] bg-muted/30 hover:bg-muted"
-                          onClick={() => handleInstall(skill)}
-                          disabled={busy || installed.targets.length === 0}
-                        >
-                          {busy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Download className="mr-1.5 h-3.5 w-3.5" />}
-                          {t("skillHub.installTo")}
-                        </Button>
-                        <SkillTargetTabs
-                          targets={installed.targets}
-                          value={target}
-                          onValueChange={(next) =>
-                            setTargetsById((prev) => ({ ...prev, [cardID]: next }))
-                          }
-                        />
+                        {isSkillHubApplying ? (
+                          <span className="inline-flex h-8 items-center rounded-md bg-muted/30 px-2.5 text-[10px] font-medium text-muted-foreground">
+                            申请中
+                          </span>
+                        ) : isSkillHubViewer ? (
+                          <Button
+                            variant="ghost"
+                            className="shrink-0 h-8 px-2.5 text-[10px] bg-muted/30 hover:bg-muted"
+                            onClick={async () => {
+                              const url = await getSkillPermissionApplyUrl({
+                                skillId: skill.skillId || skill.id,
+                                name: skill.name,
+                              });
+                              if (url) {
+                                window.open(url, "_blank", "noreferrer");
+                              }
+                            }}
+                          >
+                            <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
+                            申请权限
+                          </Button>
+                        ) : (
+                          <Button
+                            variant="ghost"
+                            className="shrink-0 h-8 px-2.5 text-[10px] bg-muted/30 hover:bg-muted"
+                            onClick={() => handleInstall(skill)}
+                            disabled={busy || installed.targets.length === 0}
+                          >
+                            {busy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Download className="mr-1.5 h-3.5 w-3.5" />}
+                            {t("skillHub.installTo")}
+                          </Button>
+                        )}
+                        {!isSkillHubViewer && (
+                          <SkillTargetTabs
+                            targets={installed.targets}
+                            value={target}
+                            onValueChange={(next) =>
+                              setTargetsById((prev) => ({ ...prev, [cardID]: next }))
+                            }
+                          />
+                        )}
                       </div>
                     </article>
                   );

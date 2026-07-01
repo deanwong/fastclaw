@@ -75,7 +75,7 @@ export interface SkillSearchResult {
   checksum?: string;
   downloadUrl?: string;
   status?: string;
-  permission?: unknown;
+  permission?: SkillPermission;
   permissionApplicationStatus?: number;
   createdAt?: string;
   updatedAt?: string;
@@ -83,6 +83,13 @@ export interface SkillSearchResult {
   publishedAt?: string;
   type?: unknown;
   versions?: unknown;
+}
+
+export interface SkillPermission {
+  role?: "owner" | "user" | "viewer" | string;
+  grantedAt?: string;
+  grantedBy?: string;
+  grantedByName?: string;
 }
 
 export type SkillInstallScope = "agent" | "user" | "global";
@@ -224,6 +231,18 @@ export async function searchSkills(
   if (!res.ok) return [];
   const data = await res.json();
   return (data.results || []) as SkillSearchResult[];
+}
+
+export async function getSkillPermissionApplyUrl(skill: {
+  skillId?: string;
+  name?: string;
+}): Promise<string> {
+  const params = new URLSearchParams();
+  if (skill.skillId) params.set("skillId", skill.skillId);
+  if (skill.name) params.set("name", skill.name);
+  const res = await apiFetch(`/api/skills/permission/apply?${params.toString()}`);
+  const data = await res.json();
+  return String(data.url || "");
 }
 
 export async function getSkillDetail(
