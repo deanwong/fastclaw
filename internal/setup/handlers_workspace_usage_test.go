@@ -18,7 +18,7 @@ func TestWorkspaceUsageAdminRoutes(t *testing.T) {
 	db := s.dataStore.(*store.DBStore)
 	now := time.Now().UTC()
 	if err := db.UpsertWorkspaceFSSessionUsage(ctx, &store.WorkspaceFSSessionUsage{
-		UserID:       "u-usage",
+		UserID:       regularUser.ID,
 		AgentID:      "agt-usage",
 		SessionID:    "s-usage",
 		State:        store.WorkspaceFSUsageHot,
@@ -70,21 +70,73 @@ func TestWorkspaceUsageAdminRoutes(t *testing.T) {
 	if overview.Totals.HotSizeBytes != 123 || overview.Totals.SessionCount != 1 {
 		t.Fatalf("overview totals = %+v", overview.Totals)
 	}
-	if len(overview.TopUsers) != 1 || overview.TopUsers[0].Key != "u-usage" {
+	if len(overview.TopUsers) != 1 || overview.TopUsers[0].Key != regularUser.ID {
 		t.Fatalf("topUsers = %+v", overview.TopUsers)
 	}
 
-	quotaResp := workspaceUsageRequest(t, http.MethodPut, baseURL+"/api/admin/workspace-usage/users/u-usage/quota", adminCookie, []byte(`{"hardLimitBytes":200,"enforcementMode":"monitor"}`))
+	quotaResp := workspaceUsageRequest(t, http.MethodPut, baseURL+"/api/admin/workspace-usage/users/"+regularUser.ID+"/quota", adminCookie, []byte(`{"hardLimitBytes":200,"enforcementMode":"monitor"}`))
 	defer quotaResp.Body.Close()
 	if quotaResp.StatusCode != http.StatusOK {
 		t.Fatalf("quota status = %d, want 200", quotaResp.StatusCode)
 	}
-	quota, err := db.GetWorkspaceFSUserQuota(ctx, "u-usage")
+	quota, err := db.GetWorkspaceFSUserQuota(ctx, regularUser.ID)
 	if err != nil {
 		t.Fatalf("GetWorkspaceFSUserQuota: %v", err)
 	}
 	if quota.HardLimitBytes != 200 || quota.EnforcementMode != store.WorkspaceFSQuotaModeMonitor || quota.UpdatedBy != adminUser.ID {
 		t.Fatalf("quota = %+v", quota)
+	}
+
+	settingsResp := workspaceUsageRequest(t, http.MethodGet, baseURL+"/api/admin/workspace-usage/settings", adminCookie, nil)
+	defer settingsResp.Body.Close()
+	if settingsResp.StatusCode != http.StatusOK {
+		t.Fatalf("settings status = %d, want 200", settingsResp.StatusCode)
+	}
+	var settings struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(settingsResp.Body).Decode(&settings); err != nil {
+		t.Fatalf("decode settings: %v", err)
+	}
+	if settings.Enabled {
+		t.Fatalf("settings = %+v, want disabled by default", settings)
+	}
+
+	enableResp := workspaceUsageRequest(t, http.MethodPut, baseURL+"/api/admin/workspace-usage/settings", adminCookie, []byte(`{"enabled":true}`))
+	defer enableResp.Body.Close()
+	if enableResp.StatusCode != http.StatusOK {
+		t.Fatalf("enable settings status = %d, want 200", enableResp.StatusCode)
+	}
+
+	quotaUsersResp := workspaceUsageRequest(t, http.MethodGet, baseURL+"/api/admin/workspace-usage/quota-users", adminCookie, nil)
+	defer quotaUsersResp.Body.Close()
+	if quotaUsersResp.StatusCode != http.StatusOK {
+		t.Fatalf("quota users status = %d, want 200", quotaUsersResp.StatusCode)
+	}
+	var quotaUsers struct {
+		Items []struct {
+			UserID          string `json:"userId"`
+			EnforcementMode string `json:"enforcementMode"`
+		} `json:"items"`
+		Settings struct {
+			Enabled bool `json:"enabled"`
+		} `json:"settings"`
+	}
+	if err := json.NewDecoder(quotaUsersResp.Body).Decode(&quotaUsers); err != nil {
+		t.Fatalf("decode quota users: %v", err)
+	}
+	if !quotaUsers.Settings.Enabled {
+		t.Fatalf("quota users settings = %+v, want enabled", quotaUsers.Settings)
+	}
+	found := false
+	for _, item := range quotaUsers.Items {
+		if item.UserID == regularUser.ID && item.EnforcementMode == store.WorkspaceFSQuotaModeMonitor {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("quota users = %+v", quotaUsers)
 	}
 
 	cancel()

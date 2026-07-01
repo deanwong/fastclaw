@@ -13,6 +13,16 @@ import (
 func TestExecBackgroundRejectedInQuotaBlockMode(t *testing.T) {
 	ctx := context.Background()
 	db := newExecQuotaDB(t)
+	if err := db.SaveConfig(ctx, &store.ConfigRecord{
+		Kind:    store.KindSetting,
+		Name:    store.WorkspaceQuotaSettingsName,
+		Enabled: true,
+		Data: map[string]any{
+			"enabled": true,
+		},
+	}); err != nil {
+		t.Fatalf("enable quota settings: %v", err)
+	}
 	if err := db.SetWorkspaceFSUserQuota(ctx, &store.WorkspaceFSUserQuota{
 		UserID:          "u-1",
 		HardLimitBytes:  100,
@@ -42,6 +52,16 @@ func TestExecBackgroundRejectedInQuotaBlockMode(t *testing.T) {
 func TestHostExecRejectedWhenQuotaBlocked(t *testing.T) {
 	ctx := context.Background()
 	db := newExecQuotaDB(t)
+	if err := db.SaveConfig(ctx, &store.ConfigRecord{
+		Kind:    store.KindSetting,
+		Name:    store.WorkspaceQuotaSettingsName,
+		Enabled: true,
+		Data: map[string]any{
+			"enabled": true,
+		},
+	}); err != nil {
+		t.Fatalf("enable quota settings: %v", err)
+	}
 	now := time.Now().UTC()
 	if err := db.UpsertWorkspaceFSSessionUsage(ctx, &store.WorkspaceFSSessionUsage{
 		UserID:       "u-1",

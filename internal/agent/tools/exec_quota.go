@@ -14,6 +14,15 @@ func (r *Registry) beforeExecQuotaCheck(ctx context.Context) error {
 	if r == nil {
 		return nil
 	}
+	if enabled, err := r.workspaceQuotaEnabled(ctx); err != nil {
+		logx.Warn(ctx, "exec workspace quota settings lookup failed", "error", err)
+		if r.shouldFailClosedOnExecQuotaError(ctx) {
+			return fmt.Errorf("%w: workspace quota status unavailable; try again later or contact an admin", workspace.ErrQuotaExceeded)
+		}
+		return nil
+	} else if !enabled {
+		return nil
+	}
 	quota, err := r.evaluateCurrentWorkspaceQuota(ctx)
 	if err != nil {
 		logx.Warn(ctx, "exec workspace quota precheck failed", "error", err)
@@ -30,6 +39,12 @@ func (r *Registry) beforeExecQuotaCheck(ctx context.Context) error {
 
 func (r *Registry) rejectBackgroundExecIfQuotaBlockMode(ctx context.Context) error {
 	if r == nil || r.workspaceUsage == nil {
+		return nil
+	}
+	if enabled, err := r.workspaceQuotaEnabled(ctx); err != nil {
+		logx.Warn(ctx, "background exec workspace quota settings lookup failed", "error", err)
+		return nil
+	} else if !enabled {
 		return nil
 	}
 	ts := r.turnState(ctx)
@@ -49,6 +64,12 @@ func (r *Registry) rejectBackgroundExecIfQuotaBlockMode(ctx context.Context) err
 
 func (r *Registry) afterExecQuotaCheck(ctx context.Context) {
 	if r == nil {
+		return
+	}
+	if enabled, err := r.workspaceQuotaEnabled(ctx); err != nil {
+		logx.Warn(ctx, "exec workspace quota settings lookup failed", "error", err)
+		return
+	} else if !enabled {
 		return
 	}
 	quota, err := r.evaluateCurrentWorkspaceQuota(ctx)
@@ -94,6 +115,10 @@ func (r *Registry) shouldFailClosedOnExecQuotaError(ctx context.Context) bool {
 	if r == nil || r.workspaceUsage == nil {
 		return false
 	}
+	enabled, err := r.workspaceQuotaEnabled(ctx)
+	if err != nil || !enabled {
+		return false
+	}
 	ts := r.turnState(ctx)
 	if ts == nil || ts.ChatterUserID == "" {
 		return false
@@ -104,4 +129,15 @@ func (r *Registry) shouldFailClosedOnExecQuotaError(ctx context.Context) bool {
 		return false
 	}
 	return quota.EnforcementMode == store.WorkspaceFSQuotaModeBlock && quota.HardLimitBytes > 0
+}
+
+func (r *Registry) workspaceQuotaEnabled(ctx context.Context) (bool, error) {
+	if r == nil || r.workspaceUsage == nil {
+		return false, nil
+	}
+	settings, err := r.workspaceUsage.GetWorkspaceFSQuotaSettings(ctx)
+	if err != nil {
+		return false, err
+	}
+	return settings.Enabled, nil
 }

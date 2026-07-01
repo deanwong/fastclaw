@@ -90,6 +90,12 @@ type WorkspaceFSUserQuota struct {
 	UpdatedBy          string     `json:"updatedBy"`
 }
 
+type WorkspaceFSQuotaSettings struct {
+	Enabled         bool   `json:"enabled"`
+	HardLimitBytes  int64  `json:"hardLimitBytes"`
+	EnforcementMode string `json:"enforcementMode"`
+}
+
 type WorkspaceFSUsageStore interface {
 	ListWorkspaceFSUsageCandidates(ctx context.Context, staleBefore time.Time, limit int) ([]WorkspaceFSSessionCandidate, error)
 	UpsertWorkspaceFSSessionUsage(ctx context.Context, rec *WorkspaceFSSessionUsage) error
@@ -99,6 +105,7 @@ type WorkspaceFSUsageStore interface {
 	ListWorkspaceFSAgentUsage(ctx context.Context, opts PagingOptions) ([]WorkspaceFSUsageRank, error)
 	ListWorkspaceFSSessionUsage(ctx context.Context, q WorkspaceFSSessionUsageQuery) ([]WorkspaceFSSessionUsage, error)
 	GetWorkspaceFSUserQuota(ctx context.Context, userID string) (*WorkspaceFSUserQuota, error)
+	GetWorkspaceFSQuotaSettings(ctx context.Context) (WorkspaceFSQuotaSettings, error)
 	SetWorkspaceFSUserQuota(ctx context.Context, quota *WorkspaceFSUserQuota) error
 	EvaluateWorkspaceFSUserQuota(ctx context.Context, userID string) (*WorkspaceFSUserQuota, error)
 	SetWorkspaceFSUserQuotaState(ctx context.Context, userID, state string, evaluatedBytes int64, reason string) error

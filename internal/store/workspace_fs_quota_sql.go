@@ -8,6 +8,35 @@ import (
 	"time"
 )
 
+const WorkspaceQuotaSettingsName = "workspace.quota"
+
+func (d *DBStore) GetWorkspaceFSQuotaSettings(ctx context.Context) (WorkspaceFSQuotaSettings, error) {
+	rec, err := d.GetConfigByName(ctx, KindSetting, "", "", WorkspaceQuotaSettingsName)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return WorkspaceFSQuotaSettings{Enabled: false}, nil
+		}
+		return WorkspaceFSQuotaSettings{}, err
+	}
+	if rec == nil || rec.Data == nil {
+		return WorkspaceFSQuotaSettings{Enabled: false}, nil
+	}
+	enabled, _ := rec.Data["enabled"].(bool)
+	hardLimitBytes := int64(0)
+	switch v := rec.Data["hardLimitBytes"].(type) {
+	case int64:
+		hardLimitBytes = v
+	case float64:
+		hardLimitBytes = int64(v)
+	}
+	mode, _ := rec.Data["enforcementMode"].(string)
+	return WorkspaceFSQuotaSettings{
+		Enabled:         enabled,
+		HardLimitBytes:  hardLimitBytes,
+		EnforcementMode: normalizeWorkspaceFSQuotaMode(mode),
+	}, nil
+}
+
 func (d *DBStore) GetWorkspaceFSUserQuota(ctx context.Context, userID string) (*WorkspaceFSUserQuota, error) {
 	row := d.db.QueryRowContext(ctx,
 		fmt.Sprintf(`SELECT user_id, hard_limit_bytes, enforcement_mode, state,

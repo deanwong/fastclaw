@@ -339,6 +339,7 @@ type ListUsersOptions struct {
 	Limit           int
 	Offset          int
 	IncludeAppUsers bool
+	Query           string
 }
 
 // PagingOptions is the common limit/offset contract for bounded store list

@@ -138,10 +138,12 @@ export const en = {
     disabled: "Disabled",
   },
   agents: {
-    noModelsError: "No LLM models are configured. Please configure a model before creating an agent.",
+    noModelsError:
+      "No LLM models are configured. Please configure a model before creating an agent.",
     configureModels: "Configure Models",
     defaultModel: "Default Model",
-    defaultModelHint: "Select the starting model for this agent. You can change this later.",
+    defaultModelHint:
+      "Select the starting model for this agent. You can change this later.",
     selectModelPlaceholder: "Select a model",
     title: "Agents",
     subtitle: "Your AI agents",
@@ -150,36 +152,44 @@ export const en = {
     newAgent: "New Agent",
     noAgents: "No agents yet",
     noAgentsSubtitle: "Create your first agent to get started",
-    noAgentsQuotaLocked: "No agent has been provisioned for your account yet — contact your admin.",
+    noAgentsQuotaLocked:
+      "No agent has been provisioned for your account yet — contact your admin.",
     createFirst: "Create your first agent",
     yourAgents: "Your agents",
     othersAgents: "Others' agents",
     ownerLabel: "Owner",
-    readOnlyHint: "Click to chat — only the owner can edit or remove this agent.",
+    readOnlyHint:
+      "Click to chat — only the owner can edit or remove this agent.",
     private: "Private",
     public: "Public",
     visibilityLabel: "Access scope",
     visibilityPrivate: "Private",
     visibilityRestricted: "Restricted",
     visibilityPublic: "Public",
-    visibilityPrivateHint: "Only you and platform admins can access this agent.",
-    visibilityRestrictedHint: "Only explicitly allowed users or groups can access this agent.",
-    visibilityPublicHint: "Any signed-in user with the link can chat with this agent.",
+    visibilityPrivateHint:
+      "Only you and platform admins can access this agent.",
+    visibilityRestrictedHint:
+      "Only explicitly allowed users or groups can access this agent.",
+    visibilityPublicHint:
+      "Any signed-in user with the link can chat with this agent.",
     restrictedUsersLabel: "Allowed users",
     restrictedUsersPlaceholder: "Search and select users",
-    restrictedUsersHelp: "Use this for a few direct grants; manage larger audiences through groups.",
+    restrictedUsersHelp:
+      "Use this for a few direct grants; manage larger audiences through groups.",
     selectedUsers: "Selected users",
     noRestrictedUsers: "No direct users selected",
     restrictedGroupsLabel: "Allowed groups",
     groupSearchPlaceholder: "Search group name or group_id",
     selectedGroups: "Selected groups",
     noSelectedGroups: "No groups selected",
-    restrictedGroupsHelp: "Groups are the preferred ACL grant path because they are reusable and easier to maintain.",
+    restrictedGroupsHelp:
+      "Groups are the preferred ACL grant path because they are reusable and easier to maintain.",
     manageGroups: "Manage groups",
     noGroups: "No groups yet",
     remove: "Remove",
     deleteTitle: "Delete agent?",
-        deleteDescription: "Deleting this group removes that grant source from any agent ACL that references it.",
+    deleteDescription:
+      "Deleting this group removes that grant source from any agent ACL that references it.",
     duplicateNameError: "A group with this name already exists",
     filterMembers: "Filter existing members...",
     searchAdd: "Search global directory to add...",
@@ -194,7 +204,8 @@ export const en = {
     copyId: "Copy ID",
     shared: "Shared",
     createTitle: "Create New Agent",
-    createDesc: "The system generates a globally unique ID; everything below is for display.",
+    createDesc:
+      "The system generates a globally unique ID; everything below is for display.",
     editTitle: "Edit Agent",
     nameLabel: "Name",
     namePlaceholder: "My Assistant",
@@ -206,7 +217,8 @@ export const en = {
     soulPlaceholder: "You are a helpful assistant...",
     sharedBy: "Shared by",
     publicAccess: "Public access",
-    publicAccessOn: "Anyone with the link can chat. Their history stays private to them.",
+    publicAccessOn:
+      "Anyone with the link can chat. Their history stays private to them.",
     publicAccessOff: "Only you can use this agent.",
     copyLink: "Copy",
     copied: "Copied",
@@ -224,7 +236,8 @@ export const en = {
     selectedMembers: "Selected members",
     noMembers: "No members selected",
     deleteTitle: "Delete group?",
-        deleteDescription: "Deleting this group removes that grant source from any agent ACL that references it.",
+    deleteDescription:
+      "Deleting this group removes that grant source from any agent ACL that references it.",
     filterMembers: "Filter existing members...",
     searchAdd: "Search global directory to add...",
     noMatchFilter: 'No members match your filter "{0}"',
@@ -242,7 +255,8 @@ export const en = {
     editModel: "Edit Model",
     noModels: "No providers configured",
     noModelsSubtitle: "Add an LLM provider to get started",
-    noModelsInDialog: "No models configured. Add models to use with this provider.",
+    noModelsInDialog:
+      "No models configured. Add models to use with this provider.",
     provider: "Provider",
     providerLabel: "Provider",
     apiBase: "API Base",
@@ -253,13 +267,15 @@ export const en = {
     authTypeLabel: "Auth Type",
     apiKey: "API Key",
     apiKeyHint: "Leave blank to keep existing",
-    apiKeyEditHint: "Leave empty to keep existing key. Test connection uses the saved key.",
+    apiKeyEditHint:
+      "Leave empty to keep existing key. Test connection uses the saved key.",
     testConnection: "Test connection",
     testing: "Testing...",
     connectionOk: "OK",
     connectionFailed: "Failed",
     deleteTitle: "Delete model?",
-        deleteDescription: "Deleting this group removes that grant source from any agent ACL that references it.",
+    deleteDescription:
+      "Deleting this group removes that grant source from any agent ACL that references it.",
     filterMembers: "Filter existing members...",
     searchAdd: "Search global directory to add...",
     noMatchFilter: 'No members match your filter "{0}"',
@@ -296,8 +312,10 @@ export const en = {
     connectedBadge: "connected",
     failedBadge: "failed",
     testHintNoModels: "Add at least one model with an id, then test.",
-    testHintHasModels: "Pings every model above; results show next to each row.",
-    testGateHint: "Test every model first — Add/Update unlocks once they all pass.",
+    testHintHasModels:
+      "Pings every model above; results show next to each row.",
+    testGateHint:
+      "Test every model first — Add/Update unlocks once they all pass.",
     update: "Update",
     sourceOwn: "Mine",
     sourceInherited: "Inherited",
@@ -311,10 +329,12 @@ export const en = {
     uploadSkills: "Upload Skills",
     installSkill: "Install Skill",
     noSkills: "No skills installed",
-    noSkillsSubtitle: "Skills extend agent capabilities with specialized behaviors",
+    noSkillsSubtitle:
+      "Skills extend agent capabilities with specialized behaviors",
     noDescription: "No description",
     deleteTitle: "Delete skill?",
-        deleteDescription: "Deleting this group removes that grant source from any agent ACL that references it.",
+    deleteDescription:
+      "Deleting this group removes that grant source from any agent ACL that references it.",
     filterMembers: "Filter existing members...",
     searchAdd: "Search global directory to add...",
     noMatchFilter: 'No members match your filter "{0}"',
@@ -337,8 +357,10 @@ export const en = {
   },
   skillHub: {
     title: "SkillHub",
-    unifiedUserSubtitle: "Find skills in SkillHub and manage skills available to your account.",
-    unifiedAgentSubtitle: "Find skills in SkillHub and manage skills available to {agent}.",
+    unifiedUserSubtitle:
+      "Find skills in SkillHub and manage skills available to your account.",
+    unifiedAgentSubtitle:
+      "Find skills in SkillHub and manage skills available to {agent}.",
     subtitle: "Find skills for {agent}",
     globalSubtitle: "Find, install, and manage skills across your workspace.",
     searchPlaceholder: "Search skill names, capabilities, or tools",
@@ -365,7 +387,8 @@ export const en = {
     targetGlobalDescription: "Available to every user and agent. Admin only.",
     availableToAgent: "{count} skills available to this agent",
     installedSkills: "Installed skills",
-    installedSkillsDescription: "Manage personal skills and administrator-managed global skills.",
+    installedSkillsDescription:
+      "Manage personal skills and administrator-managed global skills.",
     loadingInstalledSkills: "Loading installed skills",
     loadInstalledFailed: "Failed to load installed skills",
     noInstalledSkills: "No installed skills",
@@ -373,7 +396,8 @@ export const en = {
     notInstalled: "Not installed",
     noTarget: "No target",
     deleteFailed: "Delete failed",
-    uploadDescription: "Upload a skill zip and choose where it should be installed.",
+    uploadDescription:
+      "Upload a skill zip and choose where it should be installed.",
     chooseSkillZip: "Choose skill zip",
     skillRootRequirement: "SKILL.md must be at the skill root.",
     personalSkills: "My skills",
@@ -387,7 +411,8 @@ export const en = {
     zipRequired: "File must be a .zip archive.",
     uploadFailed: "Upload failed",
     skillZipRequirement: ".zip file that includes a SKILL.md at the root level",
-    skillManifestRequirement: "SKILL.md contains a skill name and description formatted in YAML",
+    skillManifestRequirement:
+      "SKILL.md contains a skill name and description formatted in YAML",
     readMoreCreatingSkills: "Read more about creating skills",
     detailSkillId: "Skill ID",
     detailSource: "Source",
@@ -441,7 +466,8 @@ export const en = {
   },
   apikeys: {
     title: "API Keys",
-    subtitle: "Issue programmatic credentials. Each key is scoped to a subset of your agents.",
+    subtitle:
+      "Issue programmatic credentials. Each key is scoped to a subset of your agents.",
     addKey: "Add Key",
     addKeyButton: "Add API Key",
     createKey: "Create API Key",
@@ -457,7 +483,8 @@ export const en = {
     scopeCol: "Scope",
     actionsCol: "Actions",
     deleteTitle: "Delete API Key",
-        deleteDescription: "Deleting this group removes that grant source from any agent ACL that references it.",
+    deleteDescription:
+      "Deleting this group removes that grant source from any agent ACL that references it.",
     filterMembers: "Filter existing members...",
     searchAdd: "Search global directory to add...",
     noMatchFilter: 'No members match your filter "{0}"',
@@ -468,7 +495,8 @@ export const en = {
     tableEmail: "EMAIL",
     tableAction: "ACTION",
     rotateTitle: "Rotate API Key",
-    rotateDescription: "This will invalidate the current key and generate a new one.",
+    rotateDescription:
+      "This will invalidate the current key and generate a new one.",
     copyToken: "Copy",
     copyTokenFailed: "Copy failed. Select and copy the token manually.",
     tokenCopied: "Copied!",
@@ -495,7 +523,8 @@ export const en = {
     typeAdminTitle: "Admin",
     typeAdminDesc: "Full platform — manage users, providers, models, skills.",
     typeUserTitle: "User",
-    typeUserDesc: "Access all your agents (auto-includes future ones). Can create new agents.",
+    typeUserDesc:
+      "Access all your agents (auto-includes future ones). Can create new agents.",
     typeAgentTitle: "Agent",
     typeAgentDesc: "Locked to specific agents. Cannot create new ones.",
     allowedAgents: "Allowed agents",
@@ -507,17 +536,20 @@ export const en = {
     rotateBtn: "Rotate",
     deleteBtn: "Delete",
     deleteKeyDesc: "will stop working immediately for any client using it.",
-    rotateKeyDesc: "will stop working immediately. A new token will be issued and shown once.",
+    rotateKeyDesc:
+      "will stop working immediately. A new token will be issued and shown once.",
   },
   admin: {
     users: {
       title: "Users",
-      subtitle: "Manage platform members. Each user gets isolated agents, sessions, and keys.",
+      subtitle:
+        "Manage platform members. Each user gets isolated agents, sessions, and keys.",
       addUser: "Add User",
       noUsers: "No users yet",
       noUsersSubtitle: "Create the first user to get started",
       openRegistration: "Open registration",
-      openRegistrationDesc: "When on, anyone with the URL can create an account via /signup. When off, only you can add users from this page.",
+      openRegistrationDesc:
+        "When on, anyone with the URL can create an account via /signup. When off, only you can add users from this page.",
       usernameCol: "Username",
       emailCol: "Email",
       displayNameCol: "Display Name",
@@ -526,16 +558,17 @@ export const en = {
       actionsCol: "Actions",
       createUser: "Create User",
       deleteTitle: "Delete user?",
-          deleteDescription: "Deleting this group removes that grant source from any agent ACL that references it.",
-    filterMembers: "Filter existing members...",
-    searchAdd: "Search global directory to add...",
-    noMatchFilter: 'No members match your filter "{0}"',
-    emptyMembers: "No members in this group yet.",
-    added: "Added",
-    tableName: "NAME",
-    tableUsername: "USERNAME",
-    tableEmail: "EMAIL",
-    tableAction: "ACTION",
+      deleteDescription:
+        "Deleting this group removes that grant source from any agent ACL that references it.",
+      filterMembers: "Filter existing members...",
+      searchAdd: "Search global directory to add...",
+      noMatchFilter: 'No members match your filter "{0}"',
+      emptyMembers: "No members in this group yet.",
+      added: "Added",
+      tableName: "NAME",
+      tableUsername: "USERNAME",
+      tableEmail: "EMAIL",
+      tableAction: "ACTION",
       resetPassword: "Reset Password",
       newPassword: "New password",
       failedUpdateRegistration: "Failed to update registration setting",
@@ -557,7 +590,8 @@ export const en = {
       updatedCol: "Updated",
       openCol: "Open",
       noChats: "No chats yet",
-      noChatsSubtitle: "Conversations will appear here once users start chatting with their agents.",
+      noChatsSubtitle:
+        "Conversations will appear here once users start chatting with their agents.",
       loadingChats: "Loading chats…",
     },
     usage: {
@@ -590,6 +624,23 @@ export const en = {
       topUsers: "Top users",
       topAgents: "Top agents",
       topSessions: "Top sessions",
+      overviewTab: "Overview",
+      quotaPolicyTab: "Quota policy",
+      quotaPolicyTitle: "User quota policy",
+      quotaPolicySubtitle:
+        "Manage workspace quota policy for all users independently of leaderboard views.",
+      globalQuotaSwitch: "Global quota switch",
+      globalQuotaEnabled: "Enabled for all users",
+      globalQuotaDisabled: "Disabled for all users",
+      searchUsers: "Search",
+      searchUsersPlaceholder:
+        "Search by user ID, username, email, or display name",
+      noQuotaUsers: "No matching users.",
+      quotaUsersCount: "{total} users",
+      previousPage: "Previous",
+      nextPage: "Next",
+      globalDefault: "Inherited from global",
+      userOverride: "User override",
       noUsage: "No usage recorded yet.",
       nameCol: "Name",
       sizeCol: "Size",
@@ -621,7 +672,8 @@ export const en = {
       title: "General",
       subtitle: "Appearance and per-device preferences.",
       theme: "Theme",
-      themeSubtitle: "Choose the dashboard color scheme. System follows your OS.",
+      themeSubtitle:
+        "Choose the dashboard color scheme. System follows your OS.",
       light: "Light",
       dark: "Dark",
       system: "System",
@@ -636,7 +688,8 @@ export const en = {
       profileSection: "Profile",
       changePassword: "Change Password",
       changePasswordTitle: "Change password",
-      changePasswordSubtitle: "You'll need your current password. You'll be signed out and asked to sign back in.",
+      changePasswordSubtitle:
+        "You'll need your current password. You'll be signed out and asked to sign back in.",
       usernameLabel: "Username",
       emailLabel: "Email",
       displayNameLabel: "Display name",
@@ -669,7 +722,8 @@ export const en = {
       subtitle: "Gateway version and release info.",
       version: "FastClaw",
       upgrade: "Upgrade",
-      upgradeDesc: "Check GitHub for the latest release and upgrade instructions.",
+      upgradeDesc:
+        "Check GitHub for the latest release and upgrade instructions.",
       releases: "Releases",
       upgradeShellPrefix: "Or upgrade in place from the shell:",
       copyCommand: "Copy command",
@@ -773,7 +827,8 @@ export const en = {
     createJob: "Create Job",
     creating: "Creating...",
     deleteTitle: "Delete cron job?",
-        deleteDescription: "Deleting this group removes that grant source from any agent ACL that references it.",
+    deleteDescription:
+      "Deleting this group removes that grant source from any agent ACL that references it.",
     filterMembers: "Filter existing members...",
     searchAdd: "Search global directory to add...",
     noMatchFilter: 'No members match your filter "{0}"',
@@ -805,7 +860,8 @@ export const en = {
     sizeCol: "Size",
     iterationLimit: "Iteration limit reached",
     planOnly: "Plan only — review before executing.",
-    planOnlyDesc: "Tools were disabled for this turn. Reply with \"go\" (or edits) to run it.",
+    planOnlyDesc:
+      'Tools were disabled for this turn. Reply with "go" (or edits) to run it.',
     termination: {
       loopDetectedTitle: "Loop detected",
       providerMissingTitle: "Provider not configured",
@@ -814,10 +870,12 @@ export const en = {
       subagentTimeoutTitle: "Sub-agent timed out",
       contextTimeoutTitle: "Server timeout",
       defaultTitle: "Turn terminated",
-      iterationCapDesc: "Agent hit the {budget} tool-call budget before finishing. The answer above was synthesized from partial results — fields may be marked unknown / partial. Continue the conversation to push further.",
+      iterationCapDesc:
+        "Agent hit the {budget} tool-call budget before finishing. The answer above was synthesized from partial results — fields may be marked unknown / partial. Continue the conversation to push further.",
       noMessageDesc: "The turn stopped before it could continue.",
       startNewConversation: "Start a new conversation",
-      startNewConversationSuffix: "— previous messages won't affect the new chat.",
+      startNewConversationSuffix:
+        "— previous messages won't affect the new chat.",
     },
     queued: "Queued (waiting on prior sub-agent)…",
     executing: "Executing...",
@@ -827,8 +885,10 @@ export const en = {
     removeAttachment: "Remove attachment",
     stopGenerating: "Stop generating",
     sendMessage: "Send message",
-    composerPlaceholder: "Message {agent}, type @ to reference files, or / for commands...",
-    composerHint: "Type @ to reference a workspace file, Enter to send, Shift+Enter for a new line",
+    composerPlaceholder:
+      "Message {agent}, type @ to reference files, or / for commands...",
+    composerHint:
+      "Type @ to reference a workspace file, Enter to send, Shift+Enter for a new line",
     imagePreview: "Image preview",
     closePreview: "Close preview",
     toggleWorkspace: "Toggle workspace",
@@ -848,7 +908,8 @@ export const en = {
     profile: {
       title: "Profile",
       subtitle: "Update your agent's name, description, and avatar.",
-      subtitleReadOnly: "Read-only — only the agent owner can edit these fields.",
+      subtitleReadOnly:
+        "Read-only — only the agent owner can edit these fields.",
       notFound: "Agent not found.",
       uploadAvatar: "Upload avatar",
       namePlaceholder: "My Helper",
@@ -883,7 +944,8 @@ export const en = {
     context: {
       title: "Context",
       subtitle: "What the LLM sees for",
-      subtitleSuffix: "The prompt mode picks both the framework prompt profile and the built-in tool set.",
+      subtitleSuffix:
+        "The prompt mode picks both the framework prompt profile and the built-in tool set.",
       promptMode: "Prompt mode",
       splitReplies: "Split replies",
       autoPersist: "Auto-persist memory",
@@ -911,16 +973,17 @@ export const en = {
       noChatsSubtitle: "Start a task to see it listed here.",
       startChat: "Start a task",
       deleteTitle: "Delete task?",
-          deleteDescription: "Deleting this group removes that grant source from any agent ACL that references it.",
-    filterMembers: "Filter existing members...",
-    searchAdd: "Search global directory to add...",
-    noMatchFilter: 'No members match your filter "{0}"',
-    emptyMembers: "No members in this group yet.",
-    added: "Added",
-    tableName: "NAME",
-    tableUsername: "USERNAME",
-    tableEmail: "EMAIL",
-    tableAction: "ACTION",
+      deleteDescription:
+        "Deleting this group removes that grant source from any agent ACL that references it.",
+      filterMembers: "Filter existing members...",
+      searchAdd: "Search global directory to add...",
+      noMatchFilter: 'No members match your filter "{0}"',
+      emptyMembers: "No members in this group yet.",
+      added: "Added",
+      tableName: "NAME",
+      tableUsername: "USERNAME",
+      tableEmail: "EMAIL",
+      tableAction: "ACTION",
       editTitle: "Edit task title",
       titlePlaceholder: "Task title",
     },
@@ -933,10 +996,12 @@ export const en = {
       pageSubtitlePart1: "Scheduled recurring tasks for ",
       thisAgent: "this agent",
       pageSubtitlePart2: ".",
-      nlpHint: "💡 Hint: You can also ask the agent to set up scheduled tasks directly in chat using natural language (e.g., \"remind me to drink water every morning at 9am\").",
+      nlpHint:
+        '💡 Hint: You can also ask the agent to set up scheduled tasks directly in chat using natural language (e.g., "remind me to drink water every morning at 9am").',
       noJobs: "No scheduled tasks yet.",
       deleteTitle: "Delete scheduled task",
-      deleteDesc: "This stops future runs and can't be undone. Existing chat history is preserved.",
+      deleteDesc:
+        "This stops future runs and can't be undone. Existing chat history is preserved.",
       lastRun: "Last run:",
       nextRun: "Next run:",
       via: "via",
@@ -965,7 +1030,8 @@ export const en = {
     channels: {
       title: "Channels",
       pageSubtitle: "Connect IM platforms to",
-      pageSubtitleSuffix: "so people can chat with it on Telegram, Discord, and more.",
+      pageSubtitleSuffix:
+        "so people can chat with it on Telegram, Discord, and more.",
       connect: "Connect",
       disconnect: "Disconnect",
       disconnectTitle: "Disconnect channel?",
@@ -976,19 +1042,24 @@ export const en = {
       comingSoon: "Coming soon",
       botToken: "Bot Token",
       wecomConnectTitle: "Connect WeCom bot",
-      wecomConnectDesc: "Paste the Bot ID and Secret from the WeCom intelligent robot console. FastClaw starts the official long connection after saving.",
+      wecomConnectDesc:
+        "Paste the Bot ID and Secret from the WeCom intelligent robot console. FastClaw starts the official long connection after saving.",
       wecomBotId: "Bot ID",
       wecomSecret: "Secret",
       wecomConnectedPrefix: "Bot is saved as",
-      disconnectDialogDesc: "Existing chat history is preserved, but the bot will stop forwarding new messages to this agent.",
+      disconnectDialogDesc:
+        "Existing chat history is preserved, but the bot will stop forwarding new messages to this agent.",
     },
     models: {
       title: "Models",
       agentPageTitle: "Models",
-      agentPageSubtitle: "LLM providers and active model scoped to {name}. Agent-scope settings override the system default.",
+      agentPageSubtitle:
+        "LLM providers and active model scoped to {name}. Agent-scope settings override the system default.",
       shareConfig: "Share model config with chatters",
-      shareConfigOnDesc: "Chatters using {name} inherit your model and provider credentials. Your tokens are spent on their messages.",
-      shareConfigOffDesc: "Only you use this configuration. Chatters bring their own model + providers under User \u2192 Models, otherwise the agent falls back to the system default.",
+      shareConfigOnDesc:
+        "Chatters using {name} inherit your model and provider credentials. Your tokens are spent on their messages.",
+      shareConfigOffDesc:
+        "Only you use this configuration. Chatters bring their own model + providers under User \u2192 Models, otherwise the agent falls back to the system default.",
       activeModel: "Active Model",
       inheriting: "Inheriting",
       override: "Override",
@@ -996,7 +1067,8 @@ export const en = {
       savedBadge: "Saved",
       addProvider: "Add Provider",
       noProviders: "No providers available",
-      noProvidersSubtitle: "No agent / user / system providers are configured. Add one here to give this agent credentials, or configure shared ones from the top-level Models page.",
+      noProvidersSubtitle:
+        "No agent / user / system providers are configured. Add one here to give this agent credentials, or configure shared ones from the top-level Models page.",
       mineAgent: "Mine (agent)",
       inheritedOwner: "Inherited from owner",
       inheritedAdmin: "Inherited from admin",
@@ -1005,12 +1077,14 @@ export const en = {
     skills: {
       title: "Installed Skills",
       subtitle: "Skills available to this agent",
-      agentPageDescription: "Manage every skill {agent} can use. Install new skills from SkillHub; this page is for configuration and removal.",
+      agentPageDescription:
+        "Manage every skill {agent} can use. Install new skills from SkillHub; this page is for configuration and removal.",
       uploadTitle: "Upload skill",
       dragDrop: "Drag and drop or click to upload",
       fileReqs: "File requirements",
       noAgentSkills: "No agent-scoped skills yet",
-      noAgentSkillsDesc: "Install a skill below — it lands in this agent's own skills directory and only this agent sees it.",
+      noAgentSkillsDesc:
+        "Install a skill below — it lands in this agent's own skills directory and only this agent sees it.",
       removeTitle: "Remove Skill",
       uploadSkills: "Upload Skills",
       installSkill: "Install Skill",
@@ -1024,7 +1098,8 @@ export const en = {
       noDescription: "No description",
       configureTooltip: "Configure env / API keys",
       removeTooltip: "Remove from this agent",
-      removeDescription: "Remove {skill} from {agent}? Other agents are unaffected.",
+      removeDescription:
+        "Remove {skill} from {agent}? Other agents are unaffected.",
       typeFallback: "skill",
       scopeAgent: "agent",
       scopeUser: "user",
@@ -1049,16 +1124,19 @@ export const en = {
   },
   mcpPage: {
     title: "MCP Servers",
-    description: "Connect external tool servers via Model Context Protocol. Tools from MCP servers are available to {agent} in every conversation.",
+    description:
+      "Connect external tool servers via Model Context Protocol. Tools from MCP servers are available to {agent} in every conversation.",
     thisAgent: "this agent",
     addServer: "Add Server",
     noServers: "No MCP servers configured.",
-    noServersDescription: "Add an HTTP MCP server to extend this agent with external tools.",
+    noServersDescription:
+      "Add an HTTP MCP server to extend this agent with external tools.",
     noUrl: "(no URL)",
     headerKeys: "headers",
     removeTitle: "Remove MCP server",
     removeDescriptionPrefix: "Remove",
-    removeDescriptionSuffix: "from this agent? The server's tools will no longer be available.",
+    removeDescriptionSuffix:
+      "from this agent? The server's tools will no longer be available.",
     remove: "Remove",
     cancel: "Cancel",
     editTitle: "Edit MCP Server",
@@ -1068,7 +1146,8 @@ export const en = {
     url: "URL",
     urlPlaceholder: "https://example.com/mcp",
     headers: "Headers",
-    headersHint: "Optional. Use headers for auth or context forwarding. Values may reference env vars like $TOKEN.",
+    headersHint:
+      "Optional. Use headers for auth or context forwarding. Values may reference env vars like $TOKEN.",
     addAuthHeader: "Authorization",
     addHeader: "Add header",
     noHeaders: "No headers configured",
@@ -1080,7 +1159,8 @@ export const en = {
     duplicateName: "A server with this name already exists",
     urlRequired: "HTTP URL is required",
     invalidUrl: "Enter a URL starting with http:// or https://",
-    incompleteHeader: "Header name and value are both required, or remove the empty row",
+    incompleteHeader:
+      "Header name and value are both required, or remove the empty row",
     duplicateHeader: "Duplicate header name",
     removeHeader: "Remove header",
     saveFailed: "Save failed",
@@ -1097,7 +1177,8 @@ export const en = {
   },
   providers: {
     title: "LLM Providers",
-    subtitle: "System-level providers are shared with every user; user-level providers shadow system entries with the same name; agent-level providers shadow both.",
+    subtitle:
+      "System-level providers are shared with every user; user-level providers shadow system entries with the same name; agent-level providers shadow both.",
     addProvider: "Add provider",
     namePlaceholder: "name (e.g. openai)",
     apiBasePlaceholder: "API base URL",

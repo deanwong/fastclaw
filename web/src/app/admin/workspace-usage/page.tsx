@@ -1,34 +1,33 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Pencil, RefreshCcw } from "lucide-react";
+import { RefreshCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   adminGetWorkspaceUsage,
-  type WorkspaceUsageRank,
   type WorkspaceUsageReport,
 } from "@/api/workspace";
 import { adminListAgents, adminListUsers } from "@/api/user";
 import { useLocale } from "@/i18n";
 import { WorkspaceQuotaDialog } from "./workspace-quota-dialog";
-import {
-  SummaryCard,
-  UsageRankCard,
-  fmtBytes,
-  fmtCount,
-  fmtTime,
-} from "./workspace-usage-cards";
-import { UsageSessionCard } from "./workspace-session-card";
+import { WorkspaceUsageOverview } from "./workspace-usage-overview";
+import { WorkspaceQuotaPolicyCard } from "./workspace-quota-policy-card";
+
+type EditableQuotaRow = {
+  key: string;
+  userId?: string;
+  hardLimitBytes?: number;
+  enforcementMode?: string;
+};
 
 export default function AdminWorkspaceUsagePage() {
   const { t } = useLocale();
   const [report, setReport] = useState<WorkspaceUsageReport | null>(null);
   const [userNames, setUserNames] = useState<Record<string, string>>({});
   const [agentNames, setAgentNames] = useState<Record<string, string>>({});
-  const [editingUser, setEditingUser] = useState<WorkspaceUsageRank | null>(
-    null,
-  );
+  const [editingUser, setEditingUser] = useState<EditableQuotaRow | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -79,11 +78,6 @@ export default function AdminWorkspaceUsagePage() {
     void load();
   }, [load]);
 
-  const totals = report?.totals;
-  const totalBytes = totals?.hotSizeBytes ?? 0;
-  const totalFiles = totals?.fileCount ?? 0;
-  const totalDirs = totals?.dirCount ?? 0;
-
   return (
     <div className="p-6 space-y-6 max-w-6xl mx-auto">
       <div className="flex items-center justify-between gap-4">
@@ -117,65 +111,47 @@ export default function AdminWorkspaceUsagePage() {
         </Card>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <SummaryCard
-          label={t("admin.workspaceUsage.totalBytes")}
-          value={fmtBytes(totalBytes)}
-          hint={
-            totals
-              ? `${fmtCount(totals.sessionCount)} ${t("admin.workspaceUsage.sessions")}`
-              : undefined
-          }
-        />
-        <SummaryCard
-          label={t("admin.workspaceUsage.totalFiles")}
-          value={fmtCount(totalFiles)}
-        />
-        <SummaryCard
-          label={t("admin.workspaceUsage.totalDirs")}
-          value={fmtCount(totalDirs)}
-        />
-        <SummaryCard
-          label={t("admin.workspaceUsage.scannedAt")}
-          value={fmtTime(totals?.scannedAt)}
-          icon={false}
-        />
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <UsageRankCard
-          title={t("admin.workspaceUsage.topUsers")}
-          rows={report?.topUsers ?? []}
-          resolve={(key) => renderDisplayName(key, userNames)}
-          showQuota
-          actions={(row) => (
-            <Button
-              variant="outline"
-              size="icon-sm"
-              onClick={() => setEditingUser(row)}
-              title={t("admin.workspaceUsage.editQuota")}
-            >
-              <Pencil className="h-4 w-4" />
-            </Button>
-          )}
-        />
-        <UsageRankCard
-          title={t("admin.workspaceUsage.topAgents")}
-          rows={report?.topAgents ?? []}
-          resolve={(key) => renderDisplayName(key, agentNames)}
-        />
-      </div>
-
-      <UsageSessionCard
-        rows={report?.topSessions ?? []}
-        resolveUser={(key) => renderDisplayName(key, userNames)}
-        resolveAgent={(key) => renderDisplayName(key, agentNames)}
-      />
+      <Tabs defaultValue="overview">
+        <TabsList>
+          <TabsTrigger value="overview">
+            {t("admin.workspaceUsage.overviewTab")}
+          </TabsTrigger>
+          <TabsTrigger value="quota">
+            {t("admin.workspaceUsage.quotaPolicyTab")}
+          </TabsTrigger>
+        </TabsList>
+        <TabsContent value="overview" className="space-y-6">
+          <WorkspaceUsageOverview
+            report={report}
+            userNames={userNames}
+            agentNames={agentNames}
+          />
+        </TabsContent>
+        <TabsContent value="quota">
+          <WorkspaceQuotaPolicyCard
+            onEdit={(row) =>
+              setEditingUser({
+                key: row.userId,
+                userId: row.userId,
+                hardLimitBytes: row.hardLimitBytes,
+                enforcementMode: row.enforcementMode,
+              })
+            }
+          />
+        </TabsContent>
+      </Tabs>
 
       <WorkspaceQuotaDialog
         row={editingUser}
         displayName={
-          editingUser ? renderDisplayName(editingUser.key, userNames) : ""
+          editingUser
+            ? renderDisplayName(
+                "userId" in editingUser && editingUser.userId
+                  ? editingUser.userId
+                  : editingUser.key,
+                userNames,
+              )
+            : ""
         }
         open={!!editingUser}
         onOpenChange={(open) => {

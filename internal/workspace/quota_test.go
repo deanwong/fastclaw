@@ -70,6 +70,16 @@ func TestQuotaGuardedStoreRejectsPredictedOverHardLimit(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
+	if err := db.SaveConfig(ctx, &store.ConfigRecord{
+		Kind:    store.KindSetting,
+		Name:    store.WorkspaceQuotaSettingsName,
+		Enabled: true,
+		Data: map[string]any{
+			"enabled": true,
+		},
+	}); err != nil {
+		t.Fatalf("enable quota settings: %v", err)
+	}
 	now := time.Now().UTC()
 	if err := db.UpsertWorkspaceFSSessionUsage(ctx, &store.WorkspaceFSSessionUsage{
 		UserID:       "u-1",
@@ -110,6 +120,16 @@ func TestQuotaGuardedStoreMonitorModeAllowsAndUpdatesState(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
+	if err := db.SaveConfig(ctx, &store.ConfigRecord{
+		Kind:    store.KindSetting,
+		Name:    store.WorkspaceQuotaSettingsName,
+		Enabled: true,
+		Data: map[string]any{
+			"enabled": true,
+		},
+	}); err != nil {
+		t.Fatalf("enable quota settings: %v", err)
+	}
 	now := time.Now().UTC()
 	if err := db.UpsertWorkspaceFSSessionUsage(ctx, &store.WorkspaceFSSessionUsage{
 		UserID:       "u-1",

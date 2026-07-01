@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   adminUpdateWorkspaceUserQuota,
+  type WorkspaceQuotaUserRow,
   type WorkspaceUsageRank,
 } from "@/api/workspace";
 import { Button } from "@/components/ui/button";
@@ -30,6 +31,12 @@ const GIB = 1024 * 1024 * 1024;
 
 type QuotaMode = "off" | "monitor" | "block";
 
+type QuotaEditableRow = Pick<
+  WorkspaceUsageRank,
+  "key" | "hardLimitBytes" | "enforcementMode"
+> &
+  Partial<Pick<WorkspaceQuotaUserRow, "userId">>;
+
 export function WorkspaceQuotaDialog({
   row,
   displayName,
@@ -37,7 +44,7 @@ export function WorkspaceQuotaDialog({
   onOpenChange,
   onSaved,
 }: {
-  row: WorkspaceUsageRank | null;
+  row: QuotaEditableRow | null;
   displayName: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;

@@ -2207,6 +2207,17 @@ func (d *DBStore) ListUsersPage(ctx context.Context, opts ListUsersOptions) ([]U
 		where = fmt.Sprintf(" WHERE role <> %s", d.ph(1))
 		args = append(args, "app_user")
 	}
+	if q := strings.TrimSpace(opts.Query); q != "" {
+		clause := fmt.Sprintf("(LOWER(username) LIKE %s OR LOWER(email) LIKE %s OR LOWER(display_name) LIKE %s OR id = %s)",
+			d.ph(len(args)+1), d.ph(len(args)+2), d.ph(len(args)+3), d.ph(len(args)+4))
+		if where == "" {
+			where = " WHERE " + clause
+		} else {
+			where += " AND " + clause
+		}
+		needle := "%" + strings.ToLower(q) + "%"
+		args = append(args, needle, needle, needle, q)
+	}
 
 	return queryPage(ctx, d.db, d.ph,
 		`SELECT `+userColumns+` FROM users`+where,

@@ -85,6 +85,73 @@ export interface WorkspaceUserQuota {
   updatedBy: string;
 }
 
+export interface WorkspaceQuotaSettings {
+  enabled: boolean;
+  hardLimitBytes: number;
+  enforcementMode: "off" | "monitor" | "block" | string;
+}
+
+export interface WorkspaceQuotaUserRow {
+  userId: string;
+  username: string;
+  displayName?: string;
+  email?: string;
+  hotSizeBytes: number;
+  fileCount: number;
+  dirCount: number;
+  sessionCount: number;
+  scannedAt?: string;
+  hardLimitBytes: number;
+  enforcementMode: "off" | "monitor" | "block" | string;
+  userHardLimitBytes?: number;
+  userEnforcementMode?: "off" | "monitor" | "block" | string;
+  quotaState: string;
+  quotaStatus: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface WorkspaceQuotaUsersResponse {
+  items: WorkspaceQuotaUserRow[];
+  total: number;
+  limit: number;
+  offset: number;
+  query: string;
+  settings: WorkspaceQuotaSettings;
+}
+
+export async function adminGetWorkspaceQuotaSettings(): Promise<WorkspaceQuotaSettings> {
+  const res = await apiFetch(`/api/admin/workspace-usage/settings`);
+  return res.json();
+}
+
+export async function adminUpdateWorkspaceQuotaSettings(
+  req: WorkspaceQuotaSettings,
+): Promise<WorkspaceQuotaSettings> {
+  const res = await apiFetch(`/api/admin/workspace-usage/settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  return res.json();
+}
+
+export async function adminListWorkspaceQuotaUsers(params?: {
+  query?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<WorkspaceQuotaUsersResponse> {
+  const qs = new URLSearchParams();
+  if (params?.query) qs.set("query", params.query);
+  if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+  if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+  const suffix = qs.toString();
+  const res = await apiFetch(
+    `/api/admin/workspace-usage/quota-users${suffix ? `?${suffix}` : ""}`,
+  );
+  return res.json();
+}
+
 export async function adminUpdateWorkspaceUserQuota(
   userId: string,
   req: {

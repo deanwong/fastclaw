@@ -41,6 +41,7 @@ func QuotaSubjectFromContext(ctx context.Context) (QuotaSubject, bool) {
 }
 
 type QuotaUsageStore interface {
+	GetWorkspaceFSQuotaSettings(ctx context.Context) (store.WorkspaceFSQuotaSettings, error)
 	GetWorkspaceFSUserQuota(ctx context.Context, userID string) (*store.WorkspaceFSUserQuota, error)
 	EvaluateWorkspaceFSUserQuota(ctx context.Context, userID string) (*store.WorkspaceFSUserQuota, error)
 	SetWorkspaceFSUserQuotaState(ctx context.Context, userID, state string, evaluatedBytes int64, reason string) error
@@ -69,6 +70,13 @@ func (s *quotaGuardedStore) Put(ctx context.Context, agentID, projectID, session
 }
 
 func (s *quotaGuardedStore) checkPut(ctx context.Context, subject QuotaSubject, agentID, projectID, sessionID, p string, size int64) error {
+	settings, err := s.quota.GetWorkspaceFSQuotaSettings(ctx)
+	if err != nil {
+		return fmt.Errorf("workspace quota settings lookup: %w", err)
+	}
+	if !settings.Enabled {
+		return nil
+	}
 	quota, err := s.quota.GetWorkspaceFSUserQuota(ctx, subject.UserID)
 	if err != nil {
 		return fmt.Errorf("workspace quota lookup: %w", err)
