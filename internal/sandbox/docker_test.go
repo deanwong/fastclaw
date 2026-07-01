@@ -86,3 +86,23 @@ func TestDockerSandboxSetLabelsSkipsEmptyValues(t *testing.T) {
 		t.Fatal("empty label key should be skipped")
 	}
 }
+
+func TestDockerSandboxPolicyLimitsDefaults(t *testing.T) {
+	cpu, memory := dockerSandboxPolicyLimits(nil)
+	if cpu != defaultDockerSandboxCPU {
+		t.Fatalf("cpu = %q, want %q", cpu, defaultDockerSandboxCPU)
+	}
+	if memory != defaultDockerSandboxMemory {
+		t.Fatalf("memory = %q, want %q", memory, defaultDockerSandboxMemory)
+	}
+}
+
+func TestDockerSandboxPolicyLimitsTrimAndFallback(t *testing.T) {
+	cpu, memory := dockerSandboxPolicyLimits(&Policy{MaxCPU: " 2 ", MaxMemory: ""})
+	if cpu != "2" {
+		t.Fatalf("cpu = %q, want 2", cpu)
+	}
+	if memory != defaultDockerSandboxMemory {
+		t.Fatalf("memory = %q, want %q", memory, defaultDockerSandboxMemory)
+	}
+}

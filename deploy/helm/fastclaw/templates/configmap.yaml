@@ -43,6 +43,12 @@ data:
   {{- with .Values.sandbox.image }}
   FASTCLAW_SANDBOX_IMAGE: {{ . | quote }}
   {{- end }}
+  {{- with .Values.sandbox.maxCpu }}
+  FASTCLAW_SANDBOX_MAX_CPU: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.sandbox.maxMemory }}
+  FASTCLAW_SANDBOX_MAX_MEMORY: {{ . | quote }}
+  {{- end }}
   {{- end }}
 
   {{- with .Values.extraEnv }}

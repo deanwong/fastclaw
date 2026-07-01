@@ -88,6 +88,8 @@ sandbox:
   enabled: false
   backend: e2b                  # "e2b" only (docker not available in k8s)
   image: thinkany/fastclaw-sandbox:latest
+  maxCpu: "0.5"                 # docker backend only; ignored by e2b
+  maxMemory: "256m"             # docker backend only; ignored by e2b
   e2bApiKey: ""
 
 ## Ingress

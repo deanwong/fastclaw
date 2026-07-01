@@ -338,11 +338,12 @@ func (s *DockerSandbox) CreateContext(ctx context.Context) error {
 	}
 
 	// Resource limits
-	if s.policy.MaxCPU != "" {
-		args = append(args, "--cpus", s.policy.MaxCPU)
+	maxCPU, maxMemory := dockerSandboxPolicyLimits(s.policy)
+	if maxCPU != "" {
+		args = append(args, "--cpus", maxCPU)
 	}
-	if s.policy.MaxMemory != "" {
-		args = append(args, "--memory", s.policy.MaxMemory)
+	if maxMemory != "" {
+		args = append(args, "--memory", maxMemory)
 	}
 
 	// Network mode

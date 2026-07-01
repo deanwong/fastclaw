@@ -68,6 +68,8 @@ type EnvSandbox struct {
 	Backend              string // FASTCLAW_SANDBOX_BACKEND  — "docker", "e2b", or "boxlite"
 	Image                string // FASTCLAW_SANDBOX_IMAGE
 	E2BKey               string // E2B_API_KEY
+	MaxCPU               string // FASTCLAW_SANDBOX_MAX_CPU — docker backend only, e.g. "0.5"
+	MaxMemory            string // FASTCLAW_SANDBOX_MAX_MEMORY — docker backend only, e.g. "256m"
 	BoxliteURL           string // FASTCLAW_SANDBOX_BOXLITE_URL — full base URL e.g. https://api.boxlite.ai/v1
 	BoxliteClientID      string // FASTCLAW_SANDBOX_BOXLITE_CLIENT_ID — default "default"
 	BoxliteKey           string // BOXLITE_API_KEY — apikey sent as Authorization: Bearer
@@ -192,6 +194,12 @@ func LoadEnv() *EnvConfig {
 	}
 	if v := os.Getenv("FASTCLAW_SANDBOX_IMAGE"); v != "" {
 		cfg.Sandbox.Image = v
+	}
+	if v := os.Getenv("FASTCLAW_SANDBOX_MAX_CPU"); v != "" {
+		cfg.Sandbox.MaxCPU = v
+	}
+	if v := os.Getenv("FASTCLAW_SANDBOX_MAX_MEMORY"); v != "" {
+		cfg.Sandbox.MaxMemory = v
 	}
 	if v := os.Getenv("E2B_API_KEY"); v != "" {
 		cfg.Sandbox.E2BKey = v
@@ -531,6 +539,12 @@ func (e *EnvConfig) ApplyToConfig(cfg *Config) {
 		}
 		if e.Sandbox.Image != "" {
 			cfg.Sandbox.Image = e.Sandbox.Image
+		}
+		if e.Sandbox.MaxCPU != "" {
+			cfg.Sandbox.MaxCPU = e.Sandbox.MaxCPU
+		}
+		if e.Sandbox.MaxMemory != "" {
+			cfg.Sandbox.MaxMemory = e.Sandbox.MaxMemory
 		}
 		if e.Sandbox.E2BKey != "" {
 			cfg.Sandbox.E2BKey = e.Sandbox.E2BKey

@@ -145,10 +145,15 @@ func buildSystemSandboxPool(cfg config.SandboxCfg, ws *workspace.WorkspaceRuntim
 		if image == "" {
 			image = cfg.Image
 		}
-		policy := &sandbox.Policy{NetMode: cfg.Network}
+		policy := &sandbox.Policy{
+			MaxCPU:    cfg.MaxCPU,
+			MaxMemory: cfg.MaxMemory,
+			NetMode:   cfg.Network,
+		}
 		inner = sandbox.NewDockerExecutorPool(image, home, policy, ws)
 		slog.Info("system sandbox executor pool created",
-			"backend", "docker", "network", cfg.Network)
+			"backend", "docker", "network", cfg.Network,
+			"cpu", cfg.MaxCPU, "memory", cfg.MaxMemory)
 	}
 	idle := time.Duration(cfg.IdleTTLSec) * time.Second
 	if idle <= 0 {

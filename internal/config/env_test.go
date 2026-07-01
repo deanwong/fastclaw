@@ -98,6 +98,22 @@ func TestLoadEnvAppliesSandboxUnitToken(t *testing.T) {
 	}
 }
 
+func TestLoadEnvAppliesSandboxResourceLimits(t *testing.T) {
+	t.Setenv("FASTCLAW_SANDBOX_BACKEND", "docker")
+	t.Setenv("FASTCLAW_SANDBOX_MAX_CPU", "1.5")
+	t.Setenv("FASTCLAW_SANDBOX_MAX_MEMORY", "512m")
+
+	cfg := &Config{}
+	LoadEnv().ApplyToConfig(cfg)
+
+	if got := cfg.Sandbox.MaxCPU; got != "1.5" {
+		t.Fatalf("maxCPU = %q", got)
+	}
+	if got := cfg.Sandbox.MaxMemory; got != "512m" {
+		t.Fatalf("maxMemory = %q", got)
+	}
+}
+
 func TestLoadEnvAppliesSandboxHTSkillToken(t *testing.T) {
 	t.Setenv("FASTCLAW_SANDBOX_BACKEND", "docker")
 	t.Setenv("FASTCLAW_SANDBOX_HTSKILL_TOKEN_ENABLED", "true")

@@ -218,6 +218,8 @@ type SandboxCfg struct {
 	Policy          string `json:"policy,omitempty"`
 	Backend         string `json:"backend,omitempty"`
 	E2BKey          string `json:"e2bKey,omitempty"`
+	MaxCPU          string `json:"maxCPU,omitempty"`
+	MaxMemory       string `json:"maxMemory,omitempty"`
 	// Boxlite (https://github.com/boxlite-ai/boxlite) is a hosted sandbox
 	// service speaking the REST spec at openapi/rest-sandbox-open-api.yaml.
 	// BoxliteURL is the full base URL (default https://api.boxlite.ai/v1);
@@ -798,6 +800,12 @@ func ApplyDefaults(cfg *Config) {
 	}
 	if cfg.Agents.Defaults.MaxToolIterations == 0 {
 		cfg.Agents.Defaults.MaxToolIterations = 40
+	}
+	if cfg.Sandbox.MaxCPU == "" {
+		cfg.Sandbox.MaxCPU = "0.5"
+	}
+	if cfg.Sandbox.MaxMemory == "" {
+		cfg.Sandbox.MaxMemory = "256m"
 	}
 }
 

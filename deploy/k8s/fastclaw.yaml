@@ -126,6 +126,8 @@ data:
   # E2B_API_KEY in fastclaw-secrets above and uncomment the lines below.
   # FASTCLAW_SANDBOX_BACKEND: "e2b"
   # FASTCLAW_SANDBOX_IMAGE: "thinkany/fastclaw-sandbox:latest"   # used when running an E2B custom template
+  # FASTCLAW_SANDBOX_MAX_CPU: "0.5"     # docker backend only; ignored by e2b
+  # FASTCLAW_SANDBOX_MAX_MEMORY: "256m" # docker backend only; ignored by e2b
 
 ---
 # =================== Application (usually no edits) =====================
