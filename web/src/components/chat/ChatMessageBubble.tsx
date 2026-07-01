@@ -14,6 +14,7 @@ import {
 import { ChatMarkdown } from "@/components/chat-markdown";
 import { FilesPanel } from "@/components/chat/FilesPanel";
 import {
+  shouldShowTerminationNotice,
   terminationDescription,
   terminationNoticeTone,
   terminationTitle,
@@ -200,7 +201,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
               iteration_cap (rendered separately above) and plan-mode (not an error).
               Provides a structured title + guidance the user can act on. */}
           {msg.role === "agent" &&
-            msg.metadata?.turnTerminated &&
+            shouldShowTerminationNotice(msg.metadata) &&
             !msg.metadata?.iterationCapReached &&
             !msg.metadata?.planMode && (
               <div

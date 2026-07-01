@@ -1346,8 +1346,11 @@ func forcedFinalDeliveryFallback(reason TurnTerminationReason, maxIterations int
 }
 
 func forcedFinalDeliveryMetadata(reason TurnTerminationReason, maxIterations int) map[string]any {
-	if reason == TurnTerminationReasonLoopDetected {
+	if reason == TurnTerminationReasonIterationCap {
+		return iterationCapMetadata(maxIterations)
+	}
+	if reason == TurnTerminationReasonLoopDetected || reason == TurnTerminationReasonTerminalTool {
 		return terminationMetadata(reason, forcedFinalDeliveryTerminationMessage(reason, maxIterations), nil)
 	}
-	return iterationCapMetadata(maxIterations)
+	return terminationMetadata(reason, forcedFinalDeliveryTerminationMessage(reason, maxIterations), nil)
 }

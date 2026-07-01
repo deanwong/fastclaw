@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { getStatus, getChatHistory, getChatSessions, sendChatStream, stopChat, type AgentInfo, type ChatHistoryMessage, type ChatStreamEvent, type ToolResultMetadata } from "@/lib/api";
 import { useAgentName } from "@/hooks/use-agent-name";
 import { copyText } from "@/lib/utils";
-import { terminationDescription, terminationMetadataFromEventData, terminationNoticeTone, terminationTitle } from "@/lib/turn-termination";
+import { shouldShowTerminationNotice, terminationDescription, terminationMetadataFromEventData, terminationNoticeTone, terminationTitle } from "@/lib/turn-termination";
 import { useLocale } from "@/i18n";
 import { Bot, Send, Copy, Check, SquarePen, MessageSquare, Wrench, ChevronDown, ChevronRight, Square } from "lucide-react";
 import { ChatMarkdown } from "@/components/chat-markdown";
@@ -532,7 +532,7 @@ export default function ChatPage() {
                     >
                       <ChatMarkdown text={msg.content} />
                     </div>
-                    {msg.role === "agent" && msg.metadata?.turnTerminated && (
+                    {msg.role === "agent" && shouldShowTerminationNotice(msg.metadata) && (
                       <div className={`mt-2 flex items-start gap-1.5 rounded-md border px-2.5 py-1.5 text-xs ${terminationNoticeTone(msg.metadata)}`}>
                         <span className="font-medium">{terminationTitle(msg.metadata, t)}</span>
                         <span className="opacity-80">{terminationDescription(msg.metadata, t)}</span>

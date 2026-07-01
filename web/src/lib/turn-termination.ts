@@ -23,7 +23,10 @@ export function terminationMetadataFromEventData(
   return meta;
 }
 
-export function terminationTitle(meta: ToolResultMetadata | undefined, t: TFn): string {
+export function terminationTitle(
+  meta: ToolResultMetadata | undefined,
+  t: TFn,
+): string {
   switch (meta?.terminationReason) {
     case "iteration_cap":
       return t("chat.iterationLimit");
@@ -44,7 +47,10 @@ export function terminationTitle(meta: ToolResultMetadata | undefined, t: TFn): 
   }
 }
 
-export function terminationDescription(meta: ToolResultMetadata | undefined, t: TFn): string {
+export function terminationDescription(
+  meta: ToolResultMetadata | undefined,
+  t: TFn,
+): string {
   if (!meta?.turnTerminated) return "";
   if (meta.iterationCapReached) {
     const budget = meta.iterationCapValue ?? "the configured";
@@ -56,6 +62,14 @@ export function terminationDescription(meta: ToolResultMetadata | undefined, t: 
   const msg = meta.terminationMessage;
   if (!msg) return t("chat.termination.noMessageDesc");
   return msg.length > 160 ? msg.slice(0, 160) + "…" : msg;
+}
+
+export function shouldShowTerminationNotice(
+  meta: ToolResultMetadata | undefined,
+): boolean {
+  if (!meta?.turnTerminated) return false;
+  if (meta.terminationReason === "terminal_tool_error") return false;
+  return true;
 }
 
 export function terminationNoticeTone(meta?: ToolResultMetadata): string {

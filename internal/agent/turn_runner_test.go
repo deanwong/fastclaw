@@ -288,6 +288,13 @@ func TestTurnRunnerStopsToolsAfterTerminalToolError(t *testing.T) {
 	if result.TerminationReason != TurnTerminationReasonTerminalTool {
 		t.Fatalf("termination reason = %q, want %q", result.TerminationReason, TurnTerminationReasonTerminalTool)
 	}
+	last := sess.GetMessages()[len(sess.GetMessages())-1]
+	if got := last.Metadata["terminationReason"]; got != string(TurnTerminationReasonTerminalTool) {
+		t.Fatalf("assistant metadata terminationReason = %#v, want %q", got, TurnTerminationReasonTerminalTool)
+	}
+	if _, ok := last.Metadata["iterationCapReached"]; ok {
+		t.Fatalf("assistant metadata unexpectedly includes iterationCapReached: %#v", last.Metadata)
+	}
 	if len(model.requests) != 2 {
 		t.Fatalf("model call count = %d, want 2", len(model.requests))
 	}
