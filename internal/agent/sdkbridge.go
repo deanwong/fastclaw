@@ -63,7 +63,7 @@ type toolAdapter struct {
 	name        string
 	description string
 	params      interface{}
-	fn          tools.ToolFunc
+	registry    *tools.Registry
 	tracer      observability.RuntimeTracer
 	cfg         observability.Config // gates payload capture
 }
@@ -140,7 +140,7 @@ func (t *toolAdapter) Call(ctx context.Context, input map[string]interface{}, tC
 		return &sdktypes.ToolResult{IsError: true, Error: marshalErr.Error()}, nil
 	}
 
-	result, err := t.fn(ctx, json.RawMessage(argsJSON))
+	result, err := t.registry.Execute(ctx, t.name, string(argsJSON))
 	if err != nil {
 		errText := result
 		if errText != "" {
@@ -224,15 +224,11 @@ func newSDKEngine(sessionID string) *sdkEngine {
 func buildSDKRegistry(fcRegistry *tools.Registry, tracer observability.RuntimeTracer, cfg observability.Config) *sdktools.Registry {
 	sdkReg := sdktools.NewRegistry()
 	for _, def := range fcRegistry.Definitions() {
-		fn := fcRegistry.GetFunc(def.Function.Name)
-		if fn == nil {
-			continue
-		}
 		sdkReg.Register(&toolAdapter{
 			name:        def.Function.Name,
 			description: def.Function.Description,
 			params:      def.Function.Parameters,
-			fn:          fn,
+			registry:    fcRegistry,
 			tracer:      tracer,
 			cfg:         cfg,
 		})
@@ -246,6 +242,8 @@ type toolCallResult struct {
 	toolName   string
 	result     string
 	err        error
+	errorKind  tools.ToolErrorKind
+	terminal   bool
 }
 
 // executeToolsConcurrently runs tool calls using the SDK's concurrent executor.
@@ -325,11 +323,19 @@ func (e *sdkEngine) executeToolsConcurrently(ctx context.Context, fcRegistry *to
 				if resultText == "" && len(resp.Result.Content) > 0 {
 					resultText = resp.Result.Content[0].Text
 				}
+				err := fmt.Errorf("%s", resultText)
+				kind, terminal := tools.ClassifyToolErrorText(resultText)
+				result := resultText
+				if !terminal {
+					result += "\n[Analyze the error above and try a different approach.]"
+				}
 				results[i] = toolCallResult{
 					toolCallID: resp.ToolUseID,
 					toolName:   toolCalls[i].Function.Name,
-					result:     resultText + "\n[Analyze the error above and try a different approach.]",
-					err:        fmt.Errorf("%s", resultText),
+					result:     result,
+					err:        err,
+					errorKind:  kind,
+					terminal:   terminal,
 				}
 				continue
 			}
@@ -343,11 +349,14 @@ func (e *sdkEngine) executeToolsConcurrently(ctx context.Context, fcRegistry *to
 			resultText = strings.Join(parts, "\n")
 		}
 		if resp.Error != nil {
+			kind, terminal := tools.ClassifyToolError(resp.Error)
 			results[i] = toolCallResult{
 				toolCallID: resp.ToolUseID,
 				toolName:   toolCalls[i].Function.Name,
 				result:     resultText,
 				err:        resp.Error,
+				errorKind:  kind,
+				terminal:   terminal,
 			}
 		} else {
 			results[i] = toolCallResult{

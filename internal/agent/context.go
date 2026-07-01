@@ -796,11 +796,15 @@ Four failure modes that cost rounds:
    the dependent call next round. Bundling dependent calls together
    in the same round hurts more than it saves.
 
-When a tool result fails (4xx/5xx, empty, error), the runtime appends
-"[Analyze the error above and try a different approach.]" — that
-means: switch source/strategy, do not just rotate URL components. If
-several rounds in a row come back empty, stop and answer the user
-with what you know, marked clearly as unverified.`)
+When a non-terminal tool result fails (4xx/5xx, empty, retryable
+error), the runtime appends "[Analyze the error above and try a
+different approach.]" — that means: switch source/strategy, do not
+just rotate URL components. Terminal tool errors such as quota
+exceeded, policy denial, or unsupported tools stop further tool use
+for the turn; explain the blocking condition and the required
+user/admin action. If several rounds in a row come back empty, stop
+and answer the user with what you know, marked clearly as
+unverified.`)
 	}
 
 	// 8. Self-updating workspace files + cron scheduling guidance. Same

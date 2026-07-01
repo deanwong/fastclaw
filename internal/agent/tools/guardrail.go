@@ -28,7 +28,7 @@ func (r *Registry) checkGuardrail(ctx context.Context, name, args string) error 
 		return fmt.Errorf("guardrail check: %w", err)
 	}
 	if decision.Decision == guardrail.DecisionDeny {
-		return fmt.Errorf("%s", decision.Reason)
+		return TerminalToolError(ToolErrorPolicyDenied, fmt.Errorf("%s", decision.Reason))
 	}
 	return nil
 }

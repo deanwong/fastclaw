@@ -243,9 +243,19 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 
 		results := a.engine.executeToolsConcurrently(ctx, a.registry, resp.ToolCalls, subTurn.WorkingDir, a.runtimeTracerOrNoop(), a.obsCfg)
 		roundAllFailed := true
+		terminalTool := false
 		for idx, r := range results {
 			tc := resp.ToolCalls[idx]
 			resultContent, _ := extractToolMeta(r.result)
+			if kind, terminal := classifyToolResult(r.err, resultContent); terminal {
+				logx.Warn(ctx, "subagent terminal tool error observed",
+					"agent", a.name,
+					"name", r.toolName,
+					"kind", kind,
+					"error", firstNonEmptyLine(resultContent))
+				terminationReason = TurnTerminationReasonTerminalTool
+				terminalTool = true
+			}
 			if !isFailedToolResult(r.err, resultContent) {
 				roundAllFailed = false
 			}
@@ -260,6 +270,10 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 			allFailedRounds++
 		} else {
 			allFailedRounds = 0
+		}
+		if terminalTool {
+			iterSpan.End(nil)
+			break
 		}
 		iterSpan.End(nil)
 	}
@@ -288,6 +302,9 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 	if finalResp.Content == "" {
 		if terminationReason == TurnTerminationReasonLoopDetected {
 			return "[subagent detected a repeated tool loop without producing a final answer]", nil
+		}
+		if terminationReason == TurnTerminationReasonTerminalTool {
+			return "[subagent stopped after a terminal tool error]", nil
 		}
 		return fmt.Sprintf("[subagent reached %d-iteration limit without producing a final answer]", maxIterations), nil
 	}

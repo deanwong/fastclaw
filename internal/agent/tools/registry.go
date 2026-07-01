@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -691,7 +692,7 @@ func (r *Registry) DefinitionsForMode(builtinAllow []string) []provider.Tool {
 func (r *Registry) Execute(ctx context.Context, name string, args string) (string, error) {
 	tool, ok := r.tools[name]
 	if !ok {
-		return "", fmt.Errorf("unknown tool: %s", name)
+		return "", TerminalToolError(ToolErrorUnsupported, fmt.Errorf("unknown tool: %s", name))
 	}
 	if err := r.checkGuardrail(ctx, name, args); err != nil {
 		return "", err
@@ -699,9 +700,27 @@ func (r *Registry) Execute(ctx context.Context, name string, args string) (strin
 
 	result, err := tool.fn(ctx, json.RawMessage(args))
 	if err != nil {
+		err = classifyToolExecutionError(err)
+		if IsTerminalToolError(err) {
+			return result, err
+		}
 		return result + "\n[Analyze the error above and try a different approach.]", err
 	}
 	return result, nil
+}
+
+func classifyToolExecutionError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var te *ToolError
+	if errors.As(err, &te) {
+		return err
+	}
+	if kind, terminal := ClassifyToolError(err); terminal {
+		return NewToolError(kind, terminal, err)
+	}
+	return err
 }
 
 // SetSandboxRoot restricts the file tools (read_file, write_file, list_dir)

@@ -291,8 +291,8 @@ func TestHandleMessageIterationCapPersistsTerminationEvent(t *testing.T) {
 					ID:   "tc-1",
 					Type: "function",
 					Function: provider.FunctionCall{
-						Name:      "missing_tool",
-						Arguments: `{}`,
+						Name:      "read_file",
+						Arguments: `{"path":"missing.txt"}`,
 					},
 				}}), nil
 			case 2:
@@ -359,8 +359,8 @@ func TestHandleMessageIterationCapTimeoutPrefersContextTimeout(t *testing.T) {
 					ID:   "tc-1",
 					Type: "function",
 					Function: provider.FunctionCall{
-						Name:      "missing_tool",
-						Arguments: `{}`,
+						Name:      "read_file",
+						Arguments: `{"path":"missing.txt"}`,
 					},
 				}}), nil
 			case 2:
@@ -411,8 +411,8 @@ func TestHandleMessageLoopDetectedPersistsLoopTerminationReason(t *testing.T) {
 					ID:   fmt.Sprintf("tc-%d", call),
 					Type: "function",
 					Function: provider.FunctionCall{
-						Name:      "missing_tool",
-						Arguments: `{"same":true}`,
+						Name:      "read_file",
+						Arguments: `{"path":"missing.txt"}`,
 					},
 				}}), nil
 			case 4:
@@ -694,8 +694,8 @@ func TestHandleMessageStreamLoopDetectedPersistsLoopTerminationReason(t *testing
 					ID:   fmt.Sprintf("tc-%d", call),
 					Type: "function",
 					Function: provider.FunctionCall{
-						Name:      "missing_tool",
-						Arguments: `{"same":true}`,
+						Name:      "read_file",
+						Arguments: `{"path":"missing.txt"}`,
 					},
 				}},
 			}, nil

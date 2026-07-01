@@ -27,6 +27,7 @@ const (
 	TurnTerminationReasonSubagentTimeout TurnTerminationReason = "subagent_timeout"
 	TurnTerminationReasonContextTimeout  TurnTerminationReason = "context_timeout"
 	TurnTerminationReasonUserCancelled   TurnTerminationReason = "user_cancelled"
+	TurnTerminationReasonTerminalTool    TurnTerminationReason = "terminal_tool_error"
 )
 
 // terminationMetadata projects a terminal event onto the persisted

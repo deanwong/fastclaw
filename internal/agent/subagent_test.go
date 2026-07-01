@@ -234,8 +234,8 @@ func TestRunSubagentLoopDetectedEmitsTerminationEvent(t *testing.T) {
 					ID:   fmt.Sprintf("tc-%d", call),
 					Type: "function",
 					Function: provider.FunctionCall{
-						Name:      "missing_tool",
-						Arguments: `{"same":true}`,
+						Name:      "read_file",
+						Arguments: `{"path":"missing.txt"}`,
 					},
 				}}}, nil
 			case 4:

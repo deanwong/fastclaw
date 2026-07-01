@@ -483,6 +483,9 @@ type turnRunState struct {
 	totalToolCalls    int
 	allFailedRounds   int
 	terminationReason TurnTerminationReason
+	terminalToolKind  tools.ToolErrorKind
+	terminalToolName  string
+	terminalToolError string
 	stopIterations    bool
 }
 
@@ -1017,6 +1020,27 @@ func (r turnRunner) executeTools(ctx context.Context, msg bus.InboundMessage, se
 		if result.err != nil {
 			logx.Warn(ctx, "tool execution error", "agent", a.name, "name", result.toolName, "error", result.err)
 		}
+		kind, terminal := result.errorKind, result.terminal
+		if kind == "" || !terminal {
+			kind, terminal = classifyToolResult(result.err, resultContent)
+		}
+		if terminal && state.terminationReason != TurnTerminationReasonTerminalTool {
+			state.terminationReason = TurnTerminationReasonTerminalTool
+			state.terminalToolKind = kind
+			state.terminalToolName = result.toolName
+			state.terminalToolError = firstNonEmptyLine(resultContent)
+			state.stopIterations = true
+			if meta == nil {
+				meta = map[string]any{}
+			}
+			meta["errorKind"] = string(kind)
+			meta["terminal"] = true
+			logx.Warn(ctx, "terminal tool error observed",
+				"agent", a.name,
+				"name", result.toolName,
+				"kind", kind,
+				"error", state.terminalToolError)
+		}
 		if isFailedToolResult(result.err, resultContent) {
 			a.registry.RecordToolFailureWithContext(ctx, result.toolName, tc.Function.Arguments, toolFailureSummary(result.err, resultContent))
 		} else {
@@ -1043,6 +1067,13 @@ func (r turnRunner) executeTools(ctx context.Context, msg bus.InboundMessage, se
 	} else {
 		state.allFailedRounds = 0
 	}
+}
+
+func classifyToolResult(err error, content string) (tools.ToolErrorKind, bool) {
+	if kind, terminal := tools.ClassifyToolError(err); terminal {
+		return kind, true
+	}
+	return tools.ClassifyToolErrorText(content)
 }
 
 func (r turnRunner) applyParallelCap(ctx context.Context, calls []provider.ToolCall) ([]provider.ToolCall, []provider.ToolCall) {
@@ -1285,6 +1316,12 @@ func forcedFinalDeliveryNudge(reason TurnTerminationReason, maxIterations int) p
 			Content: "Tool-loop detected: you repeated the same tool call with the same arguments 3 times. Tools are now disabled for this final response — do not attempt to call any. Synthesize what you've already gathered into the most complete deliverable you can, and explicitly mark any remaining gaps as unknown or partial.",
 		}
 	}
+	if reason == TurnTerminationReasonTerminalTool {
+		return provider.Message{
+			Role:    "system",
+			Content: "A terminal tool error occurred in the previous tool result. Tools are now disabled for this final response — do not attempt to call any. Explain the blocking condition to the user and give the required user/admin action. Do not suggest trying alternate tools in this turn.",
+		}
+	}
 	return capReachedNudge(maxIterations)
 }
 
@@ -1292,12 +1329,18 @@ func forcedFinalDeliveryTerminationMessage(reason TurnTerminationReason, maxIter
 	if reason == TurnTerminationReasonLoopDetected {
 		return "The turn stopped after the agent repeated the same tool call 3 times."
 	}
+	if reason == TurnTerminationReasonTerminalTool {
+		return "The turn stopped after a terminal tool error."
+	}
 	return fmt.Sprintf("The turn stopped after reaching the %d tool-call limit.", maxIterations)
 }
 
 func forcedFinalDeliveryFallback(reason TurnTerminationReason, maxIterations int) string {
 	if reason == TurnTerminationReasonLoopDetected {
 		return "I stopped because I detected the same tool call repeating 3 times. The response above is synthesized from the partial results gathered before the loop was cut off."
+	}
+	if reason == TurnTerminationReasonTerminalTool {
+		return "I stopped because a tool returned a terminal error. Please address the blocking condition before asking me to continue."
 	}
 	return fmt.Sprintf("I've reached the maximum number of tool iterations (%d) and couldn't synthesize a final response. The work above represents what I gathered before hitting the limit.", maxIterations)
 }

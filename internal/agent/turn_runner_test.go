@@ -242,3 +242,59 @@ func TestTurnRunnerCoreDisablesToolsAfterFailedRounds(t *testing.T) {
 		t.Fatalf("last request tools = %#v, want nil", model.requests[3].Tools)
 	}
 }
+
+func TestTurnRunnerStopsToolsAfterTerminalToolError(t *testing.T) {
+	toolCall := provider.ToolCall{
+		ID:       "tc-1",
+		Function: provider.FunctionCall{Name: "write_file", Arguments: `{"path":"x","content":"y"}`},
+	}
+	model := &fakeModelCaller{responses: []*provider.Response{
+		{ToolCalls: []provider.ToolCall{toolCall}},
+		{Content: "Workspace quota is exceeded. Please free space or ask an admin to raise the limit."},
+	}}
+	ag := &Agent{
+		name:                 "agent-a",
+		provider:             unusedProvider{},
+		hooks:                NewHookRegistry(),
+		registry:             tools.NewRegistry("", ""),
+		maxToolIterations:    4,
+		maxParallelToolCalls: 1,
+	}
+	sess := session.NewManager(t.TempDir()).Get("web", "", "chat-1", "")
+	runner := turnRunner{
+		agent:       ag,
+		modelCaller: model,
+		toolExecutor: fakeToolExecutor{results: []toolCallResult{{
+			toolCallID: "tc-1",
+			toolName:   "write_file",
+			result:     "workspace: quota exceeded",
+			err:        tools.TerminalToolError(tools.ToolErrorQuotaExceeded, errors.New("workspace: quota exceeded")),
+		}}},
+	}
+	_, turnHandle := observability.NewNoopTracer().StartTurn(context.Background(), observability.TurnMeta{})
+
+	result := runner.Run(context.Background(), bus.InboundMessage{Channel: "web", ChatID: "chat-1"}, preparedTurn{
+		sess:       sess,
+		turnState:  &tools.TurnState{},
+		chatterMem: &Memory{},
+		toolDefs: []provider.Tool{{
+			Type: "function",
+			Function: provider.ToolFunction{
+				Name: "write_file",
+			},
+		}},
+	}, turnHandle)
+
+	if result.TerminationReason != TurnTerminationReasonTerminalTool {
+		t.Fatalf("termination reason = %q, want %q", result.TerminationReason, TurnTerminationReasonTerminalTool)
+	}
+	if len(model.requests) != 2 {
+		t.Fatalf("model call count = %d, want 2", len(model.requests))
+	}
+	if model.requests[1].Tools != nil {
+		t.Fatalf("final request tools = %#v, want nil", model.requests[1].Tools)
+	}
+	if !strings.Contains(result.Reply, "quota") {
+		t.Fatalf("reply = %q, want quota explanation", result.Reply)
+	}
+}
