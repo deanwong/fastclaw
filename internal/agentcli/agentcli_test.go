@@ -152,6 +152,28 @@ func TestInitMaaSProviderUsesEnvProviderKey(t *testing.T) {
 	}
 }
 
+func TestInitMaaSProviderInfersAPIKeyEnvFromMixedCaseProviderKey(t *testing.T) {
+	st := freshStore(t)
+	t.Setenv("FASTCLAW_MAAS_PROVIDER_KEY", "TalentsView")
+	t.Setenv("FASTCLAW_MAAS_API_BASE", "https://maas.internal/v1")
+	t.Setenv("FASTCLAW_MAAS_API_KEY", "maas-key")
+
+	_, err := Init(context.Background(), st, "alpha", InitOptions{
+		Provider: "TalentsView",
+		Model:    "TalentsView/corp-model",
+	})
+	if err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	rec, err := st.GetConfigByName(context.Background(), store.KindProvider, "", "", "TalentsView")
+	if err != nil {
+		t.Fatalf("get provider: %v", err)
+	}
+	if rec.Data["apiKey"] != "maas-key" {
+		t.Fatalf("apiKey = %#v, want maas-key", rec.Data["apiKey"])
+	}
+}
+
 func TestInitRejectsDuplicateName(t *testing.T) {
 	st := freshStore(t)
 

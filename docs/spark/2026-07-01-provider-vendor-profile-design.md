@@ -408,7 +408,7 @@ Add a command:
 
 ```text
 fastclaw provider migrate-profiles --dry-run
-fastclaw provider migrate-profiles --apply
+fastclaw provider migrate-profiles --execute
 ```
 
 The migration has two jobs:
@@ -680,7 +680,7 @@ UI validation:
 4. Back up database.
 5. Run `fastclaw provider migrate-profiles --dry-run`.
 6. Review mapping and model rewrite report.
-7. Run `fastclaw provider migrate-profiles --apply`.
+7. Run `fastclaw provider migrate-profiles --execute`.
 8. Start new service.
 9. Verify provider list.
 10. Verify agent model settings.

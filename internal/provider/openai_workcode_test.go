@@ -31,9 +31,11 @@ func TestNewProviderForConfigEnablesMaaSWorkcodeHeader(t *testing.T) {
 
 	resolveCalls := 0
 	p := NewProviderForConfig(config.DefaultMaaSProviderKey, config.ProviderConfig{
-		APIKey:  "test-key",
-		APIBase: "https://maas.example.com/v1",
-		APIType: "openai-chat",
+		VendorID:  config.VendorTalentsView,
+		ProfileID: "talentsview_test",
+		APIKey:    "test-key",
+		APIBase:   "https://maas.example.com/v1",
+		APIType:   "openai-chat",
 	})
 	openai, ok := p.(*OpenAIProvider)
 	if !ok {

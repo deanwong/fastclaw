@@ -638,7 +638,7 @@ function ProviderStep(props: {
             </Select>
           </div>
           <div className="space-y-1.5">
-            <Label>Provider Name</Label>
+            <Label>Provider Key</Label>
             <Input
               value={props.providerName}
               onChange={(e) => props.setProviderName(e.target.value)}

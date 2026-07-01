@@ -350,7 +350,7 @@ fastclaw agents config alpha set provider.openai.apiKeyEnv OPENAI_API_KEY
 fastclaw agents config alpha set provider.openrouter.apiBase https://openrouter.ai/api/v1
 fastclaw agents config alpha set provider.openai.model gpt-4o      # adds; idempotent
 fastclaw agents config alpha set provider.openai.models '[]'        # explicit clear
-# Built-in MaaS uses FASTCLAW_MAAS_PROVIDER_KEY (default: maas) and FASTCLAW_MAAS_API_BASE.
+# Built-in MaaS uses FASTCLAW_MAAS_PROVIDER_KEY (default: TalentsView) and FASTCLAW_MAAS_API_BASE.
 fastclaw agents config alpha set provider.maas.apiKey sk-...
 ```
 

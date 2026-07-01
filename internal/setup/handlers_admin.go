@@ -265,11 +265,36 @@ func (s *Server) handleOnboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Provider != "" && req.APIKey != "" {
+		vendorID := config.InferProviderVendorID(req.Provider)
+		vendor, ok := config.ProviderVendorByID(vendorID)
+		if !ok {
+			jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "unknown provider vendor"})
+			return
+		}
+		profileID, err := config.GenerateProfileID(vendor.ID, func(candidate string) bool {
+			rows, err := s.dataStore.QueryAllConfigs(r.Context(), store.KindProvider)
+			if err != nil {
+				return true
+			}
+			for _, row := range rows {
+				if row.Name == candidate {
+					return true
+				}
+			}
+			return false
+		})
+		if err != nil {
+			jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
 		pcfg := config.ProviderConfig{
-			APIBase:  req.APIBase,
-			APIKey:   req.APIKey,
-			APIType:  req.APIType,
-			AuthType: req.AuthType,
+			VendorID:    vendor.ID,
+			ProfileID:   profileID,
+			DisplayName: vendor.DisplayName,
+			APIBase:     req.APIBase,
+			APIKey:      req.APIKey,
+			APIType:     req.APIType,
+			AuthType:    req.AuthType,
 		}
 		pcfg = config.ApplyProviderDefaults(req.Provider, pcfg)
 		// Seed the chosen model into Provider.Models so the Models /
@@ -280,13 +305,13 @@ func (s *Server) handleOnboard(w http.ResponseWriter, r *http.Request) {
 		if req.Model != "" {
 			pcfg.Models = []config.ModelEntry{{ID: req.Model, Name: req.Model}}
 		}
-		if err := scope.SaveProviderByScope(r.Context(), s.dataStore, scope.System, "", req.Provider, pcfg); err != nil {
+		if err := scope.SaveProviderByScope(r.Context(), s.dataStore, scope.System, "", profileID, pcfg); err != nil {
 			jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 		if req.Model != "" {
 			defaults := map[string]interface{}{
-				"model": req.Provider + "/" + req.Model,
+				"model": profileID + "/" + req.Model,
 			}
 			if err := scope.SaveSettingByScope(r.Context(), s.dataStore, scope.System, "", "agents.defaults", defaults); err != nil {
 				jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})

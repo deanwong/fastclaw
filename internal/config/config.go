@@ -382,11 +382,14 @@ type ModelEntry struct {
 // the JSON shape inside agents.config and as the resolved per-(scope, name)
 // view assembled by the providers resolver.
 type ProviderConfig struct {
-	APIKey   string       `json:"apiKey"`
-	APIBase  string       `json:"apiBase"`
-	APIType  string       `json:"apiType,omitempty"`
-	AuthType string       `json:"authType,omitempty"`
-	Models   []ModelEntry `json:"models,omitempty"`
+	VendorID    string       `json:"vendorId"`
+	ProfileID   string       `json:"profileId"`
+	DisplayName string       `json:"displayName"`
+	APIKey      string       `json:"apiKey"`
+	APIBase     string       `json:"apiBase"`
+	APIType     string       `json:"apiType,omitempty"`
+	AuthType    string       `json:"authType,omitempty"`
+	Models      []ModelEntry `json:"models,omitempty"`
 }
 
 // UnmarshalJSON handles a long-deprecated `api` alias for `apiType`.

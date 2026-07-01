@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback } from "react";
 import {
+  getConfig,
   listProviders,
   createProvider,
   updateProvider,
@@ -10,25 +11,50 @@ import {
   type ScopeName,
 } from "@/lib/api";
 import { ScopePicker } from "@/components/scope-picker";
+import { PROVIDER_LABELS, PROVIDER_PRESETS, providerPresetConfig } from "@/lib/provider-presets";
 
 export default function ProvidersPage() {
   const [scope, setScope] = useState<ScopeName>("system");
   const [scopeId, setScopeId] = useState<string>("");
   const [rows, setRows] = useState<ProviderRow[]>([]);
   const [error, setError] = useState("");
+  const [allowedVendors, setAllowedVendors] = useState<Array<{ id: string; displayName: string }>>([]);
   const [draft, setDraft] = useState({
-    name: "",
+    vendorId: "TalentsView",
+    displayName: "",
     apiBase: "",
     apiKey: "",
     apiType: "openai-chat",
     authType: "bearer-token",
   });
+  const vendorOptions = allowedVendors.length > 0
+    ? allowedVendors
+    : Object.keys(PROVIDER_PRESETS).map((id) => ({ id, displayName: PROVIDER_LABELS[id] || id }));
 
   const refresh = useCallback(async () => {
     setError("");
-    const r = await listProviders(scope, scopeId);
+    const [r, cfg] = await Promise.all([
+      listProviders(scope, scopeId),
+      getConfig().catch(() => null),
+    ]);
     if (r.providers) setRows(r.providers);
     if (r.error) setError(r.error);
+    const vendors = cfg?.meta?.providerVendors || [];
+    setAllowedVendors(vendors);
+    if (vendors.length > 0) {
+      setDraft((prev) => {
+        if (vendors.some((v) => v.id === prev.vendorId)) return prev;
+        const vendorId = vendors[0].id;
+        const preset = providerPresetConfig(vendorId);
+        return {
+          ...prev,
+          vendorId,
+          apiBase: preset.apiBase,
+          apiType: preset.apiType,
+          authType: preset.authType,
+        };
+      });
+    }
   }, [scope, scopeId]);
 
   useEffect(() => {
@@ -38,13 +64,14 @@ export default function ProvidersPage() {
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
     setError("");
-    if (!draft.name) return;
     const res = await createProvider({ scope, scopeId, ...draft });
     if (res.error) {
       setError(res.error);
       return;
     }
-    setDraft({ name: "", apiBase: "", apiKey: "", apiType: "openai-chat", authType: "bearer-token" });
+    const vendorId = vendorOptions[0]?.id || "TalentsView";
+    const preset = providerPresetConfig(vendorId);
+    setDraft({ vendorId, displayName: "", apiBase: preset.apiBase, apiKey: "", apiType: preset.apiType, authType: preset.authType });
     refresh();
   }
 
@@ -55,7 +82,7 @@ export default function ProvidersPage() {
   }
 
   async function handleDelete(row: ProviderRow) {
-    if (!confirm(`Delete provider ${row.name} at ${row.scope}/${row.scopeId || "(global)"}?`)) return;
+    if (!confirm(`Delete provider ${row.displayName || row.name} at ${row.scope}/${row.scopeId || "(global)"}?`)) return;
     const res = await deleteProvider(row.id);
     if (res.error) setError(res.error);
     refresh();
@@ -75,7 +102,20 @@ export default function ProvidersPage() {
       <form onSubmit={handleCreate} className="mb-6 space-y-3 rounded-lg border border-zinc-800 bg-zinc-900 p-4">
         <h2 className="font-semibold">Add provider</h2>
         <div className="grid grid-cols-2 gap-3">
-          <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="name (e.g. openai)" className="rounded border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm" />
+          <input value={draft.displayName} onChange={(e) => setDraft({ ...draft, displayName: e.target.value })} placeholder="配置名称（可选）" className="rounded border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm" />
+          <select
+            value={draft.vendorId}
+            onChange={(e) => {
+              const vendorId = e.target.value;
+              const preset = providerPresetConfig(vendorId);
+              setDraft({ ...draft, vendorId, apiBase: preset.apiBase, apiType: preset.apiType, authType: preset.authType });
+            }}
+            className="rounded border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm"
+          >
+            {vendorOptions.map((vendor) => (
+              <option key={vendor.id} value={vendor.id}>{vendor.displayName}</option>
+            ))}
+          </select>
           <input value={draft.apiBase} onChange={(e) => setDraft({ ...draft, apiBase: e.target.value })} placeholder="API base URL" className="rounded border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm" />
         </div>
         <input type="password" value={draft.apiKey} onChange={(e) => setDraft({ ...draft, apiKey: e.target.value })} placeholder="API key" className="w-full rounded border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm" />
@@ -97,7 +137,7 @@ export default function ProvidersPage() {
       <table className="w-full text-sm">
         <thead className="text-left text-zinc-400">
           <tr>
-            <th className="py-2">Name</th>
+            <th className="py-2">Provider</th>
             <th>API Base</th>
             <th>Key</th>
             <th>Type</th>
@@ -107,7 +147,10 @@ export default function ProvidersPage() {
         <tbody>
           {rows.map((row) => (
             <tr key={row.id} className="border-t border-zinc-800">
-              <td className="py-3 font-medium">{row.name}</td>
+              <td className="py-3 font-medium">
+                <div>{row.vendorDisplayName || row.vendorId}</div>
+                <div className="text-xs text-zinc-500">{row.displayName || row.name}</div>
+              </td>
               <td>
                 <input
                   defaultValue={row.apiBase}

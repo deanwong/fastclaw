@@ -53,13 +53,13 @@ import {
   PROVIDER_LABELS,
   PROVIDER_PRESETS,
   applyMaaSPreset,
+  defaultProfileDisplayName,
   presetModelIds,
-  providerDisplayName,
-  providerNameForSave,
   providerPresetConfig,
   providerPresetKey,
   usesBuiltInApiBase,
   usesLockedTransport,
+  vendorDisplayName,
 } from "@/lib/provider-presets";
 
 // Per-agent Models page — same UI/UX as the admin /models page, but
@@ -74,6 +74,10 @@ import {
 interface ProviderEntry {
   id: string;          // configs row id — required for PUT/DELETE
   name: string;
+  profileId: string;
+  vendorId: string;
+  vendorDisplayName: string;
+  displayName: string;
   apiBase: string;
   apiKey: string;      // unmasked draft (only set while editing)
   maskedKey: string;   // server-returned masked key for display
@@ -117,7 +121,8 @@ export default function AgentModelsPage() {
   const [model, setModel] = useState("");
   const [systemDefault, setSystemDefault] = useState("");
   const [systemProviders, setSystemProviders] = useState<string[]>([]);
-  const [maasProviderKey, setMaaSProviderKey] = useState("maas");
+  const [maasProviderKey, setMaaSProviderKey] = useState("TalentsView");
+  const [allowedVendors, setAllowedVendors] = useState<Array<{ id: string; displayName: string }>>([]);
   // Default true so the toggle reflects the on-state during the brief
   // window before fetchAll resolves. Backend treats absent key as on
   // (agentShareModelConfig in handlers_agents.go) — keep these aligned.
@@ -133,8 +138,8 @@ export default function AgentModelsPage() {
   // scopes (e.g. agent's "openai" override + system's "openai"). Lookups
   // for edit / test must use id.
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [formPreset, setFormPreset] = useState("maas");
-  const [formName, setFormName] = useState("");
+  const [formVendorId, setFormVendorId] = useState("TalentsView");
+  const [formDisplayName, setFormDisplayName] = useState("");
   const [formApiBase, setFormApiBase] = useState("");
   const [formApiKey, setFormApiKey] = useState("");
   const [formApiType, setFormApi] = useState("openai-chat");
@@ -150,8 +155,30 @@ export default function AgentModelsPage() {
   const allModelsPassed =
     cleanModelRows.length === 0 ||
     cleanModelRows.every((t) => modelTests[t.idx]?.status === "success");
-  const formUsesBuiltInApiBase = usesBuiltInApiBase(formPreset, formName);
-  const formUsesLockedTransport = usesLockedTransport(formPreset, formName);
+  const formUsesBuiltInApiBase = usesBuiltInApiBase(formVendorId);
+  const formUsesLockedTransport = usesLockedTransport(formVendorId);
+  const providerSelectionLabel = (providerId: string, modelId?: string) => {
+    const provider = providers.find((p) => p.name === providerId || p.profileId === providerId);
+    const vendorLabel = provider?.vendorDisplayName || vendorDisplayName(providerId, providerId);
+    const profileLabel = provider?.displayName || providerId;
+    if (!modelId) return `${vendorLabel} / ${profileLabel}`;
+    const modelLabel = provider?.models.find((m) => m.id === modelId)?.name || modelId;
+    return `${vendorLabel} / ${profileLabel} / ${modelLabel}`;
+  };
+  const parseModelRef = (ref: string) => {
+    const [providerId, ...rest] = ref.split("/");
+    return { providerId, modelId: rest.join("/") || undefined };
+  };
+  const currentModelLabel = (() => {
+    const { providerId, modelId } = parseModelRef(model);
+    return model ? providerSelectionLabel(providerId, modelId) : "";
+  })();
+  const systemDefaultLabel = systemDefault
+    ? (() => {
+        const { providerId, modelId } = parseModelRef(systemDefault);
+        return providerSelectionLabel(providerId, modelId);
+      })()
+    : "";
 
   // Dropdown lists models from every scope the agent will resolve at
   // runtime — agent overrides shadow user, user overrides system. We
@@ -169,7 +196,7 @@ export default function AgentModelsPage() {
           const value = `${p.name}/${m.id}`;
           if (seen.has(value)) continue;
           seen.add(value);
-          out.push({ value, label: `${providerDisplayName(p.name)}/${m.name || m.id}` });
+          out.push({ value, label: `${p.vendorDisplayName} / ${p.displayName} / ${m.name || m.id}` });
         }
       }
     }
@@ -206,6 +233,10 @@ export default function AgentModelsPage() {
       const toEntry = (r: ProviderRow, sc: ProviderEntry["scope"]): ProviderEntry => ({
         id: r.id,
         name: r.name,
+        profileId: r.profileId || r.name,
+        vendorId: r.vendorId,
+        vendorDisplayName: r.vendorDisplayName || vendorDisplayName(r.vendorId, r.vendorId),
+        displayName: r.displayName || r.name,
         apiBase: r.apiBase || "",
         apiKey: "",
         maskedKey: r.apiKey || "",
@@ -223,6 +254,7 @@ export default function AgentModelsPage() {
       setSystemDefault(cfg?.agents?.defaults?.model || "");
       setSystemProviders(toRows(sysScopeRes).map((r) => r.name));
       setMaaSProviderKey(applyMaaSPreset(cfg?.meta?.maasProvider));
+      setAllowedVendors(cfg?.meta?.providerVendors || []);
       // The agent's own model override is already resolved server-side
       // by handleGetAgent → agentScopeModel (configs row at scope=agent,
       // name=agents.defaults). Reading from agentRec keeps this page in
@@ -251,15 +283,15 @@ export default function AgentModelsPage() {
   const openAddDialog = () => {
     setEditingName(null);
     setEditingId(null);
-    const preset = maasProviderKey;
-    const cfg = providerPresetConfig(preset);
-    setFormPreset(preset);
-    setFormName(preset);
+    const vendorId = maasProviderKey;
+    const cfg = providerPresetConfig(vendorId);
+    setFormVendorId(vendorId);
+    setFormDisplayName(defaultProfileDisplayName(vendorId));
     setFormApiBase(cfg.apiBase);
     setFormApi(cfg.apiType);
     setFormAuthType(cfg.authType);
     setFormApiKey("");
-    setFormModels(presetModelRows(preset));
+    setFormModels(presetModelRows(vendorId));
     setModelTests({});
     setDialogOpen(true);
   };
@@ -267,9 +299,9 @@ export default function AgentModelsPage() {
   const openEditDialog = (provider: ProviderEntry) => {
     setEditingName(provider.name);
     setEditingId(provider.id);
-    const preset = providerPresetKey(provider.name);
-    setFormPreset(preset);
-    setFormName(preset === "custom" ? provider.name : preset);
+    const vendorId = providerPresetKey(provider.vendorId);
+    setFormVendorId(vendorId);
+    setFormDisplayName(provider.displayName);
     setFormApiBase(provider.apiBase);
     setFormApi(provider.apiType);
     setFormAuthType(provider.authType || "bearer-token");
@@ -301,12 +333,12 @@ export default function AgentModelsPage() {
   // mode (openEditDialog) loads stored models directly and never goes
   // through this path, so user-saved configurations are never clobbered.
   const handlePresetChange = (preset: string) => {
-    setFormPreset(preset);
     const cfg = providerPresetConfig(preset);
+    setFormVendorId(preset);
     setFormApiBase(cfg.apiBase);
     setFormApi(cfg.apiType);
     setFormAuthType(cfg.authType);
-    setFormName(preset === "custom" ? "" : preset);
+    setFormDisplayName(defaultProfileDisplayName(preset));
     setFormModels(presetModelRows(preset));
     setModelTests({});
   };
@@ -336,7 +368,7 @@ export default function AgentModelsPage() {
                 authType: formAuthType,
               })
             : await testProvider({
-                name: formName,
+                vendorId: formVendorId,
                 apiBase: formApiBase,
                 apiKey: formApiKey,
                 model: id,
@@ -401,8 +433,6 @@ export default function AgentModelsPage() {
 
   const handleSaveProvider = async () => {
     if (!agentId) return;
-    const name = providerNameForSave(formPreset, formName);
-    if (!name) return;
     const cleanedModels = formModels.filter((m) => m.id.trim());
     const editingRow = editingId
       ? providers.find((p) => p.id === editingId)
@@ -416,13 +446,15 @@ export default function AgentModelsPage() {
           apiKey: formApiKey || undefined,
           apiType: formApiType,
           authType: formAuthType,
+          displayName: formDisplayName,
           models: cleanedModels,
         });
       } else {
         await createProvider({
           scope: "agent",
           scopeId: agentId,
-          name,
+          vendorId: formVendorId,
+          displayName: formDisplayName || defaultProfileDisplayName(formVendorId),
           apiBase: formApiBase,
           apiKey: formApiKey,
           apiType: formApiType,
@@ -596,12 +628,16 @@ export default function AgentModelsPage() {
             disabled={saving}
           >
             <SelectTrigger className="font-mono text-sm max-w-md">
-              <SelectValue placeholder={inheriting ? `Inherit (${systemDefault || "no system default"})` : "Select a model"} />
+              <SelectValue>
+                {inheriting
+                  ? `Inherit (${systemDefaultLabel || "no system default"})`
+                  : currentModelLabel}
+              </SelectValue>
             </SelectTrigger>
             <SelectContent alignItemWithTrigger={false} className="!w-auto !min-w-[var(--anchor-width)] !overflow-x-visible">
               {allModelOptions.map((opt) => (
                 <SelectItem key={opt.value} value={opt.value}>
-                  <span className="font-mono text-sm whitespace-nowrap">{opt.value}</span>
+                  <span className="text-sm whitespace-nowrap">{opt.label}</span>
                 </SelectItem>
               ))}
             </SelectContent>
@@ -611,7 +647,7 @@ export default function AgentModelsPage() {
             value={model}
             onChange={(e) => setModel(e.target.value)}
             onBlur={() => handleModelChange(model)}
-            placeholder={systemDefault ? `Inherit (${systemDefault})` : "Add a provider with models below"}
+            placeholder={systemDefaultLabel ? `Inherit (${systemDefaultLabel})` : "Add a provider with models below"}
             className="font-mono text-sm max-w-md"
           />
         )}
@@ -621,7 +657,7 @@ export default function AgentModelsPage() {
               Using system default
               {systemDefault ? (
                 <>
-                  : <code className="text-[11px]">{systemDefault}</code>
+                  : <code className="text-[11px]">{systemDefaultLabel}</code>
                 </>
               ) : (
                 <> (none configured)</>
@@ -637,7 +673,7 @@ export default function AgentModelsPage() {
                 <>
                   {" "}
                   Clearing falls back to{" "}
-                  <code className="text-[11px]">{systemDefault}</code>.
+                  <code className="text-[11px]">{systemDefaultLabel}</code>.
                 </>
               )}
             </>
@@ -690,7 +726,10 @@ export default function AgentModelsPage() {
                 <TableRow key={`${provider.scope}:${provider.id}`}>
                   <TableCell className="font-medium">
                     <div className="flex items-center gap-2">
-                      {providerDisplayName(provider.name)}
+                      <span>
+                        {provider.displayName}
+                        <span className="block text-xs text-muted-foreground">{provider.vendorDisplayName}</span>
+                      </span>
                       {editable && systemProviders.includes(provider.name) && (
                         <Badge variant="outline" className="text-[10px]">
                           {t("agent.models.shadowsSystem")}
@@ -762,18 +801,26 @@ export default function AgentModelsPage() {
             <DialogTitle>
               {editingName ? t("models.editProvider") : t("models.createProvider")}
             </DialogTitle>
-            <DialogDescription>
-              Configure an LLM provider scoped to{" "}
-              <strong>{agentName || "this agent"}</strong>. Use the same name as
-              a system provider to shadow it.
-            </DialogDescription>
+          <DialogDescription>
+            Choose a provider vendor and configure a profile scoped to{" "}
+            <strong>{agentName || "this agent"}</strong>.
+          </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
+                <Label>{t("models.providerName")}</Label>
+                <Input
+                  value={formDisplayName}
+                  onChange={(e) => setFormDisplayName(e.target.value)}
+                  placeholder="编程专用"
+                  className="text-sm"
+                />
+              </div>
+              <div className="space-y-1.5">
                 <Label>{t("models.providerLabel")}</Label>
                 <Select
-                  value={formPreset}
+                  value={formVendorId}
                   onValueChange={(v: string | null) => v && handlePresetChange(v)}
                   disabled={!!editingName}
                 >
@@ -783,23 +830,13 @@ export default function AgentModelsPage() {
                     </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
-                    {Object.keys(PROVIDER_PRESETS).map((p) => (
+                    {(allowedVendors.length > 0 ? allowedVendors.map((v) => v.id) : Object.keys(PROVIDER_PRESETS)).map((p) => (
                       <SelectItem key={p} value={p}>
-                        {PROVIDER_LABELS[p] ?? p}
+                        {allowedVendors.find((v) => v.id === p)?.displayName || PROVIDER_LABELS[p] || p}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
-              </div>
-              <div className="space-y-1.5">
-                <Label>{t("models.providerName")}</Label>
-                <Input
-                  value={formName}
-                  onChange={(e) => setFormName(e.target.value)}
-                  placeholder="openai"
-                  className="font-mono text-sm"
-                  disabled={!!editingName || formUsesLockedTransport}
-                />
               </div>
             </div>
 
@@ -998,7 +1035,7 @@ export default function AgentModelsPage() {
             </Button>
             <Button
               onClick={handleSaveProvider}
-              disabled={!formName.trim() || saving || !allModelsPassed}
+              disabled={saving || !allModelsPassed}
             >
               {editingName ? t("models.update") : t("models.addModel")}
             </Button>

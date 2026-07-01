@@ -17,6 +17,7 @@ func providerCmd() *cobra.Command {
 	cmd.AddCommand(providerListCmd())
 	cmd.AddCommand(providerCreateCmd())
 	cmd.AddCommand(providerDeleteCmd())
+	cmd.AddCommand(providerMigrateProfilesCmd())
 	return cmd
 }
 

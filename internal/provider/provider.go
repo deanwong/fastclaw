@@ -356,13 +356,13 @@ func NewProviderForConfig(name string, pc config.ProviderConfig) Provider {
 	if pc.APIType == "anthropic-messages" {
 		return NewAnthropic(pc.APIKey, pc.APIBase)
 	}
-	opts := openAIOptionsForConfig(name)
+	opts := openAIOptionsForConfig(pc)
 	return NewOpenAI(pc.APIKey, pc.APIBase, opts...)
 }
 
-func openAIOptionsForConfig(name string) []OpenAIOption {
+func openAIOptionsForConfig(pc config.ProviderConfig) []OpenAIOption {
 	var opts []OpenAIOption
-	if header := config.ProviderWorkcodeHeader(name); header != "" {
+	if header := config.ProviderWorkcodeHeader(pc); header != "" {
 		opts = append(opts, WithOpenAIWorkcodeHeader(header))
 	}
 	return opts

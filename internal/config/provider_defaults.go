@@ -1,11 +1,39 @@
 package config
 
-import "strings"
+import (
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"math/big"
+	"strings"
+	"unicode"
+)
 
 const (
 	DefaultMaaSProviderKey   = "TalentsView"
 	DefaultMaaSProviderLabel = "泰为 MaaS"
+
+	VendorTalentsView = "TalentsView"
+	VendorOpenAI      = "OpenAI"
+	VendorOpenRouter  = "OpenRouter"
+	VendorAnthropic   = "Anthropic"
+	VendorDeepSeek    = "DeepSeek"
+	VendorOllama      = "Ollama"
+	VendorMistral     = "Mistral"
+	VendorGroq        = "Groq"
+	VendorCustom      = "Custom"
 )
+
+type ProviderVendor struct {
+	ID              string
+	DisplayName     string
+	DefaultAPIBase  string
+	DefaultAPIType  string
+	DefaultAuthType string
+	BuiltInAPIBase  bool
+	LockedTransport bool
+	WorkcodeHeader  string
+}
 
 func MaaSProviderKey() string {
 	if key := strings.TrimSpace(LoadEnv().LLM.MaaSProviderKey); key != "" {
@@ -21,53 +49,165 @@ func MaaSProviderLabel() string {
 	return DefaultMaaSProviderLabel
 }
 
-func IsMaaSProvider(name string) bool {
-	return strings.EqualFold(strings.TrimSpace(name), MaaSProviderKey())
-}
-
-func ProviderWorkcodeHeader(name string) string {
-	if IsMaaSProvider(name) {
-		return "USERID"
+func ProviderVendors() map[string]ProviderVendor {
+	env := LoadEnv()
+	return map[string]ProviderVendor{
+		VendorTalentsView: {
+			ID:              VendorTalentsView,
+			DisplayName:     MaaSProviderLabel(),
+			DefaultAPIBase:  env.LLM.MaaSAPIBase,
+			DefaultAPIType:  "openai-chat",
+			DefaultAuthType: "bearer-token",
+			BuiltInAPIBase:  true,
+			LockedTransport: true,
+			WorkcodeHeader:  "USERID",
+		},
+		VendorOpenAI: {
+			ID:              VendorOpenAI,
+			DisplayName:     "OpenAI",
+			DefaultAPIBase:  "https://api.openai.com/v1",
+			DefaultAPIType:  "openai-chat",
+			DefaultAuthType: "bearer-token",
+		},
+		VendorOpenRouter: {
+			ID:              VendorOpenRouter,
+			DisplayName:     "OpenRouter",
+			DefaultAPIBase:  "https://openrouter.ai/api/v1",
+			DefaultAPIType:  "openai-chat",
+			DefaultAuthType: "bearer-token",
+		},
+		VendorAnthropic: {
+			ID:              VendorAnthropic,
+			DisplayName:     "Anthropic",
+			DefaultAPIBase:  "https://api.anthropic.com",
+			DefaultAPIType:  "anthropic-messages",
+			DefaultAuthType: "api-key",
+		},
+		VendorDeepSeek: {
+			ID:              VendorDeepSeek,
+			DisplayName:     "DeepSeek",
+			DefaultAPIBase:  "https://api.deepseek.com",
+			DefaultAPIType:  "openai-chat",
+			DefaultAuthType: "bearer-token",
+		},
+		VendorOllama: {
+			ID:              VendorOllama,
+			DisplayName:     "Ollama",
+			DefaultAPIBase:  "http://localhost:11434/v1",
+			DefaultAPIType:  "openai-chat",
+			DefaultAuthType: "bearer-token",
+		},
+		VendorMistral: {
+			ID:              VendorMistral,
+			DisplayName:     "Mistral",
+			DefaultAPIBase:  "https://api.mistral.ai/v1",
+			DefaultAPIType:  "openai-chat",
+			DefaultAuthType: "bearer-token",
+		},
+		VendorGroq: {
+			ID:              VendorGroq,
+			DisplayName:     "Groq",
+			DefaultAPIBase:  "https://api.groq.com/openai/v1",
+			DefaultAPIType:  "openai-chat",
+			DefaultAuthType: "bearer-token",
+		},
+		VendorCustom: {
+			ID:              VendorCustom,
+			DisplayName:     "Custom",
+			DefaultAPIType:  "openai-chat",
+			DefaultAuthType: "bearer-token",
+		},
 	}
-	return ""
 }
 
-// ProviderDefaults returns built-in defaults for known provider keys.
-// The company MaaS transport settings are deployment-owned; users still
-// provide their own API key and model ids.
-func ProviderDefaults(name string) ProviderConfig {
-	if IsMaaSProvider(name) {
-		return ProviderConfig{
-			APIBase:  LoadEnv().LLM.MaaSAPIBase,
-			APIType:  "openai-chat",
-			AuthType: "bearer-token",
+func ProviderVendorByID(id string) (ProviderVendor, bool) {
+	id = strings.TrimSpace(id)
+	for _, v := range ProviderVendors() {
+		if strings.EqualFold(v.ID, id) {
+			return v, true
 		}
 	}
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "anthropic":
-		return ProviderConfig{APIBase: "https://api.anthropic.com", APIType: "anthropic-messages", AuthType: "api-key"}
-	case "openrouter":
-		return ProviderConfig{APIBase: "https://openrouter.ai/api/v1", APIType: "openai-chat", AuthType: "bearer-token"}
-	case "ollama":
-		return ProviderConfig{APIBase: "http://localhost:11434/v1", APIType: "openai-chat", AuthType: "bearer-token"}
-	case "groq":
-		return ProviderConfig{APIBase: "https://api.groq.com/openai/v1", APIType: "openai-chat", AuthType: "bearer-token"}
-	case "deepseek":
-		return ProviderConfig{APIBase: "https://api.deepseek.com", APIType: "openai-chat", AuthType: "bearer-token"}
-	case "mistral":
-		return ProviderConfig{APIBase: "https://api.mistral.ai/v1", APIType: "openai-chat", AuthType: "bearer-token"}
+	return ProviderVendor{}, false
+}
+
+func InferProviderVendorID(oldName string) string {
+	n := strings.TrimSpace(oldName)
+	switch strings.ToLower(n) {
+	case strings.ToLower(MaaSProviderKey()), strings.ToLower(DefaultMaaSProviderKey), "maas":
+		return VendorTalentsView
 	case "openai":
-		return ProviderConfig{APIBase: "https://api.openai.com/v1", APIType: "openai-chat", AuthType: "bearer-token"}
+		return VendorOpenAI
+	case "openrouter":
+		return VendorOpenRouter
+	case "anthropic":
+		return VendorAnthropic
+	case "deepseek":
+		return VendorDeepSeek
+	case "ollama":
+		return VendorOllama
+	case "mistral":
+		return VendorMistral
+	case "groq":
+		return VendorGroq
 	default:
-		return ProviderConfig{}
+		return VendorCustom
 	}
 }
 
-// ApplyProviderDefaults fills unset transport fields from built-in presets.
-// It intentionally does not touch APIKey or Models, which are user-owned.
-func ApplyProviderDefaults(name string, pc ProviderConfig) ProviderConfig {
-	defaults := ProviderDefaults(name)
-	if IsMaaSProvider(name) && defaults.APIBase != "" {
+func ProviderVendorAllowlist() map[string]bool {
+	raw := strings.TrimSpace(LoadEnv().LLM.ProviderVendors)
+	if raw == "" {
+		return nil
+	}
+	out := map[string]bool{}
+	for _, part := range strings.Split(raw, ",") {
+		id := strings.TrimSpace(part)
+		if id == "" {
+			continue
+		}
+		if v, ok := ProviderVendorByID(id); ok {
+			out[v.ID] = true
+			continue
+		}
+		out[id] = true
+	}
+	return out
+}
+
+func ProviderVendorAllowed(vendorID string) bool {
+	allowed := ProviderVendorAllowlist()
+	if len(allowed) == 0 {
+		return true
+	}
+	v, ok := ProviderVendorByID(vendorID)
+	if !ok {
+		return false
+	}
+	return allowed[v.ID]
+}
+
+func ProviderDefaults(pc ProviderConfig) ProviderConfig {
+	v, ok := ProviderVendorByID(pc.VendorID)
+	if !ok {
+		return ProviderConfig{}
+	}
+	return ProviderConfig{
+		VendorID: v.ID,
+		APIBase:  v.DefaultAPIBase,
+		APIType:  v.DefaultAPIType,
+		AuthType: v.DefaultAuthType,
+	}
+}
+
+// ApplyProviderDefaults fills unset transport fields from the provider's
+// vendor defaults. It intentionally does not touch APIKey or Models, which
+// are user-owned. Built-in API bases are deployment-owned and always win.
+func ApplyProviderDefaults(_ string, pc ProviderConfig) ProviderConfig {
+	defaults := ProviderDefaults(pc)
+	if defaults.VendorID != "" {
+		pc.VendorID = defaults.VendorID
+	}
+	if v, ok := ProviderVendorByID(pc.VendorID); ok && v.BuiltInAPIBase && defaults.APIBase != "" {
 		pc.APIBase = defaults.APIBase
 	}
 	if pc.APIBase == "" {
@@ -80,4 +220,90 @@ func ApplyProviderDefaults(name string, pc ProviderConfig) ProviderConfig {
 		pc.AuthType = defaults.AuthType
 	}
 	return pc
+}
+
+func ProviderWorkcodeHeader(pc ProviderConfig) string {
+	if v, ok := ProviderVendorByID(pc.VendorID); ok {
+		return v.WorkcodeHeader
+	}
+	return ""
+}
+
+func ValidateProviderConfig(profileID string, pc ProviderConfig) error {
+	if strings.TrimSpace(pc.VendorID) == "" {
+		return errors.New("provider config is missing vendorId; run provider profile migration")
+	}
+	if strings.TrimSpace(pc.ProfileID) == "" {
+		return errors.New("provider config is missing profileId; run provider profile migration")
+	}
+	if pc.ProfileID != profileID {
+		return fmt.Errorf("provider config profileId %q does not match configs.name %q", pc.ProfileID, profileID)
+	}
+	if strings.TrimSpace(pc.DisplayName) == "" {
+		return errors.New("provider config is missing displayName; run provider profile migration")
+	}
+	if _, ok := ProviderVendorByID(pc.VendorID); !ok {
+		return fmt.Errorf("unknown provider vendorId %q", pc.VendorID)
+	}
+	return nil
+}
+
+func SlugVendorID(vendorID string) string {
+	return slugKey(vendorID)
+}
+
+func LegacyProfileID(vendorID, oldName string) string {
+	return SlugVendorID(vendorID) + "_legacy_" + slugKey(oldName)
+}
+
+func GenerateProfileID(vendorID string, exists func(string) bool) (string, error) {
+	prefix := SlugVendorID(vendorID)
+	if prefix == "" {
+		prefix = "custom"
+	}
+	for i := 0; i < 20; i++ {
+		suffix, err := randomBase36(7)
+		if err != nil {
+			return "", err
+		}
+		id := prefix + "_" + suffix
+		if exists == nil || !exists(id) {
+			return id, nil
+		}
+	}
+	return "", errors.New("generate provider profile id: too many collisions")
+}
+
+func slugKey(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	var b strings.Builder
+	lastUnderscore := false
+	for _, r := range value {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+			lastUnderscore = false
+			continue
+		}
+		if unicode.IsSpace(r) || r == '-' || r == '_' {
+			if b.Len() > 0 && !lastUnderscore {
+				b.WriteByte('_')
+				lastUnderscore = true
+			}
+		}
+	}
+	return strings.Trim(b.String(), "_")
+}
+
+func randomBase36(n int) (string, error) {
+	const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
+	var b strings.Builder
+	max := big.NewInt(int64(len(alphabet)))
+	for i := 0; i < n; i++ {
+		x, err := rand.Int(rand.Reader, max)
+		if err != nil {
+			return "", err
+		}
+		b.WriteByte(alphabet[x.Int64()])
+	}
+	return b.String(), nil
 }

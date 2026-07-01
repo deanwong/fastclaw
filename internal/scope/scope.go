@@ -83,23 +83,32 @@ func Providers(ctx context.Context, st store.Store, userID, agentID string) (map
 		return nil, errors.New("scope.Providers: store is required")
 	}
 	out := map[string]config.ProviderConfig{}
-	apply := func(rows []store.ConfigRecord) {
+	apply := func(rows []store.ConfigRecord) error {
 		for _, r := range rows {
-			out[r.Name] = config.ApplyProviderDefaults(r.Name, providerToConfig(r))
+			pc, err := providerToConfig(r)
+			if err != nil {
+				return err
+			}
+			out[r.Name] = config.ApplyProviderDefaults(r.Name, pc)
 		}
+		return nil
 	}
 	// system layer
 	if rows, err := st.ListConfigs(ctx, store.KindProvider, "", ""); err != nil {
 		return nil, err
 	} else {
-		apply(rows)
+		if err := apply(rows); err != nil {
+			return nil, err
+		}
 	}
 	// user layer
 	if userID != "" {
 		if rows, err := st.ListConfigs(ctx, store.KindProvider, userID, ""); err != nil {
 			return nil, err
 		} else {
-			apply(rows)
+			if err := apply(rows); err != nil {
+				return nil, err
+			}
 		}
 	}
 	// agent layer
@@ -107,7 +116,9 @@ func Providers(ctx context.Context, st store.Store, userID, agentID string) (map
 		if rows, err := st.ListConfigs(ctx, store.KindProvider, "", agentID); err != nil {
 			return nil, err
 		} else {
-			apply(rows)
+			if err := apply(rows); err != nil {
+				return nil, err
+			}
 		}
 	}
 	// per-(user, agent) layer
@@ -115,7 +126,9 @@ func Providers(ctx context.Context, st store.Store, userID, agentID string) (map
 		if rows, err := st.ListConfigs(ctx, store.KindProvider, userID, agentID); err != nil {
 			return nil, err
 		} else {
-			apply(rows)
+			if err := apply(rows); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return out, nil
@@ -140,7 +153,11 @@ func AgentScopeProviders(ctx context.Context, st store.Store, agentID string) (m
 	}
 	out := make(map[string]config.ProviderConfig, len(rows))
 	for _, r := range rows {
-		out[r.Name] = config.ApplyProviderDefaults(r.Name, providerToConfig(r))
+		pc, err := providerToConfig(r)
+		if err != nil {
+			return nil, err
+		}
+		out[r.Name] = config.ApplyProviderDefaults(r.Name, pc)
 	}
 	return out, nil
 }
@@ -164,7 +181,11 @@ func UserScopeProviders(ctx context.Context, st store.Store, userID string) (map
 	}
 	out := make(map[string]config.ProviderConfig, len(rows))
 	for _, r := range rows {
-		out[r.Name] = config.ApplyProviderDefaults(r.Name, providerToConfig(r))
+		pc, err := providerToConfig(r)
+		if err != nil {
+			return nil, err
+		}
+		out[r.Name] = config.ApplyProviderDefaults(r.Name, pc)
 	}
 	return out, nil
 }
@@ -328,6 +349,9 @@ func SaveSetting(ctx context.Context, st store.Store, userID, agentID, namespace
 // ownership.
 func SaveProvider(ctx context.Context, st store.Store, userID, agentID, name string, p config.ProviderConfig) error {
 	p = config.ApplyProviderDefaults(name, p)
+	if err := config.ValidateProviderConfig(name, p); err != nil {
+		return err
+	}
 	rec := &store.ConfigRecord{
 		Kind:    store.KindProvider,
 		UserID:  userID,
@@ -347,12 +371,15 @@ func SaveChannel(ctx context.Context, st store.Store, userID, agentID, channelTy
 	return st.SaveChannel(ctx, &rec)
 }
 
-func providerToConfig(r store.ConfigRecord) config.ProviderConfig {
+func providerToConfig(r store.ConfigRecord) (config.ProviderConfig, error) {
 	pc := config.ProviderConfig{}
 	if blob, err := json.Marshal(r.Data); err == nil && len(blob) > 0 {
 		_ = json.Unmarshal(blob, &pc)
 	}
-	return pc
+	if err := config.ValidateProviderConfig(r.Name, pc); err != nil {
+		return config.ProviderConfig{}, err
+	}
+	return pc, nil
 }
 
 func providerToData(p config.ProviderConfig) map[string]interface{} {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
@@ -164,32 +165,44 @@ func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
 		if blob, err := json.Marshal(r.Data); err == nil {
 			_ = json.Unmarshal(blob, &pc)
 		}
+		if err := config.ValidateProviderConfig(r.Name, pc); err != nil {
+			jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
 		pc = config.ApplyProviderDefaults(r.Name, pc)
+		vendor, _ := config.ProviderVendorByID(pc.VendorID)
 		out = append(out, map[string]any{
-			"id":        r.ID,
-			"scope":     r.LegacyScope(),
-			"scopeId":   r.LegacyScopeID(),
-			"name":      r.Name,
-			"apiBase":   pc.APIBase,
-			"apiKey":    maskAPIKey(pc.APIKey),
-			"apiType":   pc.APIType,
-			"authType":  pc.AuthType,
-			"models":    pc.Models,
-			"updatedAt": r.UpdatedAt,
+			"id":                r.ID,
+			"scope":             r.LegacyScope(),
+			"scopeId":           r.LegacyScopeID(),
+			"name":              r.Name,
+			"profileId":         pc.ProfileID,
+			"vendorId":          pc.VendorID,
+			"vendorDisplayName": vendor.DisplayName,
+			"displayName":       pc.DisplayName,
+			"apiBase":           pc.APIBase,
+			"apiKey":            maskAPIKey(pc.APIKey),
+			"apiType":           pc.APIType,
+			"authType":          pc.AuthType,
+			"models":            pc.Models,
+			"updatedAt":         r.UpdatedAt,
 		})
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"providers": out, "scope": sc, "scopeId": scopeID})
 }
 
 type writeProviderRequest struct {
-	Scope    string              `json:"scope"`
-	ScopeID  string              `json:"scopeId"`
-	Name     string              `json:"name"`
-	APIBase  string              `json:"apiBase"`
-	APIKey   string              `json:"apiKey"`
-	APIType  string              `json:"apiType"`
-	AuthType string              `json:"authType"`
-	Models   []config.ModelEntry `json:"models,omitempty"`
+	Scope       string              `json:"scope"`
+	ScopeID     string              `json:"scopeId"`
+	Name        string              `json:"name"`
+	ProfileID   string              `json:"profileId"`
+	VendorID    string              `json:"vendorId"`
+	DisplayName string              `json:"displayName"`
+	APIBase     string              `json:"apiBase"`
+	APIKey      string              `json:"apiKey"`
+	APIType     string              `json:"apiType"`
+	AuthType    string              `json:"authType"`
+	Models      []config.ModelEntry `json:"models,omitempty"`
 }
 
 func (s *Server) handleCreateProvider(w http.ResponseWriter, r *http.Request) {
@@ -201,8 +214,13 @@ func (s *Server) handleCreateProvider(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	if req.Name == "" {
-		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "name required"})
+	vendor, ok := config.ProviderVendorByID(req.VendorID)
+	if !ok {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "vendorId required or unknown"})
+		return
+	}
+	if !config.ProviderVendorAllowed(vendor.ID) {
+		jsonResponse(w, http.StatusForbidden, map[string]any{"error": "provider vendor is not allowed"})
 		return
 	}
 	sc, scopeID := req.Scope, req.ScopeID
@@ -212,20 +230,58 @@ func (s *Server) handleCreateProvider(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeScope(w, r, sc, scopeID, scopeWrite) {
 		return
 	}
-	pcfg := config.ProviderConfig{
-		APIBase:  req.APIBase,
-		APIKey:   req.APIKey,
-		APIType:  req.APIType,
-		AuthType: req.AuthType,
-		Models:   req.Models,
+	profileID := req.ProfileID
+	if profileID == "" {
+		profileID = req.Name
 	}
-	pcfg = config.ApplyProviderDefaults(req.Name, pcfg)
-	if err := scope.SaveProviderByScope(r.Context(), s.dataStore, sc, scopeID, req.Name, pcfg); err != nil {
+	if profileID == "" {
+		id, err := config.GenerateProfileID(vendor.ID, func(candidate string) bool {
+			return s.providerProfileIDExists(r.Context(), candidate)
+		})
+		if err != nil {
+			jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		profileID = id
+	}
+	if s.providerProfileIDExists(r.Context(), profileID) {
+		jsonResponse(w, http.StatusConflict, map[string]any{"error": "provider profileId already exists"})
+		return
+	}
+	displayName := req.DisplayName
+	if displayName == "" {
+		displayName = vendor.DisplayName
+	}
+	pcfg := config.ProviderConfig{
+		VendorID:    vendor.ID,
+		ProfileID:   profileID,
+		DisplayName: displayName,
+		APIBase:     req.APIBase,
+		APIKey:      req.APIKey,
+		APIType:     req.APIType,
+		AuthType:    req.AuthType,
+		Models:      req.Models,
+	}
+	pcfg = config.ApplyProviderDefaults(profileID, pcfg)
+	if err := scope.SaveProviderByScope(r.Context(), s.dataStore, sc, scopeID, profileID, pcfg); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	s.invalidateScope(sc, scopeID)
-	jsonResponse(w, http.StatusOK, map[string]any{"ok": true})
+	jsonResponse(w, http.StatusOK, map[string]any{"ok": true, "profileId": profileID})
+}
+
+func (s *Server) providerProfileIDExists(ctx context.Context, profileID string) bool {
+	rows, err := s.dataStore.QueryAllConfigs(ctx, store.KindProvider)
+	if err != nil {
+		return false
+	}
+	for _, row := range rows {
+		if row.Name == profileID {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleUpdateProvider(w http.ResponseWriter, r *http.Request) {
@@ -249,6 +305,25 @@ func (s *Server) handleUpdateProvider(w http.ResponseWriter, r *http.Request) {
 	pc := config.ProviderConfig{}
 	if blob, err := json.Marshal(rec.Data); err == nil {
 		_ = json.Unmarshal(blob, &pc)
+	}
+	if err := config.ValidateProviderConfig(rec.Name, pc); err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if req.ProfileID != "" && req.ProfileID != rec.Name {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "profileId cannot be changed"})
+		return
+	}
+	if req.Name != "" && req.Name != rec.Name {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "name cannot be changed"})
+		return
+	}
+	if req.VendorID != "" && !strings.EqualFold(req.VendorID, pc.VendorID) {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "vendorId cannot be changed"})
+		return
+	}
+	if req.DisplayName != "" {
+		pc.DisplayName = req.DisplayName
 	}
 	// Patch — preserve apiKey when caller sent the masked sentinel.
 	if req.APIBase != "" {

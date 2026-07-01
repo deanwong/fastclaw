@@ -116,6 +116,7 @@ export interface ConfigResponse {
       apiType?: string;
       authType?: string;
     };
+    providerVendors?: Array<{ id: string; displayName: string }>;
   };
 }
 
@@ -128,6 +129,10 @@ export interface ProviderRow {
   scope: ScopeName;
   scopeId: string;
   name: string;
+  profileId?: string;
+  vendorId: string;
+  vendorDisplayName?: string;
+  displayName: string;
   apiBase?: string;
   apiKey?: string;
   apiType?: string;
@@ -157,6 +162,7 @@ export async function getStatus(): Promise<StatusResponse> {
 
 export async function testProvider(config: {
   name?: string;
+  vendorId?: string;
   apiBase: string;
   apiKey: string;
   model: string;
@@ -212,7 +218,10 @@ export async function listProviders(scope?: ScopeName, scopeId?: string) {
 export async function createProvider(req: {
   scope: ScopeName;
   scopeId: string;
-  name: string;
+  name?: string;
+  profileId?: string;
+  vendorId: string;
+  displayName?: string;
   apiBase?: string;
   apiKey?: string;
   apiType?: string;

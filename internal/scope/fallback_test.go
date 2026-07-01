@@ -101,8 +101,12 @@ func TestMaaSProviderDefaultsFromEnv(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	if err := SaveProvider(ctx, db, "", "", "TalentsView", config.ProviderConfig{
-		APIKey: "test-key",
+	profileID := "talentsview_test"
+	if err := SaveProvider(ctx, db, "", "", profileID, config.ProviderConfig{
+		VendorID:    config.VendorTalentsView,
+		ProfileID:   profileID,
+		DisplayName: "TalentsView",
+		APIKey:      "test-key",
 		Models: []config.ModelEntry{
 			{ID: "corp-model", Name: "corp-model"},
 		},
@@ -110,7 +114,7 @@ func TestMaaSProviderDefaultsFromEnv(t *testing.T) {
 		t.Fatalf("save provider: %v", err)
 	}
 
-	rec, err := db.GetConfigByName(ctx, store.KindProvider, "", "", "TalentsView")
+	rec, err := db.GetConfigByName(ctx, store.KindProvider, "", "", profileID)
 	if err != nil {
 		t.Fatalf("get provider: %v", err)
 	}
@@ -122,11 +126,11 @@ func TestMaaSProviderDefaultsFromEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("providers: %v", err)
 	}
-	if got["TalentsView"].APIBase != "https://maas.internal/v1" {
-		t.Fatalf("resolved apiBase = %q, want env default", got["TalentsView"].APIBase)
+	if got[profileID].APIBase != "https://maas.internal/v1" {
+		t.Fatalf("resolved apiBase = %q, want env default", got[profileID].APIBase)
 	}
-	if got["TalentsView"].APIType != "openai-chat" || got["TalentsView"].AuthType != "bearer-token" {
-		t.Fatalf("resolved transport defaults missing: %#v", got["TalentsView"])
+	if got[profileID].APIType != "openai-chat" || got[profileID].AuthType != "bearer-token" {
+		t.Fatalf("resolved transport defaults missing: %#v", got[profileID])
 	}
 
 	t.Setenv("FASTCLAW_MAAS_API_BASE", "https://maas.staging.internal/v1")
@@ -134,8 +138,8 @@ func TestMaaSProviderDefaultsFromEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("providers after env change: %v", err)
 	}
-	if got["TalentsView"].APIBase != "https://maas.staging.internal/v1" {
-		t.Fatalf("resolved apiBase after env change = %q, want current env", got["TalentsView"].APIBase)
+	if got[profileID].APIBase != "https://maas.staging.internal/v1" {
+		t.Fatalf("resolved apiBase after env change = %q, want current env", got[profileID].APIBase)
 	}
 }
 
@@ -150,10 +154,7 @@ func TestMaaSProviderKeyAndLabelFromEnv(t *testing.T) {
 	if got := config.MaaSProviderLabel(); got != "Acme MaaS" {
 		t.Fatalf("MaaSProviderLabel = %q, want Acme MaaS", got)
 	}
-	if cfg := config.ProviderDefaults("corp-maas"); cfg.APIBase != "https://corp-maas.internal/v1" {
+	if cfg := config.ProviderDefaults(config.ProviderConfig{VendorID: config.VendorTalentsView}); cfg.APIBase != "https://corp-maas.internal/v1" {
 		t.Fatalf("corp-maas defaults = %#v", cfg)
-	}
-	if cfg := config.ProviderDefaults("TalentsView"); cfg.APIBase != "" {
-		t.Fatalf("old maas key should not resolve when env key changed: %#v", cfg)
 	}
 }

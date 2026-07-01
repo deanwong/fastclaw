@@ -583,10 +583,15 @@ func providerConfigFromOptions(ctx context.Context, st store.Store, providerName
 	if rec, err := st.GetConfigByName(ctx, store.KindProvider, "", "", providerName); err == nil && rec != nil {
 		blob, _ := json.Marshal(rec.Data)
 		_ = json.Unmarshal(blob, &existing)
+		if err := config.ValidateProviderConfig(providerName, existing); err != nil {
+			return config.ProviderConfig{}, err
+		}
 	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return config.ProviderConfig{}, err
 	}
-	defaults := config.ApplyProviderDefaults(providerName, config.ProviderConfig{})
+	vendorID := firstNonEmpty(existing.VendorID, config.InferProviderVendorID(providerName))
+	displayName := firstNonEmpty(existing.DisplayName, providerName)
+	defaults := config.ApplyProviderDefaults(providerName, config.ProviderConfig{VendorID: vendorID})
 	apiBase := firstNonEmpty(opts.APIBase, existing.APIBase, preset.apiBase, defaults.APIBase)
 	apiType := firstNonEmpty(opts.APIType, existing.APIType, preset.apiType, defaults.APIType)
 	authType := firstNonEmpty(opts.AuthType, existing.AuthType, preset.authType, defaults.AuthType)
@@ -605,11 +610,14 @@ func providerConfigFromOptions(ctx context.Context, st store.Store, providerName
 		apiKey = "ollama"
 	}
 	cfg := config.ProviderConfig{
-		APIKey:   apiKey,
-		APIBase:  apiBase,
-		APIType:  apiType,
-		AuthType: authType,
-		Models:   existing.Models,
+		VendorID:    vendorID,
+		ProfileID:   providerName,
+		DisplayName: displayName,
+		APIKey:      apiKey,
+		APIBase:     apiBase,
+		APIType:     apiType,
+		AuthType:    authType,
+		Models:      existing.Models,
 	}
 	if modelID != "" {
 		cfg.Models = appendModel(cfg.Models, modelID)
@@ -634,7 +642,7 @@ type providerDefaults struct {
 }
 
 func providerPreset(name string) providerDefaults {
-	defaults := config.ProviderDefaults(name)
+	defaults := config.ProviderDefaults(config.ProviderConfig{VendorID: config.InferProviderVendorID(name)})
 	if defaults.APIBase != "" || defaults.APIType != "" || defaults.AuthType != "" {
 		return providerDefaults{defaults.APIBase, defaults.APIType, defaults.AuthType, providerKeyEnv(name)}
 	}
@@ -659,8 +667,8 @@ func providerPreset(name string) providerDefaults {
 }
 
 func providerKeyEnv(name string) string {
-	switch strings.ToLower(name) {
-	case config.MaaSProviderKey():
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case strings.ToLower(config.MaaSProviderKey()), strings.ToLower(config.VendorTalentsView), "maas":
 		return "FASTCLAW_MAAS_API_KEY"
 	case "anthropic":
 		return "ANTHROPIC_API_KEY"
@@ -689,11 +697,22 @@ func setProviderField(ctx context.Context, st store.Store, key, rawValue string)
 	if rec, err := st.GetConfigByName(ctx, store.KindProvider, "", "", name); err == nil && rec != nil {
 		blob, _ := json.Marshal(rec.Data)
 		_ = json.Unmarshal(blob, &pc)
+		if err := config.ValidateProviderConfig(name, pc); err != nil {
+			return err
+		}
 	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	} else {
 		preset := providerPreset(name)
-		pc = config.ApplyProviderDefaults(name, config.ProviderConfig{APIBase: preset.apiBase, APIType: preset.apiType, AuthType: preset.authType})
+		vendorID := config.InferProviderVendorID(name)
+		pc = config.ApplyProviderDefaults(name, config.ProviderConfig{
+			VendorID:    vendorID,
+			ProfileID:   name,
+			DisplayName: name,
+			APIBase:     preset.apiBase,
+			APIType:     preset.apiType,
+			AuthType:    preset.authType,
+		})
 	}
 	switch field {
 	case "apiKeyEnv":
@@ -735,6 +754,12 @@ func getProviderField(ctx context.Context, st store.Store, key string) (interfac
 		return nil, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	pc := config.ProviderConfig{}
+	blob, _ := json.Marshal(rec.Data)
+	_ = json.Unmarshal(blob, &pc)
+	if err := config.ValidateProviderConfig(parts[0], pc); err != nil {
 		return nil, err
 	}
 	return redactProviderData(rec.Data)[parts[1]], nil

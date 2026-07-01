@@ -512,15 +512,23 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	blob, _ := json.Marshal(masked)
 	out := map[string]any{}
 	_ = json.Unmarshal(blob, &out)
+	maasDefaults := config.ProviderDefaults(config.ProviderConfig{VendorID: config.VendorTalentsView})
+	allowedVendors := make([]map[string]string, 0)
+	for _, vendor := range config.ProviderVendors() {
+		if config.ProviderVendorAllowed(vendor.ID) {
+			allowedVendors = append(allowedVendors, map[string]string{"id": vendor.ID, "displayName": vendor.DisplayName})
+		}
+	}
 	out["meta"] = map[string]any{
 		"systemDefaultModel": sysDefaults.Model,
 		"maasProvider": map[string]any{
-			"key":      config.MaaSProviderKey(),
+			"key":      config.VendorTalentsView,
 			"label":    config.MaaSProviderLabel(),
-			"apiBase":  config.ProviderDefaults(config.MaaSProviderKey()).APIBase,
-			"apiType":  config.ProviderDefaults(config.MaaSProviderKey()).APIType,
-			"authType": config.ProviderDefaults(config.MaaSProviderKey()).AuthType,
+			"apiBase":  maasDefaults.APIBase,
+			"apiType":  maasDefaults.APIType,
+			"authType": maasDefaults.AuthType,
 		},
+		"providerVendors": allowedVendors,
 	}
 	jsonResponse(w, http.StatusOK, out)
 }
@@ -614,6 +622,7 @@ func (s *Server) scopeForSave(r *http.Request) (string, string) {
 
 type testProviderRequest struct {
 	Name     string `json:"name"`
+	VendorID string `json:"vendorId"`
 	APIBase  string `json:"apiBase"`
 	APIKey   string `json:"apiKey"`
 	Model    string `json:"model"`
@@ -665,6 +674,10 @@ func (s *Server) handleTestStoredProvider(w http.ResponseWriter, r *http.Request
 	if blob, err := json.Marshal(rec.Data); err == nil {
 		_ = json.Unmarshal(blob, &pc)
 	}
+	if err := config.ValidateProviderConfig(rec.Name, pc); err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	apiBase := pc.APIBase
 	if body.APIBase != nil {
 		apiBase = *body.APIBase
@@ -679,6 +692,7 @@ func (s *Server) handleTestStoredProvider(w http.ResponseWriter, r *http.Request
 	}
 	jsonResponse(w, http.StatusOK, runProviderTest(r.Context(), testProviderRequest{
 		Name:     rec.Name,
+		VendorID: pc.VendorID,
 		APIBase:  apiBase,
 		APIKey:   pc.APIKey,
 		Model:    body.Model,
@@ -699,7 +713,12 @@ func (s *Server) handleTestStoredProvider(w http.ResponseWriter, r *http.Request
 // later 404 on. So after the request we also require the response to
 // look like a real Messages / ChatCompletion object.
 func runProviderTest(ctx context.Context, req testProviderRequest) map[string]any {
+	vendorID := req.VendorID
+	if vendorID == "" {
+		vendorID = config.InferProviderVendorID(reqProviderName(req))
+	}
 	pc := config.ApplyProviderDefaults(reqProviderName(req), config.ProviderConfig{
+		VendorID: vendorID,
 		APIBase:  req.APIBase,
 		APIKey:   req.APIKey,
 		APIType:  req.APIType,
