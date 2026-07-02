@@ -116,7 +116,7 @@ table and is edited through the dashboard or `fastclaw agents config`.
 
 ### LLM Providers
 - OpenAI, Anthropic, Ollama, OpenRouter, DeepSeek, and any OpenAI-compatible API
-- Built-in TalentsView MaaS provider: set `FASTCLAW_MAAS_PROVIDER_KEY`, `FASTCLAW_MAAS_PROVIDER_LABEL`, and `FASTCLAW_MAAS_API_BASE`; users only enter key + model
+- Built-in TalentsView MaaS provider: set `FASTCLAW_MAAS_VENDOR_ID`, `FASTCLAW_MAAS_VENDOR_LABEL`, and `FASTCLAW_MAAS_API_BASE`; users only enter key + model
 - Per-agent provider + model override (agent-scope shadows system by name)
 - Prompt cache support (RawAssistant preservation)
 
@@ -350,7 +350,7 @@ fastclaw agents config alpha set provider.openai.apiKeyEnv OPENAI_API_KEY
 fastclaw agents config alpha set provider.openrouter.apiBase https://openrouter.ai/api/v1
 fastclaw agents config alpha set provider.openai.model gpt-4o      # adds; idempotent
 fastclaw agents config alpha set provider.openai.models '[]'        # explicit clear
-# Built-in MaaS uses FASTCLAW_MAAS_PROVIDER_KEY (default: TalentsView) and FASTCLAW_MAAS_API_BASE.
+# Built-in MaaS uses FASTCLAW_MAAS_VENDOR_ID (default: TalentsView) and FASTCLAW_MAAS_API_BASE.
 fastclaw agents config alpha set provider.maas.apiKey sk-...
 ```
 

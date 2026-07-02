@@ -58,7 +58,11 @@ export default function ProvidersPage() {
   }, [scope, scopeId]);
 
   useEffect(() => {
-    if (scope === "system" || scopeId) refresh();
+    if (scope !== "system" && !scopeId) return;
+    const timer = window.setTimeout(() => {
+      refresh();
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [scope, scopeId, refresh]);
 
   async function handleCreate(e: React.FormEvent) {

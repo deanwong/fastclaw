@@ -143,18 +143,18 @@ func TestMaaSProviderDefaultsFromEnv(t *testing.T) {
 	}
 }
 
-func TestMaaSProviderKeyAndLabelFromEnv(t *testing.T) {
-	t.Setenv("FASTCLAW_MAAS_PROVIDER_KEY", "corp-maas")
-	t.Setenv("FASTCLAW_MAAS_PROVIDER_LABEL", "Acme MaaS")
+func TestMaaSVendorIDAndLabelFromEnv(t *testing.T) {
+	t.Setenv("FASTCLAW_MAAS_VENDOR_ID", "corp-maas")
+	t.Setenv("FASTCLAW_MAAS_VENDOR_LABEL", "Acme MaaS")
 	t.Setenv("FASTCLAW_MAAS_API_BASE", "https://corp-maas.internal/v1")
 
-	if got := config.MaaSProviderKey(); got != "corp-maas" {
-		t.Fatalf("MaaSProviderKey = %q, want corp-maas", got)
+	if got := config.MaaSVendorID(); got != "corp-maas" {
+		t.Fatalf("MaaSVendorID = %q, want corp-maas", got)
 	}
-	if got := config.MaaSProviderLabel(); got != "Acme MaaS" {
-		t.Fatalf("MaaSProviderLabel = %q, want Acme MaaS", got)
+	if got := config.MaaSVendorLabel(); got != "Acme MaaS" {
+		t.Fatalf("MaaSVendorLabel = %q, want Acme MaaS", got)
 	}
-	if cfg := config.ProviderDefaults(config.ProviderConfig{VendorID: config.VendorTalentsView}); cfg.APIBase != "https://corp-maas.internal/v1" {
+	if cfg := config.ProviderDefaults(config.ProviderConfig{VendorID: "corp-maas"}); cfg.APIBase != "https://corp-maas.internal/v1" {
 		t.Fatalf("corp-maas defaults = %#v", cfg)
 	}
 }

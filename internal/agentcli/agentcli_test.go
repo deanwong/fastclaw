@@ -129,9 +129,9 @@ func TestInitMaaSProviderUsesEnvAPIBase(t *testing.T) {
 	}
 }
 
-func TestInitMaaSProviderUsesEnvProviderKey(t *testing.T) {
+func TestInitMaaSProviderUsesEnvVendorID(t *testing.T) {
 	st := freshStore(t)
-	t.Setenv("FASTCLAW_MAAS_PROVIDER_KEY", "corp-maas")
+	t.Setenv("FASTCLAW_MAAS_VENDOR_ID", "corp-maas")
 	t.Setenv("FASTCLAW_MAAS_API_BASE", "https://corp-maas.internal/v1")
 	t.Setenv("FASTCLAW_MAAS_API_KEY", "maas-key")
 
@@ -152,9 +152,9 @@ func TestInitMaaSProviderUsesEnvProviderKey(t *testing.T) {
 	}
 }
 
-func TestInitMaaSProviderInfersAPIKeyEnvFromMixedCaseProviderKey(t *testing.T) {
+func TestInitMaaSProviderInfersAPIKeyEnvFromMixedCaseVendorID(t *testing.T) {
 	st := freshStore(t)
-	t.Setenv("FASTCLAW_MAAS_PROVIDER_KEY", "TalentsView")
+	t.Setenv("FASTCLAW_MAAS_VENDOR_ID", "TalentsView")
 	t.Setenv("FASTCLAW_MAAS_API_BASE", "https://maas.internal/v1")
 	t.Setenv("FASTCLAW_MAAS_API_KEY", "maas-key")
 

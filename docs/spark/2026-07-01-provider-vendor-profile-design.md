@@ -422,7 +422,7 @@ For each `configs.kind='provider'` row without new-format fields, infer vendor
 from the old `configs.name`:
 
 ```text
-TalentsView or FASTCLAW_MAAS_PROVIDER_KEY -> TalentsView
+TalentsView or FASTCLAW_MAAS_VENDOR_ID -> TalentsView
 openai -> OpenAI
 anthropic -> Anthropic
 openrouter -> OpenRouter

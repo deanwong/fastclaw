@@ -85,8 +85,8 @@ type EnvSandbox struct {
 }
 
 type EnvLLM struct {
-	MaaSProviderKey              string // FASTCLAW_MAAS_PROVIDER_KEY — provider key for the built-in company MaaS provider
-	MaaSProviderLabel            string // FASTCLAW_MAAS_PROVIDER_LABEL — dashboard label for the built-in company MaaS provider
+	MaaSVendorID                 string // FASTCLAW_MAAS_VENDOR_ID — vendor id for the built-in company MaaS provider
+	MaaSVendorLabel              string // FASTCLAW_MAAS_VENDOR_LABEL — dashboard label for the built-in company MaaS provider
 	MaaSAPIBase                  string // FASTCLAW_MAAS_API_BASE — apiBase for the built-in company MaaS provider
 	ProviderVendors              string // FASTCLAW_PROVIDER_VENDORS — comma-separated vendor allowlist for new provider profiles; empty allows all
 	SkillRegistry                string // FASTCLAW_SKILL_REGISTRY — "skillhub" (company) or "internet" (skills.sh + ClawHub)
@@ -248,11 +248,11 @@ func LoadEnv() *EnvConfig {
 	if v := os.Getenv("FASTCLAW_MAAS_API_BASE"); v != "" {
 		cfg.LLM.MaaSAPIBase = v
 	}
-	if v := os.Getenv("FASTCLAW_MAAS_PROVIDER_KEY"); v != "" {
-		cfg.LLM.MaaSProviderKey = v
+	if v := os.Getenv("FASTCLAW_MAAS_VENDOR_ID"); v != "" {
+		cfg.LLM.MaaSVendorID = v
 	}
-	if v := os.Getenv("FASTCLAW_MAAS_PROVIDER_LABEL"); v != "" {
-		cfg.LLM.MaaSProviderLabel = v
+	if v := os.Getenv("FASTCLAW_MAAS_VENDOR_LABEL"); v != "" {
+		cfg.LLM.MaaSVendorLabel = v
 	}
 	if v := os.Getenv("FASTCLAW_PROVIDER_VENDORS"); v != "" {
 		cfg.LLM.ProviderVendors = v

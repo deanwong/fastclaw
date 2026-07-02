@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	DefaultMaaSProviderKey   = "TalentsView"
-	DefaultMaaSProviderLabel = "泰为 MaaS"
+	DefaultMaaSVendorID    = "TalentsView"
+	DefaultMaaSVendorLabel = "泰为 MaaS"
 
 	VendorTalentsView = "TalentsView"
 	VendorOpenAI      = "OpenAI"
@@ -35,26 +35,27 @@ type ProviderVendor struct {
 	WorkcodeHeader  string
 }
 
-func MaaSProviderKey() string {
-	if key := strings.TrimSpace(LoadEnv().LLM.MaaSProviderKey); key != "" {
-		return key
+func MaaSVendorID() string {
+	if id := strings.TrimSpace(LoadEnv().LLM.MaaSVendorID); id != "" {
+		return id
 	}
-	return DefaultMaaSProviderKey
+	return DefaultMaaSVendorID
 }
 
-func MaaSProviderLabel() string {
-	if label := strings.TrimSpace(LoadEnv().LLM.MaaSProviderLabel); label != "" {
+func MaaSVendorLabel() string {
+	if label := strings.TrimSpace(LoadEnv().LLM.MaaSVendorLabel); label != "" {
 		return label
 	}
-	return DefaultMaaSProviderLabel
+	return DefaultMaaSVendorLabel
 }
 
 func ProviderVendors() map[string]ProviderVendor {
 	env := LoadEnv()
+	maasVendorID := MaaSVendorID()
 	return map[string]ProviderVendor{
-		VendorTalentsView: {
-			ID:              VendorTalentsView,
-			DisplayName:     MaaSProviderLabel(),
+		maasVendorID: {
+			ID:              maasVendorID,
+			DisplayName:     MaaSVendorLabel(),
 			DefaultAPIBase:  env.LLM.MaaSAPIBase,
 			DefaultAPIType:  "openai-chat",
 			DefaultAuthType: "bearer-token",
@@ -127,14 +128,19 @@ func ProviderVendorByID(id string) (ProviderVendor, bool) {
 			return v, true
 		}
 	}
+	if strings.EqualFold(id, VendorTalentsView) {
+		if v, ok := ProviderVendors()[MaaSVendorID()]; ok {
+			return v, true
+		}
+	}
 	return ProviderVendor{}, false
 }
 
 func InferProviderVendorID(oldName string) string {
 	n := strings.TrimSpace(oldName)
 	switch strings.ToLower(n) {
-	case strings.ToLower(MaaSProviderKey()), strings.ToLower(DefaultMaaSProviderKey), "maas":
-		return VendorTalentsView
+	case strings.ToLower(MaaSVendorID()), strings.ToLower(DefaultMaaSVendorID), "maas":
+		return MaaSVendorID()
 	case "openai":
 		return VendorOpenAI
 	case "openrouter":

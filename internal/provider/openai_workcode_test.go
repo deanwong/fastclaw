@@ -30,7 +30,7 @@ func TestNewProviderForConfigEnablesMaaSWorkcodeHeader(t *testing.T) {
 	t.Parallel()
 
 	resolveCalls := 0
-	p := NewProviderForConfig(config.DefaultMaaSProviderKey, config.ProviderConfig{
+	p := NewProviderForConfig(config.DefaultMaaSVendorID, config.ProviderConfig{
 		VendorID:  config.VendorTalentsView,
 		ProfileID: "talentsview_test",
 		APIKey:    "test-key",

@@ -668,7 +668,7 @@ func providerPreset(name string) providerDefaults {
 
 func providerKeyEnv(name string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case strings.ToLower(config.MaaSProviderKey()), strings.ToLower(config.VendorTalentsView), "maas":
+	case strings.ToLower(config.MaaSVendorID()), strings.ToLower(config.VendorTalentsView), "maas":
 		return "FASTCLAW_MAAS_API_KEY"
 	case "anthropic":
 		return "ANTHROPIC_API_KEY"

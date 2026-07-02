@@ -81,7 +81,7 @@ export function defaultProfileDisplayName(vendorId: string, fallback?: string): 
 }
 
 export function applyMaaSPreset(meta?: NonNullable<ConfigResponse["meta"]>["maasProvider"]): string {
-  const key = "TalentsView";
+  const key = meta?.key || "TalentsView";
   PROVIDER_PRESETS[key] = {
     apiBase: meta?.apiBase || "",
     apiType: meta?.apiType || "openai-chat",

@@ -512,7 +512,7 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	blob, _ := json.Marshal(masked)
 	out := map[string]any{}
 	_ = json.Unmarshal(blob, &out)
-	maasDefaults := config.ProviderDefaults(config.ProviderConfig{VendorID: config.VendorTalentsView})
+	maasDefaults := config.ProviderDefaults(config.ProviderConfig{VendorID: config.MaaSVendorID()})
 	allowedVendors := make([]map[string]string, 0)
 	for _, vendor := range config.ProviderVendors() {
 		if config.ProviderVendorAllowed(vendor.ID) {
@@ -522,8 +522,8 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	out["meta"] = map[string]any{
 		"systemDefaultModel": sysDefaults.Model,
 		"maasProvider": map[string]any{
-			"key":      config.VendorTalentsView,
-			"label":    config.MaaSProviderLabel(),
+			"key":      config.MaaSVendorID(),
+			"label":    config.MaaSVendorLabel(),
 			"apiBase":  maasDefaults.APIBase,
 			"apiType":  maasDefaults.APIType,
 			"authType": maasDefaults.AuthType,
