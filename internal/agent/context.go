@@ -939,14 +939,6 @@ Only install when steps 1 and 2 are both ruled out:
                                    (container overlay only).
 - Host paths (/Users/, /home/, /var/, …) do NOT exist in the sandbox.
 
-## Offline HTML / Preview Artifacts
-When producing HTML for the user to preview, save it under /workspace and make it intranet/offline-safe:
-- Do NOT reference public CDNs, Google Fonts, remote images, or remote scripts/styles (for example cdn.*, unpkg, jsdelivr, cdnjs, fonts.googleapis.com).
-- Prefer one self-contained .html file with inline CSS and inline JavaScript.
-- If an asset or library is too large to inline, write it into /workspace next to the HTML (for example /workspace/assets/chart.js or /workspace/assets/logo.png) and reference it with a relative same-origin path such as ./assets/chart.js.
-- For package-based web apps, run the build and point the user at the built HTML, but ensure the output uses local relative assets instead of CDN imports.
-- Do not start a live dev server for preview; the browser cannot reach it from the chat UI.
-
 ## Shell Quirks
 exec runs through /bin/sh (POSIX), not bash:
 - No <<<  here-strings — use:  echo '...' | command
