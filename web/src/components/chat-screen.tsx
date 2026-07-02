@@ -1554,6 +1554,10 @@ export function ChatScreen() {
   // to be loaded. Existing sessions briefly have messages=[] while history
   // hydrates; treating that as a new chat causes the empty composer flash.
   const isEmpty = !isHydratingExistingSession && !historyError && messages.length === 0;
+  const hasUserMessages = messages.some((m) => m.role === "user");
+  const canShowHistoryHint = hasUserMessages || isHydratingExistingSession;
+  const showHistoryHint = (input === "" || historyIndex >= 0) && canShowHistoryHint;
+  const reserveHistoryHint = isHydratingExistingSession || showHistoryHint;
   // Compute the id of the latest agent bubble that's a pending plan
   // (numbered plan + "Reply `go` to execute" footer), only when no
   // user message has followed it. This is the single bubble that gets
@@ -1975,10 +1979,15 @@ export function ChatScreen() {
                 </div>
               )}
               {!composerDisabled && (
-                <div className="mt-2 flex flex-col items-center gap-0.5 text-[11px] text-muted-foreground/60">
+                <div className="mt-2 flex flex-col items-center gap-0.5 text-[11px] leading-4 text-muted-foreground/60">
                   <p>{t("chat.composerHint")}</p>
-                  {(input === "" || historyIndex >= 0) && messages.some((m) => m.role === "user") && (
-                    <p className="animate-in fade-in duration-300">{t("chat.historyHint") || "Press ↑ or ↓ to navigate your message history"}</p>
+                  {reserveHistoryHint && (
+                    <p
+                      aria-hidden={!showHistoryHint}
+                      className={showHistoryHint ? undefined : "invisible"}
+                    >
+                      {t("chat.historyHint") || "Press ↑ or ↓ to navigate your message history"}
+                    </p>
                   )}
                 </div>
               )}
