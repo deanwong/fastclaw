@@ -57,6 +57,11 @@ This is preferred over creating from `GET /api/agents` because `GET /api/agents`
 is used by multiple pages and API-key workflows. Keeping GET side-effect-free
 makes creation explicit, easier to test, and easier to reason about.
 
+The first version uses lazy creation only. User registration, onboarding, admin
+user creation, and app-user provisioning should not create the default agent
+directly. If those flows need eager creation later, they should call the same
+ensure helper instead of duplicating creation logic.
+
 ## Alternatives Considered
 
 ### Frontend Creates When List Is Empty
@@ -315,6 +320,13 @@ file if the handler file grows too large:
 The helpers should use `store.GetConfigByName` and `store.SaveConfig` rather
 than raw SQL.
 
+`ensureDefaultAgentForUser` should be a real service-style helper, not a thin
+HTTP-only block inside the handler. The API handler should only handle request
+authentication, response status mapping, and JSON rendering; all default-agent
+creation, marker reading/writing, quota enforcement, and cache invalidation
+should live behind the helper. This keeps the direct API path and any later
+internal caller on the same behavior.
+
 ## Multi-Tenant Rules
 
 - The marker is keyed by owner `user_id`; never derive default status from the
@@ -363,11 +375,13 @@ If product later wants to make an existing first agent the default instead of
 creating a new one, that should be a separate migration/repair command. The
 first version should keep runtime behavior explicit and deterministic.
 
-## Open Decisions
+## Decisions Confirmed
 
-- Whether user registration/onboarding should eagerly call the same ensure
-  helper after user creation. This is optional because the `/agents` page ensure
-  path is canonical.
-- Whether the default agent name should track later user display-name changes.
-  The first version should not auto-rename existing agents; users can rename
-  agents explicitly.
+- Default-agent creation is lazy. The canonical entry point is the explicit
+  ensure flow, exposed through `POST /api/agents/default/ensure`.
+- User creation, onboarding, admin-created users, and app-user lazy provisioning
+  do not create default agents in this version.
+- The ensure helper must stay encapsulated and reusable so the API endpoint and
+  any later internal caller share one implementation.
+- The default agent name is initialized from the user's display-name fallback
+  once. This version does not track later user display-name or username changes.
