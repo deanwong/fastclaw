@@ -93,8 +93,8 @@ func (m *dockerRuntimeManager) prepareRuntime(ctx context.Context, view workspac
 			"agent", view.AgentID,
 			"project", view.ProjectID,
 			"session", view.SessionID,
-			"runtime_root", runtimeView.Root,
-			"revision", runtimeView.Revision)
+			"workspace_root", runtimeView.Root,
+			"workspace_revision", runtimeView.Revision)
 		return runtimeView.Root, runtimeView.Revision, nil
 	}
 	if runtimeView.Mode != workspace2.RuntimeViewMaterialized {
@@ -115,7 +115,7 @@ func (m *dockerRuntimeManager) prepareRuntime(ctx context.Context, view workspac
 		"project", view.ProjectID,
 		"session", view.SessionID,
 		"runtime_root", runtimeRoot,
-		"materialized_root", runtimeView.Root,
+		"source_workspace_root", runtimeView.Root,
 		"revision", revision)
 	if err := m.reconcileRuntimeRoot(ctx, view, runtimeRoot, runtimeView.Root, rev); err != nil {
 		return "", 0, err
@@ -168,7 +168,7 @@ func (m *dockerRuntimeManager) reconcileIfStale(ctx context.Context, view worksp
 		"project", view.ProjectID,
 		"session", view.SessionID,
 		"runtime_root", runtimeRoot,
-		"materialized_root", runtimeView.Root,
+		"source_workspace_root", runtimeView.Root,
 		"current_revision", rev.Revision,
 		"target_revision", revision)
 	rev.Revision = revision
@@ -597,7 +597,7 @@ func (m *dockerRuntimeManager) reconcileRuntimeRoot(ctx context.Context, view wo
 		"project", view.ProjectID,
 		"session", view.SessionID,
 		"runtime_root", runtimeRoot,
-		"materialized_root", materializedRoot,
+		"source_workspace_root", materializedRoot,
 		"revision", revision,
 		"watermark", state.LastCatalogWatermark,
 		"copied", copied,

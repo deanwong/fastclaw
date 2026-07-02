@@ -96,11 +96,12 @@ func (m *Metered) LocalScopeDir(agentID, projectID, sessionID string) (string, b
 	return "", false
 }
 
-// LocalScoper is implemented by stores that can expose a materialized
-// workspace view on the local filesystem. A store that returns ok=true
-// commits to: "this path is on the same disk as the daemon and safe to hand to
-// `open`/`xdg-open`/`explorer`". The blob backend may still be S3/R2; this is
-// only about the local cache/materialized tree.
+// LocalScoper is implemented by stores that can expose their authoritative or
+// runtime-visible workspace scope on the local filesystem. A store that returns
+// ok=true commits to: "this path is on the same disk as the daemon and safe to
+// hand to `open`/`xdg-open`/`explorer`". DirectFS returns its authoritative
+// filesystem tree; legacy catalog-backed stores may return a rebuildable local
+// runtime view.
 type LocalScoper interface {
 	LocalScopeDir(agentID, projectID, sessionID string) (string, bool)
 }

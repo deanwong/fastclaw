@@ -47,6 +47,23 @@ func TestDirectFSStoreDoesNotUseWorkspaceCatalogTables(t *testing.T) {
 	}
 }
 
+func TestDirectFSStoreLocalScopeDirReturnsAuthoritativeRoot(t *testing.T) {
+	root := t.TempDir()
+	ws, err := NewDirectFSStore(filepath.Join(root, "directfs"))
+	if err != nil {
+		t.Fatalf("NewDirectFSStore: %v", err)
+	}
+
+	got, ok := ws.LocalScopeDir("agt", "", "")
+	if !ok {
+		t.Fatal("LocalScopeDir returned ok=false")
+	}
+	want := filepath.Join(root, "directfs", "agents", "agt")
+	if got != want {
+		t.Fatalf("LocalScopeDir = %q, want %q", got, want)
+	}
+}
+
 func TestDirectFSSegmentEncodingKeepsUnsafeIDsIsolated(t *testing.T) {
 	ctx := context.Background()
 	ws, err := NewDirectFSStore(filepath.Join(t.TempDir(), "directfs"))

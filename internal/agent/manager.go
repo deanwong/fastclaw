@@ -179,9 +179,8 @@ func NewManager(resolved []config.ResolvedAgent, prov provider.Provider, mb *bus
 		logx.Info(context.Background(), "loaded agent",
 			"id", rc.ID,
 			"model", rc.Model,
-			"home", rc.Home,
-			"workspace_path", resolvedWorkspacePath(rc, m.opts.workspaceStore),
-			"runtime_root", rc.Home,
+			"agent_home", rc.Home,
+			"workspace_scope_root", resolvedWorkspaceScopeRoot(rc, m.opts.workspaceStore),
 		)
 	}
 
@@ -195,11 +194,11 @@ func NewManager(resolved []config.ResolvedAgent, prov provider.Provider, mb *bus
 	return m, nil
 }
 
-// resolvedWorkspacePath returns the path we want to advertise in logs for an
-// agent's active workspace root. DirectFS exposes its real on-disk scope
-// through LocalScoper; catalog-backed runtimes fall back to the resolved
-// workspace path from config, then to the agent home.
-func resolvedWorkspacePath(rc config.ResolvedAgent, ws workspace.Store) string {
+// resolvedWorkspaceScopeRoot returns the local workspace store root advertised
+// in logs. DirectFS exposes the authoritative on-disk scope through LocalScoper;
+// legacy backends fall back to the resolved workspace path from config, then to
+// the agent home.
+func resolvedWorkspaceScopeRoot(rc config.ResolvedAgent, ws workspace.Store) string {
 	if ws != nil {
 		if scoper, ok := ws.(workspace.LocalScoper); ok {
 			if dir, ok := scoper.LocalScopeDir(rc.ID, "", ""); ok && dir != "" {

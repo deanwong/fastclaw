@@ -403,8 +403,8 @@ func (p *DockerExecutorPool) Get(ctx context.Context, agentID, projectID, sessio
 		"agent", agentID,
 		"project", projectID,
 		"session", sessionID,
-		"runtime_root", workspace,
-		"materialized_revision", revision,
+		"workspace_root", workspace,
+		"workspace_revision", revision,
 		"workdir", workdir,
 	}
 	if _, err := sb.Exec(ctx, `set -e
