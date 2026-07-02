@@ -43,23 +43,20 @@ export function WorkspaceQuotaGlobalSettings({
         </p>
       </div>
 
-      <div className="grid gap-4 rounded-lg border p-4 md:grid-cols-[minmax(0,1fr)_220px_auto]">
-        <div className="grid gap-2 content-start">
+      <div className="rounded-lg border p-4">
+        <div className="grid gap-x-4 gap-y-2 md:grid-cols-[minmax(0,1fr)_220px_auto]">
           <Label htmlFor="workspace-global-hard-limit">
             {t("admin.workspaceUsage.hardLimitGiB")}
           </Label>
+          <Label>{t("admin.workspaceUsage.enforcementMode")}</Label>
+          <div className="hidden md:block" />
+
           <Input
             id="workspace-global-hard-limit"
             inputMode="decimal"
             value={hardGiB}
             onChange={(e) => onHardGiBChange(e.target.value)}
           />
-          <p className="text-xs text-muted-foreground">
-            {preview === null ? "-" : fmtBytes(preview)}
-          </p>
-        </div>
-        <div className="grid gap-2 content-start">
-          <Label>{t("admin.workspaceUsage.enforcementMode")}</Label>
           <Select
             value={mode}
             onValueChange={(v) => v && onModeChange(modeValue(v))}
@@ -79,15 +76,17 @@ export function WorkspaceQuotaGlobalSettings({
               </SelectItem>
             </SelectContent>
           </Select>
-          <div aria-hidden className="invisible text-xs">
-            placeholder
+          <div className="flex items-center md:self-start">
+            <Button onClick={onSave} disabled={saving} className="min-w-20">
+              {t("common.save")}
+            </Button>
           </div>
-        </div>
-        <div className="grid gap-2 content-start">
-          <div className="h-5" />
-          <Button onClick={onSave} disabled={saving} className="md:min-w-20">
-            {t("common.save")}
-          </Button>
+
+          <p className="text-xs text-muted-foreground">
+            {preview === null ? "-" : fmtBytes(preview)}
+          </p>
+          <div className="hidden md:block" />
+          <div className="hidden md:block" />
         </div>
       </div>
     </>
