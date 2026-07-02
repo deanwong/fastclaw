@@ -1190,7 +1190,7 @@ function ConnectFeishuDialog({
   const [appSecret, setAppSecret] = useState("");
   const [verificationToken, setVerificationToken] = useState("");
   const [encryptKey, setEncryptKey] = useState("");
-  const [useLongConn, setUseLongConn] = useState(true);
+  const [useLongConn, setUseLongConn] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const { t } = useLocale();
   const [error, setError] = useState("");
@@ -1206,7 +1206,7 @@ function ConnectFeishuDialog({
       setAppSecret("");
       setVerificationToken("");
       setEncryptKey("");
-      setUseLongConn(true);
+      setUseLongConn(false);
       setError("");
       setSubmitting(false);
       setConnected(null);
@@ -1329,6 +1329,7 @@ function ConnectFeishuDialog({
                 id="feishu-long-conn"
                 checked={useLongConn}
                 onCheckedChange={setUseLongConn}
+                disabled
               />
             </div>
             <div className="space-y-1.5">
