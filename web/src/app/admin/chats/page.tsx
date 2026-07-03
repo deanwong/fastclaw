@@ -24,6 +24,7 @@ import {
 import { adminListChats, type AdminChatSessionEntry } from "@/lib/api";
 import { ChannelIcon, channelLabel } from "@/components/channel-icon";
 import { useLocale } from "@/i18n";
+import { appPath } from "@/lib/base-path";
 
 const PAGE_SIZE = 30;
 
@@ -194,7 +195,7 @@ export default function AdminChatsPage() {
                     </TableCell>
                     <TableCell className="text-right">
                       <a
-                        href={`/agents/${encodeURIComponent(s.agentId)}/chat/${encodeURIComponent(s.id)}/?actAs=${encodeURIComponent(s.userId)}`}
+                        href={appPath(`/agents/${encodeURIComponent(s.agentId)}/chat/${encodeURIComponent(s.id)}/?actAs=${encodeURIComponent(s.userId)}`)}
                         target="_blank"
                         rel="noopener noreferrer"
                         title="Open in new tab (read-only)"
