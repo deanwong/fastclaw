@@ -195,7 +195,7 @@ export default function AgentProfilePanel() {
             type="button"
             onClick={() => isOwner && fileInputRef.current?.click()}
             disabled={!isOwner}
-            className="group relative flex size-20 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-dashed bg-muted/40 transition hover:bg-muted disabled:cursor-not-allowed"
+            className="group relative flex size-20 shrink-0 items-center justify-center overflow-hidden rounded-full border border-dashed bg-muted/40 transition hover:bg-muted disabled:cursor-not-allowed"
             aria-label={t("agent.profile.uploadAvatar")}
           >
             <AgentAvatarImg src={avatarSrc} />

@@ -46,7 +46,7 @@ function AgentAvatar({
         alt={t("common.brandName")}
         width={size}
         height={size}
-        className="rounded-lg"
+        className="rounded-full"
         style={{ width: size, height: size }}
       />
     );
@@ -54,7 +54,7 @@ function AgentAvatar({
   if (failed) {
     return (
       <div
-        className="flex shrink-0 items-center justify-center rounded-lg bg-primary/10 dark:bg-primary/15 border border-primary/15"
+        className="flex shrink-0 items-center justify-center rounded-full bg-primary/10 dark:bg-primary/15 border border-primary/15"
         style={{ width: size, height: size }}
       >
         <Bot className="text-primary" style={{ width: size * 0.55, height: size * 0.55 }} />
@@ -68,7 +68,7 @@ function AgentAvatar({
       alt=""
       width={size}
       height={size}
-      className="shrink-0 rounded-lg object-cover"
+      className="shrink-0 rounded-full object-cover"
       style={{ width: size, height: size }}
       onError={() => setFailed(true)}
     />
@@ -134,7 +134,7 @@ export function AgentSwitcher({
             <div className="grid flex-1 text-left leading-tight">
               <span className={cn(
                 "truncate",
-                !active ? "font-extrabold text-lg font-heading tracking-wide" : "font-medium text-sm"
+                !active ? "font-extrabold text-lg font-heading tracking-wide" : "font-medium text-base font-bold"
               )}>{headerLabel}</span>
             </div>
           </SidebarMenuButton>
@@ -159,7 +159,7 @@ export function AgentSwitcher({
             <div className="grid flex-1 text-left leading-tight">
               <span className={cn(
                 "truncate",
-                !active ? "font-extrabold text-lg font-heading tracking-wide" : "font-medium text-sm"
+                !active ? "font-extrabold text-lg font-heading tracking-wide" : "font-medium text-base font-bold"
               )}>{headerLabel}</span>
             </div>
             <ChevronsUpDownIcon className="ml-auto" />

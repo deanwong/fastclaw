@@ -87,7 +87,7 @@ function AgentAvatar({
   if (!agent.avatarUrl || failed) {
     return (
       <div
-        className="flex shrink-0 items-center justify-center rounded-xl bg-primary/10 dark:bg-primary/15 border border-primary/15"
+        className="flex shrink-0 items-center justify-center rounded-full bg-primary/10 dark:bg-primary/15 border border-primary/15"
         style={{ width: size, height: size }}
       >
         <Bot className="text-primary" style={{ width: size * 0.5, height: size * 0.5 }} />
@@ -100,7 +100,7 @@ function AgentAvatar({
     <img
       src={url}
       alt={agent.name || agent.id}
-      className="shrink-0 rounded-xl object-cover"
+      className="shrink-0 rounded-full object-cover"
       style={{ width: size, height: size }}
       onError={() => setFailed(true)}
     />
@@ -605,7 +605,7 @@ export default function AgentsPage() {
                   }
                 >
                   <div className="flex items-start justify-between mb-4">
-                    <div className="flex shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-zinc-500 to-zinc-700 size-12">
+                    <div className="flex shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-zinc-500 to-zinc-700 size-12">
                       <Bot className="text-white size-6" />
                     </div>
                     <Badge
@@ -666,7 +666,7 @@ export default function AgentsPage() {
               <button
                 type="button"
                 onClick={() => createAvatarInput.current?.click()}
-                className="group relative flex size-20 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-dashed bg-muted/40 transition hover:bg-muted"
+                className="group relative flex size-20 shrink-0 items-center justify-center overflow-hidden rounded-full border border-dashed bg-muted/40 transition hover:bg-muted"
                 aria-label="Upload avatar"
               >
                 {newAvatarPreview ? (
@@ -789,7 +789,7 @@ export default function AgentsPage() {
               <button
                 type="button"
                 onClick={() => editAvatarInput.current?.click()}
-                className="group relative flex size-20 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-dashed bg-muted/40 transition hover:bg-muted"
+                className="group relative flex size-20 shrink-0 items-center justify-center overflow-hidden rounded-full border border-dashed bg-muted/40 transition hover:bg-muted"
                 aria-label="Upload avatar"
               >
                 {editAvatarPreview ? (

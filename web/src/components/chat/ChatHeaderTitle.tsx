@@ -52,7 +52,7 @@ export function ChatHeaderTitle({ title, fallback, onSave }: ChatHeaderTitleProp
         }}
         onBlur={commit}
         style={{ fieldSizing: "content" } as React.CSSProperties}
-        className="h-7 min-w-[8ch] max-w-[40ch] rounded-md bg-transparent px-2 text-sm outline-none ring-1 ring-border focus:ring-primary/40"
+        className="h-7 min-w-[8ch] max-w-[40ch] rounded-md bg-transparent px-2 text-base font-bold outline-none ring-1 ring-border focus:ring-primary/40"
       />
     );
   }
@@ -68,7 +68,7 @@ export function ChatHeaderTitle({ title, fallback, onSave }: ChatHeaderTitleProp
       // arbitrary `min(...)` keeps narrow widths on phones (60vw) while
       // capping at ~32rem on desktop; sm:/md: bumps give intermediate
       // breakpoints a deterministic width too.
-      className="group flex min-w-0 max-w-[min(60vw,18rem)] sm:max-w-[24rem] md:max-w-[28rem] lg:max-w-[32rem] items-center gap-1.5 rounded-md px-2 py-1 text-sm text-foreground hover:bg-muted/50"
+      className="group flex min-w-0 max-w-[min(60vw,18rem)] sm:max-w-[24rem] md:max-w-[28rem] lg:max-w-[32rem] items-center gap-1.5 rounded-md px-2 py-1 text-base font-bold text-foreground hover:bg-muted/50"
       title={title || fallback}
     >
       <span className="truncate">{title || fallback}</span>
