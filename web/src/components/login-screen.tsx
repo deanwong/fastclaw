@@ -170,7 +170,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
     <div className="flex min-h-screen items-center justify-center bg-zinc-950 p-4">
       <div className="w-full max-w-sm space-y-6">
         <div className="text-center space-y-2">
-          <h1 className="text-2xl font-bold text-zinc-100">FastClaw</h1>
+          <h1 className="text-2xl font-bold text-zinc-100">{t("auth.signIn")}</h1>
           <p className="text-sm text-zinc-500">{t("auth.signinSubtitle")}</p>
         </div>
         <form onSubmit={handleSignIn} className="space-y-4">

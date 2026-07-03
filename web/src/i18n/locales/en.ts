@@ -55,7 +55,7 @@ export const en = {
     createAccount: "Create your account",
     createAccountButton: "Create account",
     creatingAccount: "Creating account...",
-    signupSubtitle: "Sign up to start using FastClaw",
+    signupSubtitle: "Create an account to get started",
     signinSubtitle: "Sign in with your username or email",
     signinContinueSubtitle: "Sign in to continue",
     usernamePlaceholder: "username",

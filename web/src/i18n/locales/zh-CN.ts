@@ -57,7 +57,7 @@ export const zhCN: Messages = {
     createAccount: "创建账号",
     createAccountButton: "创建账号",
     creatingAccount: "创建账号中...",
-    signupSubtitle: "注册后即可开始使用 FastClaw",
+    signupSubtitle: "创建账号即可开始使用",
     signinSubtitle: "使用用户名或邮箱登录",
     signinContinueSubtitle: "登录后继续",
     usernamePlaceholder: "用户名",
