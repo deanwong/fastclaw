@@ -56,14 +56,20 @@ func (s *Server) loadUserConfig(r *http.Request) (*config.Config, error) {
 		for k, v := range provs {
 			cfg.Providers[k] = v
 		}
+	} else {
+		logx.Warn(r.Context(), "load providers failed", "user", uid, "error", err)
 	}
 	if chs, err := scope.Channels(r.Context(), s.dataStore, uid, ""); err == nil {
 		for k, v := range chs {
 			cfg.Channels[k] = v
 		}
+	} else {
+		logx.Warn(r.Context(), "load channels failed", "user", uid, "error", err)
 	}
 	if ae, err := loadAgentSkillEntriesForUser(r.Context(), s.dataStore, uid); err == nil && len(ae) > 0 {
 		cfg.Skills.AgentEntries = ae
+	} else if err != nil {
+		logx.Warn(r.Context(), "load agent skill entries failed", "user", uid, "error", err)
 	}
 	config.LoadEnv().ApplyToConfig(cfg)
 	config.ApplyDefaults(cfg)
@@ -85,7 +91,13 @@ func loadAgentSkillEntriesForUser(ctx context.Context, st store.Store, userID st
 	out := map[string]map[string]config.SkillEntryCfg{}
 	for _, ar := range agents {
 		rec, err := st.GetConfigByName(ctx, store.KindSetting, "", ar.ID, "skills.entries")
-		if err != nil || rec == nil || len(rec.Data) == 0 {
+		if err != nil {
+			if !errors.Is(err, store.ErrNotFound) {
+				logx.Warn(ctx, "load agent skill entries row failed", "user", userID, "agent", ar.ID, "error", err)
+			}
+			continue
+		}
+		if rec == nil || len(rec.Data) == 0 {
 			continue
 		}
 		blob, _ := json.Marshal(rec.Data)
@@ -272,6 +284,9 @@ func (s *Server) resolveSessionProject(ctx context.Context, r *http.Request, age
 	}
 	pid, err := s.dataStore.LookupSessionProject(ctx, uid, agentID, sessionKey)
 	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			logx.Warn(ctx, "lookup session project failed", "user", uid, "agent", agentID, "session", sessionKey, "error", err)
+		}
 		return ""
 	}
 	return pid
@@ -292,7 +307,11 @@ func (s *Server) resolveAgent(r *http.Request, agentID string) AgentHandle {
 	}
 	uid := ident.EffectiveUserID()
 	space, err := s.userResolver.UserSpaceFor(uid)
-	if err != nil || space == nil || space.Agents == nil {
+	if err != nil {
+		logx.Warn(r.Context(), "resolve user space failed", "user", uid, "agent", agentID, "error", err)
+		return nil
+	}
+	if space == nil || space.Agents == nil {
 		return nil
 	}
 	ag := space.Agents.AgentByID(agentID)
@@ -326,12 +345,19 @@ func (s *Server) resolveAgent(r *http.Request, agentID string) AgentHandle {
 		canAttach := hasInjector &&
 			(ident.AuthMethod == "apikey" || ident.Role == users.RoleSuperAdmin)
 		if !canAttach && hasInjector && uid != "" && s.dataStore != nil {
-			if rec, err := s.dataStore.GetAgent(r.Context(), agentID); err == nil && rec != nil && s.canReadAgentRecord(r, rec) {
+			rec, err := s.dataStore.GetAgent(r.Context(), agentID)
+			if err != nil {
+				if !errors.Is(err, store.ErrNotFound) {
+					logx.Warn(r.Context(), "lookup agent for lazy attach failed", "user", uid, "agent", agentID, "error", err)
+				}
+			} else if rec != nil && s.canReadAgentRecord(r, rec) {
 				canAttach = true
 			}
 		}
 		if canAttach {
-			if err := injector.EnsureAgent(r.Context(), uid, agentID); err == nil {
+			if err := injector.EnsureAgent(r.Context(), uid, agentID); err != nil {
+				logx.Warn(r.Context(), "ensure agent failed", "user", uid, "agent", agentID, "error", err)
+			} else {
 				ag = space.Agents.AgentByID(agentID)
 			}
 		}
@@ -348,7 +374,11 @@ func (s *Server) resolveAllAgents(r *http.Request) []AgentHandle {
 		return nil
 	}
 	space, err := s.userResolver.UserSpaceFor(ident.EffectiveUserID())
-	if err != nil || space == nil || space.Agents == nil {
+	if err != nil {
+		logx.Warn(r.Context(), "resolve all agents user space failed", "user", ident.EffectiveUserID(), "error", err)
+		return nil
+	}
+	if space == nil || space.Agents == nil {
 		return nil
 	}
 	all := space.Agents.All()
@@ -454,7 +484,12 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			// "agt_…". Look-up failures fall back to id-only so a
 			// transient store error doesn't black out the panel.
 			if s.dataStore != nil {
-				if rec, _ := s.dataStore.GetAgent(r.Context(), id); rec != nil && rec.Name != "" {
+				rec, err := s.dataStore.GetAgent(r.Context(), id)
+				if err != nil {
+					if !errors.Is(err, store.ErrNotFound) {
+						logx.Warn(r.Context(), "load status agent name failed", "agent", id, "error", err)
+					}
+				} else if rec != nil && rec.Name != "" {
 					entry["name"] = rec.Name
 				}
 			}
@@ -580,7 +615,14 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	if raw.Skills != nil && raw.Skills.AgentEntries != nil {
 		for agentID, entries := range raw.Skills.AgentEntries {
 			rec, err := s.dataStore.GetAgent(r.Context(), agentID)
-			if err != nil || rec == nil {
+			if err != nil {
+				if !errors.Is(err, store.ErrNotFound) {
+					logx.Warn(r.Context(), "load agent for skill entries update failed", "agent", agentID, "error", err)
+				}
+				jsonResponse(w, http.StatusNotFound, map[string]any{"ok": false, "error": "agent not found: " + agentID})
+				return
+			}
+			if rec == nil {
 				jsonResponse(w, http.StatusNotFound, map[string]any{"ok": false, "error": "agent not found: " + agentID})
 				return
 			}
@@ -646,7 +688,14 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTestStoredProvider(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rec, err := s.dataStore.GetConfig(r.Context(), id)
-	if err != nil || rec == nil || rec.Kind != store.KindProvider {
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			logx.Warn(r.Context(), "load stored provider for test failed", "provider", id, "error", err)
+		}
+		jsonResponse(w, http.StatusNotFound, map[string]any{"ok": false, "error": "not found"})
+		return
+	}
+	if rec == nil || rec.Kind != store.KindProvider {
 		jsonResponse(w, http.StatusNotFound, map[string]any{"ok": false, "error": "not found"})
 		return
 	}
@@ -763,7 +812,10 @@ func runProviderTest(ctx context.Context, req testProviderRequest) map[string]an
 		return map[string]any{"ok": false, "error": err.Error()}
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return map[string]any{"ok": false, "error": err.Error()}
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return map[string]any{
 			"ok":    false,
