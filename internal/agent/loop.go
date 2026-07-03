@@ -741,6 +741,7 @@ func (a *Agent) streamChatToResponse(ctx context.Context, messages []provider.Me
 			// resp.Content is unaffected; maybeRecoverToolCalls cleans
 			// it at turn end.
 			if safe := dsmlFilter.Feed(chunk.Content); safe != "" {
+				appendTurnOutput(ctx, safe)
 				emitEvent(ctx, ChatEvent{
 					Type: "content_delta",
 					Data: map[string]any{"delta": safe},
@@ -773,6 +774,7 @@ func (a *Agent) streamChatToResponse(ctx context.Context, messages []provider.Me
 	// Flush any content the DSML filter held back (e.g. a '<' at the
 	// very end of the stream that never completed a tag).
 	if residue := dsmlFilter.Flush(); residue != "" {
+		appendTurnOutput(ctx, residue)
 		emitEvent(ctx, ChatEvent{
 			Type: "content_delta",
 			Data: map[string]any{"delta": residue},

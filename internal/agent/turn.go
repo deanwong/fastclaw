@@ -179,6 +179,7 @@ func (a *Agent) beginTurnContext(ctx context.Context, req TurnRequest) (activeTu
 	ctx = store.WithChatterUserID(ctx, chatterUID)
 	turnID := newTurnID()
 	ctx = store.WithTurnID(ctx, turnID)
+	ctx = contextWithTurnOutputBuffer(ctx, turnOutputBufferMaxBytesFromEnv())
 	sess.SetTurnID(turnID)
 	ctx, requestID := a.bindRequestLogContext(ctx, msg, chatterUID, turnID, sess.SessionKey())
 

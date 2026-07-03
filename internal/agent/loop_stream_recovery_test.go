@@ -7,10 +7,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
 	"github.com/fastclaw-ai/fastclaw/internal/observability"
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
+	"github.com/fastclaw-ai/fastclaw/internal/session"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 )
 
@@ -80,6 +82,17 @@ func toolCallStream(calls []provider.ToolCall) *provider.StreamReader {
 	return provider.NewStreamReader(ch)
 }
 
+func cancelledPartialStream(text string) *provider.StreamReader {
+	ch := make(chan provider.StreamChunk, 1)
+	reader := provider.NewStreamReader(ch)
+	go func() {
+		ch <- provider.StreamChunk{Content: text}
+		close(ch)
+		reader.SetErr(context.Canceled)
+	}()
+	return reader
+}
+
 func lastAssistantMessage(t *testing.T, msgs []provider.Message) provider.Message {
 	t.Helper()
 	for i := len(msgs) - 1; i >= 0; i-- {
@@ -89,6 +102,39 @@ func lastAssistantMessage(t *testing.T, msgs []provider.Message) provider.Messag
 	}
 	t.Fatal("no assistant message persisted")
 	return provider.Message{}
+}
+
+func TestStreamUserCancelPersistsPartialOutput(t *testing.T) {
+	prov := &streamRecoveryTestProvider{
+		chatStreamFn: func(call int, messages []provider.Message, toolDefs []provider.Tool) (*provider.StreamReader, error) {
+			if call != 1 {
+				t.Fatalf("unexpected ChatStream call %d", call)
+			}
+			return cancelledPartialStream("partial answer"), nil
+		},
+	}
+	ag := newStreamRecoveryTestAgent(t, prov)
+	ag.maxToolIterations = 1
+	sess := session.NewManager(t.TempDir()).Get("web", "", "chat-1", "")
+	ctx := contextWithTurnOutputBuffer(context.Background(), 1024)
+	_, turnHandle := observability.NewNoopTracer().StartTurn(ctx, observability.TurnMeta{})
+
+	result := newTurnRunner(ag).Run(ctx, bus.InboundMessage{Channel: "web", ChatID: "chat-1"}, preparedTurn{
+		sess:       sess,
+		turnState:  &tools.TurnState{},
+		chatterMem: &Memory{},
+	}, turnHandle)
+
+	if result.TerminationReason != TurnTerminationReasonUserCancelled {
+		t.Fatalf("termination reason = %q, want %q", result.TerminationReason, TurnTerminationReasonUserCancelled)
+	}
+	last := lastAssistantMessage(t, sess.GetMessages())
+	if last.Content != "partial answer" {
+		t.Fatalf("last content = %q, want partial answer", last.Content)
+	}
+	if got := last.Metadata["terminationReason"]; got != string(TurnTerminationReasonUserCancelled) {
+		t.Fatalf("termination metadata = %#v, want user_cancelled", got)
+	}
 }
 
 func providerToInbound(text string) bus.InboundMessage {

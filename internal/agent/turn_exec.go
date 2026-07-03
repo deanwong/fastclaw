@@ -656,7 +656,11 @@ func (r turnRunner) runIteration(
 	if err != nil {
 		logx.Error(ctx, "LLM chat failed", "agent", a.name, "error", err)
 		reason, terminationContent, terminationMessage := terminationForModelErrorWithImages(ctx, err, "Sorry, I encountered an error processing your request.", *messages)
-		appendAndEmitTerminatedTurn(ctx, sess, terminationContent, reason, terminationMessage, nil)
+		terminationExtra := map[string]any(nil)
+		if reason == TurnTerminationReasonUserCancelled {
+			terminationContent, terminationExtra = userCancelledTerminationContentForTurn(ctx)
+		}
+		appendAndEmitTerminatedTurn(ctx, sess, terminationContent, reason, terminationMessage, terminationExtra)
 		iterSpan.End(err)
 		return true, TurnResult{Reply: terminationContent, TerminationReason: reason, ToolCallCount: state.totalToolCalls, IterationCount: i + 1}
 	}
@@ -670,6 +674,7 @@ func (r turnRunner) runIteration(
 	}
 
 	if resp.Content != "" {
+		appendTurnOutputContent(ctx, resp.Content)
 		_ = emitTurnEvent(ctx, TurnEvent{Type: "content", Data: map[string]any{"content": resp.Content}})
 		if hooks.onToolContent != nil {
 			hooks.onToolContent(resp.Content)
@@ -692,6 +697,7 @@ func (r turnRunner) runIteration(
 		RawAssistant: resp.RawAssistant,
 	}
 	sess.Append(assistantMsg)
+	resetTurnOutput(ctx)
 	*messages = append(*messages, assistantMsg)
 
 	if r.detectToolLoop(ctx, sess, state, resp.ToolCalls, messages) {
@@ -712,7 +718,8 @@ func (r turnRunner) runIteration(
 		*messages = a.appendSteer(ctx, sess, *messages, steer)
 	}
 	if isTurnContextCanceled(ctx, ctx.Err()) {
-		content := appendAndEmitTerminatedTurn(ctx, sess, userCancelledTerminationContent(), TurnTerminationReasonUserCancelled, userCancelledTerminationMessage(), nil).Content
+		terminationContent, terminationExtra := userCancelledTerminationContentForTurn(ctx)
+		content := appendAndEmitTerminatedTurn(ctx, sess, terminationContent, TurnTerminationReasonUserCancelled, userCancelledTerminationMessage(), terminationExtra).Content
 		iterSpan.End(ctx.Err())
 		turnHandle.SetToolCallCount(state.totalToolCalls)
 		turnHandle.SetIterationCount(i + 1)
@@ -736,6 +743,8 @@ func (r turnRunner) handleTextResponse(
 ) (bool, TurnResult) {
 	asst := provider.Message{Role: "assistant", Content: resp.Content, Thinking: resp.Thinking, Timestamp: time.Now().UnixMilli(), RawAssistant: resp.RawAssistant}
 	sess.Append(asst)
+	appendTurnOutputContent(ctx, resp.Content)
+	resetTurnOutput(ctx)
 	_ = emitTurnEvent(ctx, TurnEvent{Type: "content", Data: map[string]any{"content": resp.Content}})
 	if resp.Content != "" {
 		*replyParts = append(*replyParts, resp.Content)
@@ -881,6 +890,7 @@ func (r turnRunner) streamFinalResponse(ctx context.Context, inboundMsg bus.Inbo
 			}
 			if chunk.Content != "" {
 				full.WriteString(chunk.Content)
+				appendTurnOutput(ctx, chunk.Content)
 			}
 			if chunk.Thinking != "" {
 				thinking = chunk.Thinking
@@ -916,7 +926,11 @@ func (r turnRunner) streamFinalResponse(ctx context.Context, inboundMsg bus.Inbo
 		}
 		if err := sr.Err(); err != nil {
 			reason, terminationContent, terminationMessage := terminationContentForStreamErrorWithImages(ctx, err, full.String(), "Sorry, I encountered an error processing your request.", messages)
-			appendAndEmitTerminatedTurn(ctx, sess, terminationContent, reason, terminationMessage, nil)
+			terminationExtra := map[string]any(nil)
+			if reason == TurnTerminationReasonUserCancelled {
+				terminationContent, terminationExtra = userCancelledTerminationContentForTurn(ctx)
+			}
+			appendAndEmitTerminatedTurn(ctx, sess, terminationContent, reason, terminationMessage, terminationExtra)
 			replyPersisted = true
 			endErr = err
 			return
@@ -1187,6 +1201,7 @@ func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.
 			}
 			if chunk.Content != "" {
 				full.WriteString(chunk.Content)
+				appendTurnOutput(ctx, chunk.Content)
 			}
 			if chunk.Thinking != "" {
 				thinking = chunk.Thinking
@@ -1222,7 +1237,11 @@ func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.
 		}
 		if err := sr.Err(); err != nil {
 			reason, terminationContent, terminationMessage := terminationContentForStreamError(ctx, err, full.String(), forcedFinalDeliveryFallback(terminationReason, a.maxToolIterations))
-			appendAndEmitTerminatedTurn(ctx, sess, terminationContent, reason, terminationMessage, nil)
+			terminationExtra := map[string]any(nil)
+			if reason == TurnTerminationReasonUserCancelled {
+				terminationContent, terminationExtra = userCancelledTerminationContentForTurn(ctx)
+			}
+			appendAndEmitTerminatedTurn(ctx, sess, terminationContent, reason, terminationMessage, terminationExtra)
 			replyPersisted = true
 			endErr = err
 			return
@@ -1263,6 +1282,7 @@ func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.
 			return
 		}
 		sess.AppendForTurn(store.TurnIDFromContext(ctx), finalMsg)
+		resetTurnOutput(ctx)
 		replyPersisted = true
 		_ = emitTurnEvent(ctx, TurnEvent{Type: "content", Data: map[string]any{
 			"content":  "",

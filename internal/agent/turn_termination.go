@@ -137,6 +137,18 @@ func userCancelledTerminationMessage() string {
 	return "The turn was stopped by the user."
 }
 
+func userCancelledTerminationContentForTurn(ctx context.Context) (string, map[string]any) {
+	content, truncated := turnOutputSnapshot(ctx)
+	extra := map[string]any(nil)
+	if truncated {
+		extra = map[string]any{"partialOutputTruncated": true}
+	}
+	if strings.TrimSpace(content) != "" {
+		return content, extra
+	}
+	return userCancelledTerminationContent(), extra
+}
+
 func unsupportedImageInputTerminationContent() string {
 	return "The current model does not support image input. Please switch to a vision-capable model (e.g. GPT-4o, Claude 3.5 Sonnet, Gemini 1.5 Pro) in the model settings and try again."
 }
