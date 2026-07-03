@@ -6,29 +6,27 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/fastclaw-ai/fastclaw/internal/store"
 )
 
 func TestMigrateCatalogToStoreCopiesActiveFiles(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
 	db := openRuntimeTestDB(t, root)
-	source, err := NewRuntime(db, NewLocalBlobStore(filepath.Join(root, "blobs")), filepath.Join(root, "materialized"))
-	if err != nil {
-		t.Fatalf("NewRuntime: %v", err)
-	}
-	t.Cleanup(source.Close)
+	source := newTestCatalogFileService(t, db, root)
 
-	uploadCatalogFile(t, ctx, source.Files, ScopeRef{Kind: ScopeKindSession, AgentID: "agt", SessionID: "loose-session"}, "loose.txt", "loose")
-	uploadCatalogFile(t, ctx, source.Files, ScopeRef{Kind: ScopeKindProjectRoot, AgentID: "agt", ProjectID: "proj"}, "shared.txt", "root")
-	uploadCatalogFile(t, ctx, source.Files, ScopeRef{Kind: ScopeKindProjectSession, AgentID: "agt", ProjectID: "proj", SessionID: "api-key-session"}, "note.txt", "session")
-	uploadCatalogFile(t, ctx, source.Files, ScopeRef{Kind: ScopeKindProjectSession, AgentID: "agt", ProjectID: "proj", SessionID: "api-key-session"}, "shared.txt", "session-wins")
-	uploadCatalogFile(t, ctx, source.Files, ScopeRef{Kind: ScopeKindAgentRoot, AgentID: "_global"}, "skill-bundles/demo/manifest.json", "skill")
+	uploadCatalogFile(t, ctx, source, ScopeRef{Kind: ScopeKindSession, AgentID: "agt", SessionID: "loose-session"}, "loose.txt", "loose")
+	uploadCatalogFile(t, ctx, source, ScopeRef{Kind: ScopeKindProjectRoot, AgentID: "agt", ProjectID: "proj"}, "shared.txt", "root")
+	uploadCatalogFile(t, ctx, source, ScopeRef{Kind: ScopeKindProjectSession, AgentID: "agt", ProjectID: "proj", SessionID: "api-key-session"}, "note.txt", "session")
+	uploadCatalogFile(t, ctx, source, ScopeRef{Kind: ScopeKindProjectSession, AgentID: "agt", ProjectID: "proj", SessionID: "api-key-session"}, "shared.txt", "session-wins")
+	uploadCatalogFile(t, ctx, source, ScopeRef{Kind: ScopeKindAgentRoot, AgentID: "_global"}, "skill-bundles/demo/manifest.json", "skill")
 
 	target, err := NewDirectFSStore(filepath.Join(root, "directfs"))
 	if err != nil {
 		t.Fatalf("NewDirectFSStore: %v", err)
 	}
-	dry, err := MigrateCatalogToStore(ctx, source.Files, target, CatalogToStoreMigrationOptions{DryRun: true})
+	dry, err := MigrateCatalogToStore(ctx, source, target, CatalogToStoreMigrationOptions{DryRun: true})
 	if err != nil {
 		t.Fatalf("dry run migrate: %v", err)
 	}
@@ -39,7 +37,7 @@ func TestMigrateCatalogToStoreCopiesActiveFiles(t *testing.T) {
 		t.Fatalf("dry run target get err = %v, want ErrNotFound", err)
 	}
 
-	report, err := MigrateCatalogToStore(ctx, source.Files, target, CatalogToStoreMigrationOptions{})
+	report, err := MigrateCatalogToStore(ctx, source, target, CatalogToStoreMigrationOptions{})
 	if err != nil {
 		t.Fatalf("execute migrate: %v", err)
 	}
@@ -65,7 +63,7 @@ func TestMigrateCatalogToStoreCopiesActiveFiles(t *testing.T) {
 		t.Fatalf("global skill target = %q", got)
 	}
 
-	rerun, err := MigrateCatalogToStore(ctx, source.Files, target, CatalogToStoreMigrationOptions{})
+	rerun, err := MigrateCatalogToStore(ctx, source, target, CatalogToStoreMigrationOptions{})
 	if err != nil {
 		t.Fatalf("rerun migrate: %v", err)
 	}
@@ -78,12 +76,8 @@ func TestMigrateCatalogToStoreConflictRequiresOverwrite(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
 	db := openRuntimeTestDB(t, root)
-	source, err := NewRuntime(db, NewLocalBlobStore(filepath.Join(root, "blobs")), filepath.Join(root, "materialized"))
-	if err != nil {
-		t.Fatalf("NewRuntime: %v", err)
-	}
-	t.Cleanup(source.Close)
-	uploadCatalogFile(t, ctx, source.Files, ScopeRef{Kind: ScopeKindSession, AgentID: "agt", SessionID: "s-1"}, "note.txt", "source")
+	source := newTestCatalogFileService(t, db, root)
+	uploadCatalogFile(t, ctx, source, ScopeRef{Kind: ScopeKindSession, AgentID: "agt", SessionID: "s-1"}, "note.txt", "source")
 
 	target, err := NewDirectFSStore(filepath.Join(root, "directfs"))
 	if err != nil {
@@ -92,7 +86,7 @@ func TestMigrateCatalogToStoreConflictRequiresOverwrite(t *testing.T) {
 	if err := target.Put(ctx, "agt", "", "s-1", "note.txt", strings.NewReader("target"), 6, "text/plain"); err != nil {
 		t.Fatalf("seed target: %v", err)
 	}
-	report, err := MigrateCatalogToStore(ctx, source.Files, target, CatalogToStoreMigrationOptions{})
+	report, err := MigrateCatalogToStore(ctx, source, target, CatalogToStoreMigrationOptions{})
 	if err == nil {
 		t.Fatal("migrate should fail on conflicting target")
 	}
@@ -102,7 +96,7 @@ func TestMigrateCatalogToStoreConflictRequiresOverwrite(t *testing.T) {
 	if got := readStoreObject(t, ctx, target, "agt", "", "s-1", "note.txt"); got != "target" {
 		t.Fatalf("target changed without overwrite: %q", got)
 	}
-	report, err = MigrateCatalogToStore(ctx, source.Files, target, CatalogToStoreMigrationOptions{Overwrite: true})
+	report, err = MigrateCatalogToStore(ctx, source, target, CatalogToStoreMigrationOptions{Overwrite: true})
 	if err != nil {
 		t.Fatalf("overwrite migrate: %v", err)
 	}
@@ -119,4 +113,13 @@ func uploadCatalogFile(t *testing.T, ctx context.Context, files *FileService, sc
 	if _, err := files.Upload(ctx, scope, path, []byte(body), "text/plain"); err != nil {
 		t.Fatalf("Upload(%s): %v", path, err)
 	}
+}
+
+func newTestCatalogFileService(t *testing.T, st *store.DBStore, root string) *FileService {
+	t.Helper()
+	catalog, err := NewCatalogStore(st)
+	if err != nil {
+		t.Fatalf("NewCatalogStore: %v", err)
+	}
+	return NewFileService(catalog, NewLocalBlobStore(filepath.Join(root, "blobs")))
 }

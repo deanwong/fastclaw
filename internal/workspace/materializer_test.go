@@ -153,13 +153,17 @@ func TestRuntime_AsyncSnapshotWorkerBuildsSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rt.Close()
+	catalog, err := NewCatalogStore(st)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := rt.Store.Put(ctx, "agt", "proj", "sess", "sess/note.txt", bytes.NewReader([]byte("hello")), 5, "text/plain"); err != nil {
 		t.Fatal(err)
 	}
 	view := ViewRef{Kind: ViewKindProjectTree, AgentID: "agt", ProjectID: "proj", SessionID: "sess"}
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		snap, err := rt.Files.catalog.latestSnapshot(ctx, view)
+		snap, err := catalog.latestSnapshot(ctx, view)
 		if err == nil && snap != nil {
 			return
 		}

@@ -21,13 +21,6 @@ type workspaceFileItem struct {
 	ModTime     int64
 }
 
-func (s *Server) catalogWorkspaceFiles() *workspace.FileService {
-	if s == nil || s.workspace == nil {
-		return nil
-	}
-	return s.workspace.Files
-}
-
 func (s *Server) listWorkspaceFiles(ctx context.Context, userID string, view workspace.ViewRef) (int64, []workspaceFileItem, error) {
 	if s.workspace == nil || s.workspace.Store == nil {
 		return 0, nil, errors.New("no workspace")
@@ -43,11 +36,9 @@ func (s *Server) listWorkspaceFiles(ctx context.Context, userID string, view wor
 	out := make([]workspaceFileItem, 0, len(files))
 	for _, file := range files {
 		item := workspaceFileItemFromObject(view, file)
-		s.refineCatalogWorkspaceFileItem(ctx, view, &item)
 		if item.Path == "" {
 			continue
 		}
-		s.fillCatalogWorkspaceFileID(ctx, view, &item)
 		out = append(out, item)
 	}
 	return revision, out, nil
@@ -62,19 +53,6 @@ func (s *Server) currentWorkspaceRevision(ctx context.Context, view workspace.Vi
 		return 0, false
 	}
 	return rev.Revision, true
-}
-
-func (s *Server) refineCatalogWorkspaceFileItem(ctx context.Context, view workspace.ViewRef, item *workspaceFileItem) {
-	if s.catalogWorkspaceFiles() == nil || item == nil {
-		return
-	}
-	file, err := s.resolveCatalogWorkspaceFile(ctx, view, item.Path)
-	if err != nil || file == nil {
-		return
-	}
-	item.LogicalPath = file.LogicalPath
-	item.DisplayName = file.DisplayName
-	item.ScopeKind = string(file.ScopeKind)
 }
 
 func workspaceFileItemFromObject(view workspace.ViewRef, file workspace.ObjectInfo) workspaceFileItem {
@@ -104,37 +82,6 @@ func workspaceFileItemResponse(file workspaceFileItem) map[string]any {
 		"modTime":     file.ModTime,
 		"updatedAt":   file.ModTime,
 	}
-}
-
-func (s *Server) fillCatalogWorkspaceFileID(ctx context.Context, view workspace.ViewRef, item *workspaceFileItem) {
-	if s.catalogWorkspaceFiles() == nil || item == nil {
-		return
-	}
-	file, err := s.resolveCatalogWorkspaceFile(ctx, view, item.Path)
-	if err == nil && file != nil {
-		item.ID = file.ID
-	}
-}
-
-func (s *Server) resolveCatalogWorkspaceFile(ctx context.Context, view workspace.ViewRef, p string) (*workspace.FileRecord, error) {
-	files := s.catalogWorkspaceFiles()
-	if files == nil {
-		return nil, workspace.ErrNotFound
-	}
-	var firstErr error = workspace.ErrNotFound
-	for _, target := range workspaceFileResolveTargets(view, p) {
-		file, err := files.ResolveByLogicalPath(ctx, target.view, target.logicalPath)
-		if err == nil {
-			return file, nil
-		}
-		if firstErr == nil || errors.Is(firstErr, workspace.ErrNotFound) {
-			firstErr = err
-		}
-		if !errors.Is(err, workspace.ErrNotFound) {
-			return nil, err
-		}
-	}
-	return nil, firstErr
 }
 
 type workspaceFileResolveCandidate struct {

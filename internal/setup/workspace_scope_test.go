@@ -133,18 +133,14 @@ func TestHandleAgentFileListUsesSessionKeyScope(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SaveSession: %v", err)
 	}
-	rt, err := workspace.NewRuntime(st, workspace.NewLocalBlobStore(filepath.Join(t.TempDir(), "blobs")), filepath.Join(t.TempDir(), "materialized"))
-	if err != nil {
-		t.Fatalf("NewRuntime: %v", err)
-	}
-	t.Cleanup(rt.Close)
+	rt := newWorkspaceScopeDirectRuntime(t)
 	s.SetWorkspace(rt)
 
-	if _, err := rt.Files.Upload(ctx, workspace.ScopeRef{Kind: workspace.ScopeKindSession, AgentID: agentID, SessionID: session}, "session-key.txt", []byte("new"), "text/plain"); err != nil {
-		t.Fatalf("upload session-key file: %v", err)
+	if err := rt.Store.Put(ctx, agentID, "", session, "session-key.txt", strings.NewReader("new"), 3, "text/plain"); err != nil {
+		t.Fatalf("put session-key file: %v", err)
 	}
-	if _, err := rt.Files.Upload(ctx, workspace.ScopeRef{Kind: workspace.ScopeKindSession, AgentID: agentID, SessionID: chatID}, "chat-id.txt", []byte("old"), "text/plain"); err != nil {
-		t.Fatalf("upload chat-id file: %v", err)
+	if err := rt.Store.Put(ctx, agentID, "", chatID, "chat-id.txt", strings.NewReader("old"), 3, "text/plain"); err != nil {
+		t.Fatalf("put chat-id file: %v", err)
 	}
 
 	req := workspaceScopeRequest(session, ownerID)
@@ -168,8 +164,8 @@ func TestHandleAgentFileListUsesSessionKeyScope(t *testing.T) {
 	if len(resp.Files) != 1 || resp.Files[0].LogicalPath != "session-key.txt" {
 		t.Fatalf("files = %+v, want only session-key.txt", resp.Files)
 	}
-	if resp.Files[0].ID == "" || resp.Files[0].ID == resp.Files[0].LogicalPath {
-		t.Fatalf("file id = %q, want catalog file id", resp.Files[0].ID)
+	if resp.Files[0].ID != resp.Files[0].LogicalPath {
+		t.Fatalf("file id = %q, want path id", resp.Files[0].ID)
 	}
 }
 
@@ -184,14 +180,10 @@ func TestHandleAgentFileListPreservesNonPrefixedProjectSessionScope(t *testing.T
 		session = "api-key-session"
 	)
 	saveWorkspaceScopeAgent(t, ctx, st, agentID, ownerID)
-	rt, err := workspace.NewRuntime(st, workspace.NewLocalBlobStore(filepath.Join(t.TempDir(), "blobs")), filepath.Join(t.TempDir(), "materialized"))
-	if err != nil {
-		t.Fatalf("NewRuntime: %v", err)
-	}
-	t.Cleanup(rt.Close)
+	rt := newWorkspaceScopeDirectRuntime(t)
 	s.SetWorkspace(rt)
-	if _, err := rt.Files.Upload(ctx, workspace.ScopeRef{Kind: workspace.ScopeKindProjectSession, AgentID: agentID, ProjectID: project, SessionID: session}, "api.txt", []byte("api"), "text/plain"); err != nil {
-		t.Fatalf("upload project session file: %v", err)
+	if err := rt.Store.Put(ctx, agentID, project, session, "api.txt", strings.NewReader("api"), 3, "text/plain"); err != nil {
+		t.Fatalf("put project session file: %v", err)
 	}
 
 	req := workspaceScopeRequest("", ownerID)
@@ -215,8 +207,8 @@ func TestHandleAgentFileListPreservesNonPrefixedProjectSessionScope(t *testing.T
 		t.Fatalf("files = %+v, want one file", resp.Files)
 	}
 	got := resp.Files[0]
-	if got.Path != "projects/p-1/api-key-session/api.txt" || got.LogicalPath != "api.txt" || got.ScopeKind != string(workspace.ScopeKindProjectSession) {
-		t.Fatalf("file = %+v, want project-session aggregate path with api.txt logical path", got)
+	if got.Path != "projects/p-1/api-key-session/api.txt" || got.LogicalPath != "api-key-session/api.txt" || got.ScopeKind != string(workspace.ScopeKindProjectRoot) {
+		t.Fatalf("file = %+v, want directfs aggregate path without catalog scope metadata", got)
 	}
 }
 
@@ -272,16 +264,12 @@ func TestHandleAgentFileReadsDoubleEscapedChineseLogicalPath(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SaveSession: %v", err)
 	}
-	rt, err := workspace.NewRuntime(st, workspace.NewLocalBlobStore(filepath.Join(t.TempDir(), "blobs")), filepath.Join(t.TempDir(), "materialized"))
-	if err != nil {
-		t.Fatalf("NewRuntime: %v", err)
-	}
-	t.Cleanup(rt.Close)
+	rt := newWorkspaceScopeDirectRuntime(t)
 	s.SetWorkspace(rt)
 
 	filename := "2026世界杯战况汇总.html"
-	if _, err := rt.Files.Upload(ctx, workspace.ScopeRef{Kind: workspace.ScopeKindSession, AgentID: agentID, SessionID: session}, filename, []byte("<html>ok</html>"), "text/html"); err != nil {
-		t.Fatalf("upload chinese file: %v", err)
+	if err := rt.Store.Put(ctx, agentID, "", session, filename, strings.NewReader("<html>ok</html>"), int64(len("<html>ok</html>")), "text/html"); err != nil {
+		t.Fatalf("put chinese file: %v", err)
 	}
 
 	escapedOnce := url.PathEscape(filename)
@@ -316,11 +304,7 @@ func TestHandleAgentFileServesUniqueSessionFileWithoutQueryScope(t *testing.T) {
 		session = "s-store"
 	)
 	saveWorkspaceScopeAgent(t, ctx, st, agentID, ownerID)
-	rt, err := workspace.NewRuntime(st, workspace.NewLocalBlobStore(filepath.Join(t.TempDir(), "blobs")), filepath.Join(t.TempDir(), "materialized"))
-	if err != nil {
-		t.Fatalf("NewRuntime: %v", err)
-	}
-	t.Cleanup(rt.Close)
+	rt := newWorkspaceScopeDirectRuntime(t)
 	s.SetWorkspace(rt)
 	if err := rt.Store.Put(ctx, agentID, "", session, "Huatai_Securities_Introduction.txt", strings.NewReader("ok"), 2, "text/plain"); err != nil {
 		t.Fatalf("Put: %v", err)
@@ -348,11 +332,7 @@ func TestHandleAgentFileDoesNotGuessAmbiguousSessionFileWithoutQueryScope(t *tes
 		agentID = "agt-owner"
 	)
 	saveWorkspaceScopeAgent(t, ctx, st, agentID, ownerID)
-	rt, err := workspace.NewRuntime(st, workspace.NewLocalBlobStore(filepath.Join(t.TempDir(), "blobs")), filepath.Join(t.TempDir(), "materialized"))
-	if err != nil {
-		t.Fatalf("NewRuntime: %v", err)
-	}
-	t.Cleanup(rt.Close)
+	rt := newWorkspaceScopeDirectRuntime(t)
 	s.SetWorkspace(rt)
 	if err := rt.Store.Put(ctx, agentID, "", "s-one", "same.txt", strings.NewReader("one"), 3, "text/plain"); err != nil {
 		t.Fatalf("Put one: %v", err)
@@ -393,11 +373,7 @@ func TestHandleAgentFileUploadAllowsReadableChatterSession(t *testing.T) {
 	if err := st.SaveAgent(ctx, rec); err != nil {
 		t.Fatalf("SaveAgent public: %v", err)
 	}
-	rt, err := workspace.NewRuntime(st, workspace.NewLocalBlobStore(filepath.Join(t.TempDir(), "blobs")), filepath.Join(t.TempDir(), "materialized"))
-	if err != nil {
-		t.Fatalf("NewRuntime: %v", err)
-	}
-	t.Cleanup(rt.Close)
+	rt := newWorkspaceScopeDirectRuntime(t)
 	s.SetWorkspace(rt)
 
 	req := multipartUploadRequest(t, "/api/agents/"+agentID+"/files?sessionId="+sessionID, "report.txt", []byte("hello"))
@@ -426,8 +402,8 @@ func TestHandleAgentFileUploadAllowsReadableChatterSession(t *testing.T) {
 	if len(uploadResp.Files) != 1 || uploadResp.Files[0].LogicalPath != "report.txt" {
 		t.Fatalf("upload files = %+v, want report.txt", uploadResp.Files)
 	}
-	if uploadResp.Files[0].ID == "" || uploadResp.Files[0].ID == uploadResp.Files[0].LogicalPath {
-		t.Fatalf("upload file id = %q, want catalog file id", uploadResp.Files[0].ID)
+	if uploadResp.Files[0].ID != uploadResp.Files[0].LogicalPath {
+		t.Fatalf("upload file id = %q, want path id", uploadResp.Files[0].ID)
 	}
 	rc, err := rt.Store.Get(ctx, agentID, "", sessionID, "report.txt")
 	if err != nil {
@@ -461,11 +437,7 @@ func TestHandleAgentFileUploadRejectsReadableChatterWithoutSession(t *testing.T)
 	if err := st.SaveAgent(ctx, rec); err != nil {
 		t.Fatalf("SaveAgent public: %v", err)
 	}
-	rt, err := workspace.NewRuntime(st, workspace.NewLocalBlobStore(filepath.Join(t.TempDir(), "blobs")), filepath.Join(t.TempDir(), "materialized"))
-	if err != nil {
-		t.Fatalf("NewRuntime: %v", err)
-	}
-	t.Cleanup(rt.Close)
+	rt := newWorkspaceScopeDirectRuntime(t)
 	s.SetWorkspace(rt)
 
 	req := multipartUploadRequest(t, "/api/agents/"+agentID+"/files", "report.txt", []byte("hello"))
@@ -513,6 +485,17 @@ func saveWorkspaceScopeAgent(t *testing.T, ctx context.Context, st store.Store, 
 	}); err != nil {
 		t.Fatalf("SaveAgent: %v", err)
 	}
+}
+
+func newWorkspaceScopeDirectRuntime(t *testing.T) *workspace.WorkspaceRuntime {
+	t.Helper()
+	ws, err := workspace.NewDirectFSStore(filepath.Join(t.TempDir(), "directfs"))
+	if err != nil {
+		t.Fatalf("NewDirectFSStore: %v", err)
+	}
+	rt := &workspace.WorkspaceRuntime{Backend: ws, Store: ws}
+	t.Cleanup(rt.Close)
+	return rt
 }
 
 func multipartUploadRequest(t *testing.T, target, filename string, data []byte) *http.Request {

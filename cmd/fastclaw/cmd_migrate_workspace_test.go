@@ -23,11 +23,12 @@ func TestRunWorkspaceStoreMigrationCopiesCatalogToDirectFS(t *testing.T) {
 	if err := db.Migrate(ctx); err != nil {
 		t.Fatalf("migrate db: %v", err)
 	}
-	source, err := workspace.NewRuntime(db, workspace.NewLocalBlobStore(filepath.Join(home, "blobs")), filepath.Join(home, "materialized"))
+	catalog, err := workspace.NewCatalogStore(db)
 	if err != nil {
-		t.Fatalf("NewRuntime: %v", err)
+		t.Fatalf("NewCatalogStore: %v", err)
 	}
-	if _, err := source.Files.Upload(ctx, workspace.ScopeRef{
+	source := workspace.NewFileService(catalog, workspace.NewLocalBlobStore(filepath.Join(home, "blobs")))
+	if _, err := source.Upload(ctx, workspace.ScopeRef{
 		Kind:      workspace.ScopeKindProjectSession,
 		AgentID:   "agt",
 		ProjectID: "proj",
@@ -35,7 +36,6 @@ func TestRunWorkspaceStoreMigrationCopiesCatalogToDirectFS(t *testing.T) {
 	}, "report.txt", []byte("hello"), "text/plain"); err != nil {
 		t.Fatalf("Upload: %v", err)
 	}
-	source.Close()
 
 	directRoot := filepath.Join(home, "workspace")
 	env := &config.EnvConfig{

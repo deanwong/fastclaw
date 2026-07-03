@@ -310,14 +310,13 @@ func (s *CatalogBackedStore) Close() error {
 }
 
 type WorkspaceRuntime struct {
-	Backend      WorkspaceBackend
-	Files        *FileService
-	Store        Store
-	Materializer *Materializer
-	Archive      *SessionArchiveManager
-	snapshots    *snapshotWorker
+	Backend WorkspaceBackend
+	Store   Store
+	Archive *SessionArchiveManager
 }
 
+// NewRuntime constructs the deprecated catalog-backed workspace runtime.
+// Production startup must use NewRuntimeFromConfig, which is DirectFS-only.
 func NewRuntime(st store.Store, blobStore BlobStore, materializedRoot string) (*WorkspaceRuntime, error) {
 	if err := ConfigurePersistencePolicy(context.Background(), st); err != nil {
 		return nil, err
@@ -332,11 +331,8 @@ func NewRuntime(st store.Store, blobStore BlobStore, materializedRoot string) (*
 	files.SetSnapshotWorker(worker)
 	backend := newCatalogBackedStore(files, materializer, worker)
 	return &WorkspaceRuntime{
-		Backend:      backend,
-		Files:        files,
-		Store:        backend,
-		Materializer: materializer,
-		snapshots:    worker,
+		Backend: backend,
+		Store:   backend,
 	}, nil
 }
 
@@ -350,12 +346,7 @@ func NewRuntimeFromConfig(
 	_ = ctx
 	switch strings.ToLower(strings.TrimSpace(cfg.Type)) {
 	case "catalog":
-		blobStore, err := NewConfiguredBlobStore(objectStoreCfg, filepath.Join(homeDir, "blobs"))
-		if err != nil {
-			return nil, fmt.Errorf("open workspace blob store: %w", err)
-		}
-		materializedRoot := filepath.Join(homeDir, "workspace-materialized")
-		return NewRuntime(st, blobStore, materializedRoot)
+		return nil, fmt.Errorf("workspace store type %q is deprecated; use directfs", cfg.Type)
 	case "", "directfs":
 		if strings.TrimSpace(cfg.Root) == "" {
 			cfg.Root = filepath.Join(homeDir, "workspace-store")
@@ -405,9 +396,6 @@ func (r *WorkspaceRuntime) Close() {
 	if r.Backend != nil {
 		_ = r.Backend.Close()
 		return
-	}
-	if r.snapshots != nil {
-		r.snapshots.Close()
 	}
 }
 

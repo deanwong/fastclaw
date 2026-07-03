@@ -21,7 +21,7 @@ func TestCatalogBackedStoreRuntimeViewReturnsMaterializedView(t *testing.T) {
 	}
 	t.Cleanup(rt.Close)
 
-	if _, err := rt.Files.Upload(ctx, ScopeRef{Kind: ScopeKindProjectSession, AgentID: "agt", ProjectID: "proj", SessionID: "sess"}, "note.txt", []byte("v1"), "text/plain"); err != nil {
+	if err := rt.Store.Put(ctx, "agt", "proj", "sess", "note.txt", strings.NewReader("v1"), 2, "text/plain"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -50,13 +50,10 @@ func TestNewRuntimeFromConfigPhase1StoreSelection(t *testing.T) {
 	db := openRuntimeTestDB(t, root)
 
 	rt, err := NewRuntimeFromConfig(ctx, db, config.WorkspaceStoreCfg{Type: "catalog"}, config.ObjectStoreCfg{}, root)
-	if err != nil {
-		t.Fatalf("NewRuntimeFromConfig(catalog): %v", err)
+	if err == nil {
+		rt.Close()
+		t.Fatal("NewRuntimeFromConfig(catalog) succeeded, want deprecated catalog rejection")
 	}
-	if rt.Backend == nil || rt.Backend.BackendName() != "catalog" {
-		t.Fatalf("unexpected backend: %#v", rt.Backend)
-	}
-	rt.Close()
 
 	directRoot := filepath.Join(root, "directfs")
 	directRT, err := NewRuntimeFromConfig(ctx, db, config.WorkspaceStoreCfg{Type: "directfs", Root: directRoot}, config.ObjectStoreCfg{}, root)
@@ -65,9 +62,6 @@ func TestNewRuntimeFromConfigPhase1StoreSelection(t *testing.T) {
 	}
 	if directRT.Backend == nil || directRT.Backend.BackendName() != "directfs" {
 		t.Fatalf("unexpected directfs backend: %#v", directRT.Backend)
-	}
-	if directRT.Files != nil || directRT.Materializer != nil {
-		t.Fatalf("directfs should not construct catalog runtime components: files=%#v materializer=%#v", directRT.Files, directRT.Materializer)
 	}
 	directRT.Close()
 

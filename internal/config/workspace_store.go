@@ -1,7 +1,7 @@
 package config
 
 type EnvWorkspaceStore struct {
-	Type string // FASTCLAW_WORKSPACE_STORE_TYPE — "directfs" (default) or "catalog"
+	Type string // FASTCLAW_WORKSPACE_STORE_TYPE — only "directfs" is supported
 	Root string // FASTCLAW_WORKSPACE_STORE_ROOT — optional DirectFS root override
 }
 
