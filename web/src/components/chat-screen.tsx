@@ -25,6 +25,7 @@ import {
   parseAgentRoute, generateSessionId, isPendingPlanContent,
   createResetMarkerMessage,
   applyTerminationMetadataToMessages, SPLIT_MARKER,
+  shouldKeepExistingContentOnTerminalContent,
   shouldSurfaceWorkspaceFile, dedupeProducedFiles, hydrateProducedFileIDs,
   parseWrittenSize, stripWorkspaceScopePrefix,
 } from "@/components/chat/utils";
@@ -946,9 +947,12 @@ export function ChatScreen() {
                   const idx = prev.findIndex((m) => m.id === id);
                   if (idx < 0) return prev;
                   const updated = [...prev];
+                  const existingContent = updated[idx].content;
                   updated[idx] = {
                     ...updated[idx],
-                    content: content || updated[idx].content,
+                    content: shouldKeepExistingContentOnTerminalContent(existingContent, meta)
+                      ? existingContent
+                      : content || existingContent,
                     metadata: meta ? { ...updated[idx].metadata, ...meta } : updated[idx].metadata,
                   };
                   return updated;
@@ -975,6 +979,26 @@ export function ChatScreen() {
                 return prev;
               });
               break;
+            }
+            if (meta) {
+              let handledTerminalContent = false;
+              chatSessionStore.updateMessages(sid, (prev) => {
+                const last = prev[prev.length - 1];
+                if (!last || last.role !== "agent" || !shouldKeepExistingContentOnTerminalContent(last.content, meta)) {
+                  return prev;
+                }
+                const updated = [...prev];
+                updated[updated.length - 1] = {
+                  ...last,
+                  metadata: { ...last.metadata, ...meta },
+                };
+                handledTerminalContent = true;
+                return updated;
+              });
+              if (handledTerminalContent) {
+                curContent = "";
+                break;
+              }
             }
             if (curCalls.length > 0) {
               // Content after tool calls = new round. Finalize current group, start fresh.

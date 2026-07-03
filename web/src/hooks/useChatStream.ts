@@ -19,6 +19,7 @@ import { apiURL, appPath } from "@/lib/base-path";
 import { terminationMetadataFromEventData } from "@/lib/turn-termination";
 import {
   buildChatMessages, generateSessionId, createResetMarkerMessage, applyTerminationMetadataToMessages,
+  shouldKeepExistingContentOnTerminalContent,
 } from "@/components/chat/utils";
 
 export interface UseChatStreamOptions {
@@ -350,9 +351,12 @@ export function useChatStream({
                 const idx = prev.findIndex((m) => m.id === sInternal.transientBubbleId);
                 if (idx >= 0) {
                   const updated = [...prev];
+                  const existingContent = updated[idx].content;
                   updated[idx] = {
                     ...updated[idx],
-                    content: (updated[idx].content || "") + content,
+                    content: shouldKeepExistingContentOnTerminalContent(existingContent, meta)
+                      ? existingContent
+                      : (existingContent || "") + content,
                     metadata: meta ? { ...updated[idx].metadata, ...meta } : updated[idx].metadata,
                   };
                   return updated;
@@ -370,6 +374,15 @@ export function useChatStream({
                   }
                 }
                 return prev;
+              }
+              const last = prev[prev.length - 1];
+              if (meta && last?.role === "agent" && shouldKeepExistingContentOnTerminalContent(last.content, meta)) {
+                const updated = [...prev];
+                updated[updated.length - 1] = {
+                  ...last,
+                  metadata: { ...last.metadata, ...meta },
+                };
+                return updated;
               }
               const id = `resume-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
               // Slash command replies carry ephemeral:true because they are NOT

@@ -31,6 +31,10 @@ export function applyTerminationMetadataToMessages(prev: ChatMessage[], meta: To
   ];
 }
 
+export function shouldKeepExistingContentOnTerminalContent(existingContent: string | undefined, meta: ToolResultMetadata | undefined): boolean {
+  return meta?.terminationReason === "user_cancelled" && !!existingContent?.trim();
+}
+
 // Wire token the agent emits to request a multi-bubble reply — must
 // match channels.SplitMessageMarker in internal/channels/base.go. On
 // IM channels the dispatcher (manager.dispatchOutbound) splits the
