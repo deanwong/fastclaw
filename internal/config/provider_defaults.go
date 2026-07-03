@@ -228,6 +228,32 @@ func ApplyProviderDefaults(_ string, pc ProviderConfig) ProviderConfig {
 	return pc
 }
 
+// talentsViewErrorEnvelope is the built-in error-envelope config for MaaS-style
+// providers that return JSON errors with HTTP 200.
+var talentsViewErrorEnvelope = &ErrorEnvelopeConfig{
+	Enabled:   true,
+	CodeField: "code",
+	MsgField:  "msg",
+	Handlers: map[int]string{
+		809: "当前 API key 没有可用资源，请检查 key 配置",
+		400: "{{.error.message}}",
+	},
+}
+
+// ErrorEnvelopeForVendor returns the built-in error-envelope config for a given
+// vendor. It is assembled in code and never persisted. Add new vendor-specific
+// envelopes to the map below.
+func ErrorEnvelopeForVendor(vendorID string) *ErrorEnvelopeConfig {
+	defaults := map[string]*ErrorEnvelopeConfig{
+		VendorTalentsView: talentsViewErrorEnvelope,
+	}
+	// Environment may override the built-in MaaS vendor ID.
+	if maasID := MaaSVendorID(); maasID != VendorTalentsView {
+		defaults[maasID] = talentsViewErrorEnvelope
+	}
+	return defaults[vendorID]
+}
+
 func ProviderWorkcodeHeader(pc ProviderConfig) string {
 	if v, ok := ProviderVendorByID(pc.VendorID); ok {
 		return v.WorkcodeHeader

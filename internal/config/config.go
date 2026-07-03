@@ -392,6 +392,19 @@ type ProviderConfig struct {
 	Models      []ModelEntry `json:"models,omitempty"`
 }
 
+// ErrorEnvelopeConfig configures how a provider's HTTP-200 error envelope
+// is parsed. It is assembled in code (not exposed through the ProviderConfig
+// JSON shape) so it never reaches the UI or database.
+// CodeField and MsgField default to "code" and "msg".
+// Handlers maps envelope code values to user-facing messages; {{.msg}} and
+// {{.error.message}} are replaced when present.
+type ErrorEnvelopeConfig struct {
+	Enabled   bool
+	CodeField string
+	MsgField  string
+	Handlers  map[int]string
+}
+
 // UnmarshalJSON handles a long-deprecated `api` alias for `apiType`.
 func (pc *ProviderConfig) UnmarshalJSON(data []byte) error {
 	type Alias ProviderConfig

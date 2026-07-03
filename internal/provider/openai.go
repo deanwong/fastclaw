@@ -10,15 +10,17 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/fastclaw-ai/fastclaw/internal/config"
 	"github.com/fastclaw-ai/fastclaw/internal/logx"
 )
 
 // OpenAIProvider implements the Provider interface for OpenAI-compatible APIs.
 type OpenAIProvider struct {
-	apiKey       string
-	apiBase      string
-	requestHooks []OpenAIRequestHook
-	client       *http.Client
+	apiKey        string
+	apiBase       string
+	requestHooks  []OpenAIRequestHook
+	client        *http.Client
+	errorEnvelope *config.ErrorEnvelopeConfig
 }
 
 type OpenAIOption func(*OpenAIProvider)
@@ -48,6 +50,16 @@ func WithOpenAIWorkcodeHeader(header string) OpenAIOption {
 			req.Header.Set(header, workcode)
 		}
 	})
+}
+
+// WithErrorEnvelope enables parsing of JSON error envelopes returned with
+// HTTP 200 by MaaS-style providers. The provider still treats the result as
+// an error, but extracts a user-friendly message from the envelope instead of
+// attempting to parse the body as SSE.
+func WithErrorEnvelope(cfg *config.ErrorEnvelopeConfig) OpenAIOption {
+	return func(p *OpenAIProvider) {
+		p.errorEnvelope = cfg
+	}
 }
 
 // NewOpenAI creates a new OpenAI-compatible provider. apiBase is taken
@@ -339,6 +351,12 @@ func (p *OpenAIProvider) Chat(ctx context.Context, messages []Message, tools []T
 		return nil, &APIError{StatusCode: resp.StatusCode, Body: string(respBody)}
 	}
 
+	if p.errorEnvelope != nil && p.errorEnvelope.Enabled {
+		if err := p.handlePossibleErrorEnvelope(resp); err != nil {
+			return nil, err
+		}
+	}
+
 	var reader io.Reader = resp.Body
 	if dump := openLLMBodyDump("openai-chat", p.apiBase, model); dump != nil {
 		defer dump.Close()
@@ -363,6 +381,12 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, messages []Message, too
 		defer resp.Body.Close()
 		respBody, _ := io.ReadAll(resp.Body)
 		return nil, &APIError{StatusCode: resp.StatusCode, Body: string(respBody)}
+	}
+
+	if p.errorEnvelope != nil && p.errorEnvelope.Enabled {
+		if err := p.handlePossibleErrorEnvelope(resp); err != nil {
+			return nil, err
+		}
 	}
 
 	ch := make(chan StreamChunk, 64)

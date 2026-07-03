@@ -43,11 +43,17 @@ func newLLMHTTPClient() *http.Client {
 type APIError struct {
 	StatusCode int
 	Body       string
+	// Message is a provider-normalized user-facing error extracted from the
+	// response body. When set, Error() prefers it over the raw Body.
+	Message string
 }
 
 func (e *APIError) Error() string {
 	if e == nil {
 		return "API error"
+	}
+	if e.Message != "" {
+		return fmt.Sprintf("API error %d: %s", e.StatusCode, e.Message)
 	}
 	return fmt.Sprintf("API error %d: %s", e.StatusCode, e.Body)
 }
@@ -353,6 +359,7 @@ func NewProvider(apiKey, apiBase, apiType string) Provider {
 }
 
 func NewProviderForConfig(name string, pc config.ProviderConfig) Provider {
+	pc = config.ApplyProviderDefaults(name, pc)
 	if pc.APIType == "anthropic-messages" {
 		return NewAnthropic(pc.APIKey, pc.APIBase)
 	}
@@ -364,6 +371,9 @@ func openAIOptionsForConfig(pc config.ProviderConfig) []OpenAIOption {
 	var opts []OpenAIOption
 	if header := config.ProviderWorkcodeHeader(pc); header != "" {
 		opts = append(opts, WithOpenAIWorkcodeHeader(header))
+	}
+	if env := config.ErrorEnvelopeForVendor(pc.VendorID); env != nil && env.Enabled {
+		opts = append(opts, WithErrorEnvelope(env))
 	}
 	return opts
 }
