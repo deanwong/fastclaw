@@ -32,6 +32,47 @@ func TestAgentSourceRoundTrip(t *testing.T) {
 	}
 }
 
+func TestMigrateAddsAgentSourceColumnsBeforeIndex(t *testing.T) {
+	db, err := NewDBStore("sqlite", "file:agent_source_migrate?mode=memory&cache=shared")
+	if err != nil {
+		t.Fatalf("NewDBStore: %v", err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.db.ExecContext(ctx, `CREATE TABLE agents (
+		id TEXT PRIMARY KEY,
+		user_id TEXT NOT NULL,
+		name TEXT NOT NULL DEFAULT '',
+		config TEXT NOT NULL DEFAULT '{}',
+		visibility TEXT NOT NULL DEFAULT 'private',
+		is_public BOOLEAN NOT NULL DEFAULT FALSE,
+		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`); err != nil {
+		t.Fatalf("create legacy agents: %v", err)
+	}
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate legacy agents: %v", err)
+	}
+	for _, col := range []string{"source_type", "source_id"} {
+		has, err := db.tableHasColumn(ctx, "agents", col)
+		if err != nil {
+			t.Fatalf("tableHasColumn(%s): %v", col, err)
+		}
+		if !has {
+			t.Fatalf("missing agents.%s after migration", col)
+		}
+	}
+	rows, err := db.db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='index' AND name='idx_agents_source'`)
+	if err != nil {
+		t.Fatalf("query index: %v", err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatal("idx_agents_source was not created")
+	}
+}
+
 func TestListSessionMessagesPageUsesSeqCursor(t *testing.T) {
 	db := openTestDB(t)
 	defer db.Close()

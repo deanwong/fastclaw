@@ -1574,7 +1574,6 @@ func (d *DBStore) migrationSQL() []string {
 			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_agents_user ON agents (user_id)`,
-		`CREATE INDEX IF NOT EXISTS idx_agents_source ON agents (source_type, source_id)`,
 		// channel / account_id / chat_id together identify the
 		// (channel-type, channel-instance, conversation) the session
 		// belongs to. Multiple session_keys can share that triple — the
