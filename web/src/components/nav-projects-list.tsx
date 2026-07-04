@@ -64,6 +64,7 @@ import {
   hasChatPayload,
   type SessionItem,
 } from "@/components/nav-projects";
+import { ChannelIcon, channelLabel } from "@/components/channel-icon";
 import { ChatRowActions } from "@/components/chat-row-actions";
 import { useLocale } from "@/i18n";
 import { routePath } from "@/lib/base-path";
@@ -109,11 +110,13 @@ function ProjectSessionList({
     chatSessionStore.subscribeAny,
     chatSessionStore.getStatusSnapshot,
   );
+  const hasChannelIcon = (channel?: string) => !!channel && channel !== "web";
   return (
-    <SidebarMenuSub className="gap-1 py-1">
+    <SidebarMenuSub className="mx-0 gap-0 border-l-0 px-0 py-1">
       {sessions.map((s) => {
         const active = isOnChatRoute && activeSessionKey === s.id;
         const isSending = statuses.get(s.id) === true;
+        const showIcon = !!s.thumbnailUrl || hasChannelIcon(s.channel);
         return (
           <SidebarMenuSubItem
             key={s.id}
@@ -122,6 +125,7 @@ function ProjectSessionList({
               e.dataTransfer.setData(CHAT_DRAG_MIME, s.id);
               e.dataTransfer.effectAllowed = "move";
             }}
+            className="before:absolute before:left-[1.1rem] before:top-0 before:h-full before:w-px before:bg-sidebar-border/70 after:absolute after:left-[1.1rem] after:top-1/2 after:h-px after:w-4 after:bg-sidebar-border/70"
           >
             <SidebarMenuSubButton
               isActive={active}
@@ -129,9 +133,24 @@ function ProjectSessionList({
                 e.preventDefault();
                 onOpenSession(s.id);
               }}
-              className="h-8 rounded-lg py-1.5 pr-8 text-[13px]"
+              title={`${channelLabel(s.channel)} · ${s.title || s.id}`}
+              className="h-8 rounded-lg py-1.5 pl-8 pr-8 text-[13px]"
             >
-              <div className="flex-1 truncate leading-tight py-0.5">{s.title || s.id}</div>
+              {showIcon && (
+                <span className="relative z-10 flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-sidebar text-sidebar-foreground/80 ring-1 ring-sidebar-border/70 [&_svg]:size-3.5">
+                  {s.thumbnailUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={s.thumbnailUrl}
+                      alt=""
+                      className="h-full w-full rounded-md object-cover"
+                    />
+                  ) : (
+                    <ChannelIcon channel={s.channel} />
+                  )}
+                </span>
+              )}
+              <div className="min-w-0 flex-1 truncate leading-tight py-0.5">{s.title || s.id}</div>
               {isSending && (
                 <div className="flex shrink-0 items-center justify-center gap-[3px] ml-1.5 mr-1" aria-label="Running">
                   <span
@@ -482,27 +501,28 @@ function ProjectRow({
         tooltip={project.name}
         isActive={isActive}
         onClick={onClick}
-        className="font-medium"
+        className="h-9 min-h-9 rounded-lg py-2 pl-2 pr-8 font-medium"
       >
-        {/* Default: just the folder icon. Hover: swap to a chevron
-            so the user can tell the row is collapsible (and the
-            chevron's rotation conveys current open/closed state).
-            Both icons share a slot so the row width doesn't jump
-            when the hover swaps them. group/menu-item is set on
-            SidebarMenuItem in components/ui/sidebar.tsx. */}
-        <span className="relative size-4 shrink-0">
-          <span className="absolute inset-0 flex items-center justify-center transition-opacity group-hover/menu-item:opacity-0">
-            {open ? <FolderOpenIcon /> : <FolderIcon />}
-          </span>
-          <span className="absolute inset-0 flex items-center justify-center opacity-0 transition-opacity group-hover/menu-item:opacity-100">
-            <ChevronRightIcon
-              className={
-                "transition-transform " + (open ? "rotate-90" : "rotate-0")
-              }
-            />
-          </span>
+        <ChevronRightIcon
+          className={
+            "size-3.5 shrink-0 text-sidebar-foreground/55 transition-transform duration-200 ease-out " +
+            (open ? "rotate-90" : "rotate-0")
+          }
+        />
+        <span
+          className={
+            "flex h-5 w-5 shrink-0 items-center justify-center rounded-md ring-1 [&_svg]:size-3.5 " +
+            (isActive
+              ? "bg-primary/10 text-primary ring-primary/20"
+              : "bg-sidebar-accent text-sidebar-foreground/70 ring-sidebar-border")
+          }
+        >
+          {open ? <FolderOpenIcon /> : <FolderIcon />}
         </span>
-        <span className="truncate">{project.name}</span>
+        <span className="min-w-0 flex-1 truncate">{project.name}</span>
+        <span className="ml-1 shrink-0 rounded-md bg-sidebar-accent/60 px-1.5 py-0.5 text-[10px] font-medium leading-none text-sidebar-foreground/60">
+          {sessions.length}
+        </span>
       </SidebarMenuButton>
       <DropdownMenu>
         <DropdownMenuTrigger
@@ -536,15 +556,25 @@ function ProjectRow({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      {open && sessions.length > 0 && (
-        <ProjectSessionList
-          sessions={sessions}
-          agentId={agentId}
-          isOnChatRoute={isOnChatRoute}
-          activeSessionKey={activeSessionKey}
-          onOpenSession={onOpenSession}
-          onMoved={onMoved}
-        />
+      {sessions.length > 0 && (
+        <div
+          className={
+            "grid overflow-hidden transition-[grid-template-rows,opacity] duration-200 ease-out " +
+            (open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0")
+          }
+          aria-hidden={!open}
+        >
+          <div className="min-h-0 overflow-hidden">
+            <ProjectSessionList
+              sessions={sessions}
+              agentId={agentId}
+              isOnChatRoute={isOnChatRoute}
+              activeSessionKey={activeSessionKey}
+              onOpenSession={onOpenSession}
+              onMoved={onMoved}
+            />
+          </div>
+        </div>
       )}
     </SidebarMenuItem>
   );
