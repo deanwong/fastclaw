@@ -47,6 +47,7 @@ type RenderItem = BubbleItem | ToolBundleItem | SplitBubbleItem | ResetDividerIt
 
 const INIT_STABLE_REVEAL_MS = 350;
 const INIT_FALLBACK_REVEAL_MS = 1800;
+const STREAM_IDLE_TYPING_DELAY_MS = 1200;
 
 // ── Preprocessing ─────────────────────────────────────────────────────────
 
@@ -264,7 +265,29 @@ export const ChatMessageList = memo(function ChatMessageList({
 
   // Sending indicator appended after the last real item
   const allItems = useMemo<RenderItem[]>(() => items, [items]);
-  const showTypingIndicator = sending && !streamingMsgId;
+  const activeStreamingContentLength = useMemo(() => {
+    if (!streamingMsgId) return null;
+    const active = messages.find((msg) => msg.id === streamingMsgId);
+    return active?.content.length ?? null;
+  }, [messages, streamingMsgId]);
+  const activeStreamingKey =
+    streamingMsgId && activeStreamingContentLength !== null
+      ? `${streamingMsgId}:${activeStreamingContentLength}`
+      : null;
+  const [idleStreamingKey, setIdleStreamingKey] = useState<string | null>(null);
+  // `streamingMsgId` only means "a visible assistant bubble exists". Hide
+  // dots while it is actively receiving deltas, then reveal them if the turn
+  // stays silent long enough to look like model/tool-call preparation.
+  useEffect(() => {
+    if (!sending || !activeStreamingKey) return;
+
+    const timer = setTimeout(() => {
+      setIdleStreamingKey(activeStreamingKey);
+    }, STREAM_IDLE_TYPING_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [activeStreamingKey, sending]);
+  const showTypingIndicator =
+    sending && (!streamingMsgId || idleStreamingKey === activeStreamingKey);
   const effectiveListVisible = listVisible && visibleSessionId === sessionId;
 
   const scrollToBottomNow = useCallback(() => {
