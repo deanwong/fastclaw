@@ -247,6 +247,7 @@ func (a *Agent) runSubagentLoop(ctx context.Context, task string, maxIterations 
 		for idx, r := range results {
 			tc := resp.ToolCalls[idx]
 			resultContent, _ := extractToolMeta(r.result)
+			resultContent = a.capToolResultContent(ctx, toolResultArtifactRequestFor(ctx, r, tc.ID, subTurn.WorkingDir, subTurn.ProjectID, subTurn.SessionID), resultContent)
 			if kind, terminal := classifyToolResult(r.err, resultContent); terminal {
 				logx.Warn(ctx, "subagent terminal tool error observed",
 					"agent", a.name,

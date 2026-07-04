@@ -1016,6 +1016,7 @@ func (r turnRunner) executeTools(ctx context.Context, msg bus.InboundMessage, se
 		if tc.Function.Truncated {
 			resultContent = resultContent + "\n\n" + truncationNoticeText()
 		}
+		resultContent = a.capToolResultContent(ctx, toolResultArtifactRequestFor(ctx, result, tc.ID, turnState.WorkingDir, turnState.ProjectID, turnState.SessionID), resultContent)
 		a.hooks.Run(ctx, &HookContext{
 			AgentName:      a.name,
 			Point:          AfterToolCall,

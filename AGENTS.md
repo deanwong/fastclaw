@@ -1,6 +1,6 @@
 # Development Guide
 
-Use these instructions whenever you are developing the FastClaw repository.
+Use these instructions whenever you are developing this repository.
 
 ## Rules
 
@@ -19,6 +19,7 @@ Use these instructions whenever you are developing the FastClaw repository.
 - Any design or refactoring must consider extensibility, prefer configuration over hard-coding, follow the open-closed principle, and be communicated to the user before implementation.
 - When adding new configuration, reference the scope hierarchy and override mechanism: agent scope > user scope > system scope.
 - Treat the system as production-grade: always consider data scale. Lists must be paginated, batch processing must be chunked, and avoid loading large data sets into memory at once.
+- Keep the codebase and documentation brand-neutral; avoid product-specific names such as "FastClaw" in code, comments, configuration, or user-facing strings unless required by an external constraint.
 
 ## When adding env vars
 
