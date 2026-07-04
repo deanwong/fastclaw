@@ -20,7 +20,6 @@ type sessionResponse struct {
 	ProjectID    string  `json:"project_id,omitempty"`
 	MessageCount int     `json:"message_count,omitempty"`
 	UpdatedAt    int64   `json:"updated_at,omitempty"`
-	Cursor       string  `json:"cursor,omitempty"`
 }
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
@@ -32,7 +31,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	subj, _ := subjectFromContext(r.Context())
 	agentID := r.PathValue("agent_id")
-	if _, ok := s.ensureAgentExists(w, r, agentID); !ok {
+	if _, ok := s.requireSubjectAgentReadable(w, r, subj, agentID); !ok {
 		return
 	}
 	sessions, err := s.store.ListSessions(r.Context(), subj.UserID, agentID)
@@ -46,33 +45,10 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		}
 		return sessions[i].UpdatedAt.After(sessions[j].UpdatedAt)
 	})
-	cursor, err := decodeTupleCursor(r.URL.Query().Get("cursor"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid cursor", "invalid_request_error", "invalid_cursor")
-		return
-	}
+	offset := parseOffset(r)
 	limit := parseLimit(r)
-	items := make([]sessionResponse, 0)
+	items := make([]sessionResponse, 0, len(sessions))
 	for _, meta := range sessions {
-		if !afterTupleCursor(meta.UpdatedAt.Unix(), meta.Key, cursor) {
-			continue
-		}
-		if len(items) >= limit {
-			items = append(items, sessionResponse{
-				ID:           meta.Key,
-				Title:        meta.Title,
-				AgentID:      agentID,
-				Subject:      subj,
-				Channel:      meta.Channel,
-				AccountID:    meta.AccountID,
-				ChatID:       meta.ChatID,
-				ProjectID:    meta.ProjectID,
-				MessageCount: meta.MessageCount,
-				UpdatedAt:    unixTime(meta.UpdatedAt),
-				Cursor:       encodeCursor(meta.UpdatedAt.Unix(), meta.Key),
-			})
-			break
-		}
 		items = append(items, sessionResponse{
 			ID:           meta.Key,
 			Title:        meta.Title,
@@ -84,15 +60,25 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 			ProjectID:    meta.ProjectID,
 			MessageCount: meta.MessageCount,
 			UpdatedAt:    unixTime(meta.UpdatedAt),
-			Cursor:       encodeCursor(meta.UpdatedAt.Unix(), meta.Key),
 		})
 	}
-	var next any
-	if len(items) > limit {
-		items = items[:limit]
-		next = items[len(items)-1].Cursor
+	total := len(items)
+	if offset > total {
+		offset = total
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next_cursor": next})
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	pageNo := offset/limit + 1
+	writeJSON(w, http.StatusOK, map[string]any{"pager": pagerResponse{
+		Total:      total,
+		PageNo:     pageNo,
+		PageSize:   limit,
+		HasNext:    end < total,
+		SortOption: sortOption{Field: "updated_at", Order: "desc"},
+		Data:       items[offset:end],
+	}})
 }
 
 func (s *Server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
@@ -104,7 +90,7 @@ func (s *Server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
 	}
 	subj, _ := subjectFromContext(r.Context())
 	agentID, sessionID := r.PathValue("agent_id"), r.PathValue("session_id")
-	if _, ok := s.ensureAgentExists(w, r, agentID); !ok {
+	if _, ok := s.requireSubjectAgentReadable(w, r, subj, agentID); !ok {
 		return
 	}
 	var req struct {
@@ -134,7 +120,7 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	}
 	subj, _ := subjectFromContext(r.Context())
 	agentID, sessionID := r.PathValue("agent_id"), r.PathValue("session_id")
-	if _, ok := s.ensureAgentExists(w, r, agentID); !ok {
+	if _, ok := s.requireSubjectAgentReadable(w, r, subj, agentID); !ok {
 		return
 	}
 	if _, err := s.store.GetSession(r.Context(), subj.UserID, agentID, sessionID); err != nil {
@@ -161,7 +147,7 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	subj, _ := subjectFromContext(r.Context())
 	agentID, sessionID := r.PathValue("agent_id"), r.PathValue("session_id")
-	if _, ok := s.ensureAgentExists(w, r, agentID); !ok {
+	if _, ok := s.requireSubjectAgentReadable(w, r, subj, agentID); !ok {
 		return
 	}
 	desc := r.URL.Query().Get("order") != "created_asc"
@@ -223,6 +209,19 @@ func (s *Server) ensureAgentExists(w http.ResponseWriter, r *http.Request, agent
 		return nil, false
 	}
 	if rec.SourceType != "api_key" || rec.SourceID != ident.APIKeyID {
+		writeError(w, http.StatusNotFound, "agent not found", "not_found_error", "agent_not_found")
+		return nil, false
+	}
+	return rec, true
+}
+
+func (s *Server) requireSubjectAgentReadable(w http.ResponseWriter, r *http.Request, subj Subject, agentID string) (*store.AgentRecord, bool) {
+	rec, err := s.store.GetAgent(r.Context(), agentID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "agent not found", "not_found_error", "agent_not_found")
+		return nil, false
+	}
+	if !s.subjectCanAccessAgent(r, subj, rec) {
 		writeError(w, http.StatusNotFound, "agent not found", "not_found_error", "agent_not_found")
 		return nil, false
 	}

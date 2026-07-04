@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/fastclaw-ai/fastclaw/internal/auth"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 )
 
@@ -21,14 +22,16 @@ type agentResponse struct {
 	IsPublic    bool   `json:"is_public"`
 	CreatedAt   int64  `json:"created_at,omitempty"`
 	UpdatedAt   int64  `json:"updated_at,omitempty"`
-	Cursor      string `json:"cursor,omitempty"`
 }
 
 func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStore(w) {
 		return
 	}
-	ident, ok := requireAdminKey(w, r)
+	if _, ok := requireAdminKey(w, r); !ok {
+		return
+	}
+	subj, ok := s.resolveSubject(w, r)
 	if !ok {
 		return
 	}
@@ -43,39 +46,59 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 		}
 		return agents[i].CreatedAt.After(agents[j].CreatedAt)
 	})
-	cursor, err := decodeTupleCursor(r.URL.Query().Get("cursor"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid cursor", "invalid_request_error", "invalid_cursor")
-		return
-	}
+	offset := parseOffset(r)
 	limit := parseLimit(r)
-	capHint := len(agents)
-	if capHint > limit {
-		capHint = limit
-	}
-	items := make([]agentResponse, 0, capHint)
+	filtered := make([]agentResponse, 0, len(agents))
 	for _, ag := range agents {
-		if ag.SourceType != "api_key" {
+		if !s.subjectCanAccessAgent(r, subj, &ag) {
 			continue
 		}
-		if ag.SourceID != ident.APIKeyID {
-			continue
-		}
-		if !afterTupleCursor(ag.CreatedAt.Unix(), ag.ID, cursor) {
-			continue
-		}
-		if len(items) >= limit {
-			items = append(items, s.agentDTO(ag, true))
-			break
-		}
-		items = append(items, s.agentDTO(ag, true))
+		filtered = append(filtered, s.agentDTO(ag))
 	}
-	var next any
-	if len(items) > limit {
-		items = items[:limit]
-		next = items[len(items)-1].Cursor
+	total := len(filtered)
+	if offset > total {
+		offset = total
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next_cursor": next})
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	pageNo := offset/limit + 1
+	writeJSON(w, http.StatusOK, map[string]any{"pager": pagerResponse{
+		Total:      total,
+		PageNo:     pageNo,
+		PageSize:   limit,
+		HasNext:    end < total,
+		SortOption: sortOption{Field: "created_at", Order: "desc"},
+		Data:       filtered[offset:end],
+	}})
+}
+
+func (s *Server) subjectCanAccessAgent(r *http.Request, subj Subject, rec *store.AgentRecord) bool {
+	if rec == nil || subj.UserID == "" {
+		return false
+	}
+	if ident, ok := auth.FromContext(r.Context()); ok &&
+		ident.AuthMethod == "apikey" &&
+		rec.SourceType == "api_key" &&
+		rec.SourceID == ident.APIKeyID {
+		return true
+	}
+	if rec.UserID == subj.UserID {
+		return true
+	}
+	switch rec.Visibility {
+	case store.AgentVisibilityPublic:
+		return true
+	case store.AgentVisibilityRestricted:
+		if s.store == nil {
+			return false
+		}
+		ok, err := s.store.UserCanAccessAgentACL(r.Context(), rec.ID, subj.UserID)
+		return err == nil && ok
+	default:
+		return false
+	}
 }
 
 func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +146,7 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error(), "server_error", "create_agent_failed")
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"agent": s.agentDTO(*rec, false)})
+	writeJSON(w, http.StatusCreated, map[string]any{"agent": s.agentDTO(*rec)})
 }
 
 func (s *Server) handleGetAgent(w http.ResponseWriter, r *http.Request) {
@@ -131,7 +154,7 @@ func (s *Server) handleGetAgent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"agent": s.agentDTO(*rec, false)})
+	writeJSON(w, http.StatusOK, map[string]any{"agent": s.agentDTO(*rec)})
 }
 
 func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
@@ -186,7 +209,7 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error(), "server_error", "update_agent_failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"agent": s.agentDTO(*rec, false)})
+	writeJSON(w, http.StatusOK, map[string]any{"agent": s.agentDTO(*rec)})
 }
 
 func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
@@ -230,10 +253,10 @@ func (s *Server) getAgentForV1(w http.ResponseWriter, r *http.Request) (*store.A
 	return rec, true
 }
 
-func (s *Server) agentDTO(ag store.AgentRecord, includeCursor bool) agentResponse {
+func (s *Server) agentDTO(ag store.AgentRecord) agentResponse {
 	desc, _ := ag.Config["description"].(string)
 	model, _ := ag.Config["model"].(string)
-	out := agentResponse{
+	return agentResponse{
 		ID:          ag.ID,
 		Name:        ag.Name,
 		Description: desc,
@@ -243,10 +266,6 @@ func (s *Server) agentDTO(ag store.AgentRecord, includeCursor bool) agentRespons
 		CreatedAt:   unixTime(ag.CreatedAt),
 		UpdatedAt:   unixTime(ag.UpdatedAt),
 	}
-	if includeCursor {
-		out.Cursor = encodeCursor(ag.CreatedAt.Unix(), ag.ID)
-	}
-	return out
 }
 
 func afterTupleCursor(ts int64, id string, cursor *tupleCursor) bool {

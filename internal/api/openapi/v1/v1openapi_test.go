@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -15,7 +13,6 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/enterpriseauth"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 	"github.com/fastclaw-ai/fastclaw/internal/users"
-	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
 func TestCreateAgentPersistsInternalSourceAndOmitsSourceResponse(t *testing.T) {
@@ -279,56 +276,68 @@ func TestListMessagesUsesSeqCursor(t *testing.T) {
 	}
 }
 
-func TestListAgentsConsumesCursor(t *testing.T) {
+func TestListAgentsUsesOffsetPagination(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
 	srv := New(db, nil, Options{})
-	if err := db.CreateUser(ctx, &store.UserRecord{ID: "u-owner", Username: "owner", Email: "owner@example.com", Role: users.RoleSuperAdmin, Status: users.StatusActive}); err != nil {
-		t.Fatalf("CreateUser owner: %v", err)
-	}
+	seedSubjectAgent(t, db)
 	for _, id := range []string{"agt-a", "agt-b", "agt-c"} {
-		if err := db.SaveAgent(ctx, &store.AgentRecord{ID: id, UserID: "u-owner", Name: id, SourceType: "api_key", SourceID: "k-admin"}); err != nil {
+		if err := db.SaveAgent(ctx, &store.AgentRecord{ID: id, UserID: "u-subject", Name: id}); err != nil {
 			t.Fatalf("SaveAgent %s: %v", id, err)
 		}
 		time.Sleep(time.Millisecond)
 	}
 
 	firstReq := requestWithIdentity(t, http.MethodGet, "/v1/agents?limit=2", nil, adminIdentity())
+	firstReq.Header.Set(subjectWorkcodeHeader, "W001")
 	first := httptest.NewRecorder()
 	srv.handleListAgents(first, firstReq)
 	if first.Code != http.StatusOK {
 		t.Fatalf("first status = %d, body = %s", first.Code, first.Body.String())
 	}
 	var firstBody struct {
-		Items      []agentResponse `json:"items"`
-		NextCursor string          `json:"next_cursor"`
+		Pager struct {
+			Total    int             `json:"total"`
+			PageNo   int             `json:"pageno"`
+			PageSize int             `json:"pagesize"`
+			HasNext  bool            `json:"hasnext"`
+			Data     []agentResponse `json:"data"`
+		} `json:"pager"`
 	}
 	if err := json.Unmarshal(first.Body.Bytes(), &firstBody); err != nil {
 		t.Fatalf("decode first: %v", err)
 	}
-	if len(firstBody.Items) != 2 || firstBody.NextCursor == "" {
+	if firstBody.Pager.Total != 4 || firstBody.Pager.PageNo != 1 || firstBody.Pager.PageSize != 2 ||
+		len(firstBody.Pager.Data) != 2 || !firstBody.Pager.HasNext {
 		t.Fatalf("first page = %+v", firstBody)
 	}
 
-	secondReq := requestWithIdentity(t, http.MethodGet, "/v1/agents?limit=2&cursor="+firstBody.NextCursor, nil, adminIdentity())
+	secondReq := requestWithIdentity(t, http.MethodGet, "/v1/agents?limit=2&offset=2", nil, adminIdentity())
+	secondReq.Header.Set(subjectWorkcodeHeader, "W001")
 	second := httptest.NewRecorder()
 	srv.handleListAgents(second, secondReq)
 	if second.Code != http.StatusOK {
 		t.Fatalf("second status = %d, body = %s", second.Code, second.Body.String())
 	}
 	var secondBody struct {
-		Items      []agentResponse `json:"items"`
-		NextCursor string          `json:"next_cursor"`
+		Pager struct {
+			Total    int             `json:"total"`
+			PageNo   int             `json:"pageno"`
+			PageSize int             `json:"pagesize"`
+			HasNext  bool            `json:"hasnext"`
+			Data     []agentResponse `json:"data"`
+		} `json:"pager"`
 	}
 	if err := json.Unmarshal(second.Body.Bytes(), &secondBody); err != nil {
 		t.Fatalf("decode second: %v", err)
 	}
-	if len(secondBody.Items) != 1 || secondBody.NextCursor != "" {
+	if secondBody.Pager.Total != 4 || secondBody.Pager.PageNo != 2 ||
+		len(secondBody.Pager.Data) != 2 || secondBody.Pager.HasNext {
 		t.Fatalf("second page = %+v", secondBody)
 	}
 }
 
-func TestListSessionsConsumesCursor(t *testing.T) {
+func TestListSessionsUsesOffsetPagination(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
 	srv := New(db, nil, Options{})
@@ -345,49 +354,40 @@ func TestListSessionsConsumesCursor(t *testing.T) {
 		t.Fatalf("first status = %d, body = %s", first.Code, first.Body.String())
 	}
 	var firstBody struct {
-		Items      []sessionResponse `json:"items"`
-		NextCursor string            `json:"next_cursor"`
+		Pager struct {
+			Total    int               `json:"total"`
+			PageNo   int               `json:"pageno"`
+			PageSize int               `json:"pagesize"`
+			HasNext  bool              `json:"hasnext"`
+			Data     []sessionResponse `json:"data"`
+		} `json:"pager"`
 	}
 	if err := json.Unmarshal(first.Body.Bytes(), &firstBody); err != nil {
 		t.Fatalf("decode first: %v", err)
 	}
-	if len(firstBody.Items) != 2 || firstBody.NextCursor == "" {
+	if firstBody.Pager.Total != 3 || firstBody.Pager.PageNo != 1 || firstBody.Pager.PageSize != 2 ||
+		len(firstBody.Pager.Data) != 2 || !firstBody.Pager.HasNext {
 		t.Fatalf("first page = %+v", firstBody)
 	}
 
-	second := serveListSessions(t, srv, "/v1/agents/agt-msg/sessions?limit=2&cursor="+firstBody.NextCursor)
+	second := serveListSessions(t, srv, "/v1/agents/agt-msg/sessions?limit=2&offset=2")
 	if second.Code != http.StatusOK {
 		t.Fatalf("second status = %d, body = %s", second.Code, second.Body.String())
 	}
 	var secondBody struct {
-		Items      []sessionResponse `json:"items"`
-		NextCursor string            `json:"next_cursor"`
+		Pager struct {
+			Total   int               `json:"total"`
+			PageNo  int               `json:"pageno"`
+			HasNext bool              `json:"hasnext"`
+			Data    []sessionResponse `json:"data"`
+		} `json:"pager"`
 	}
 	if err := json.Unmarshal(second.Body.Bytes(), &secondBody); err != nil {
 		t.Fatalf("decode second: %v", err)
 	}
-	if len(secondBody.Items) != 1 || secondBody.NextCursor != "" {
+	if secondBody.Pager.Total != 3 || secondBody.Pager.PageNo != 2 ||
+		len(secondBody.Pager.Data) != 1 || secondBody.Pager.HasNext {
 		t.Fatalf("second page = %+v", secondBody)
-	}
-}
-
-func TestWorkspaceFilesDoesNotUseNonUserScopedStore(t *testing.T) {
-	ctx := context.Background()
-	db := openTestDB(t)
-	seedSubjectAgent(t, db)
-	if err := db.SaveSession(ctx, "u-subject", "agt-msg", "sess-msg", &store.SessionRecord{}); err != nil {
-		t.Fatalf("SaveSession: %v", err)
-	}
-	srv := New(db, failListWorkspaceStore{}, Options{})
-
-	req := requestWithIdentity(t, http.MethodGet, "/v1/agents/agt-msg/workspace/files?session_id=sess-msg", nil, adminIdentity())
-	req.SetPathValue("agent_id", "agt-msg")
-	req.Header.Set(subjectWorkcodeHeader, "W001")
-	rr := httptest.NewRecorder()
-	srv.withSubject(srv.handleListWorkspaceFiles)(rr, req)
-
-	if rr.Code != http.StatusNotImplemented {
-		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
 	}
 }
 
@@ -469,34 +469,4 @@ func seedSubjectAgent(t *testing.T, db *store.DBStore) {
 	if err := db.SaveAgent(ctx, &store.AgentRecord{ID: "agt-msg", UserID: "u-owner", Name: "Messages", SourceType: "api_key", SourceID: "k-admin"}); err != nil {
 		t.Fatalf("SaveAgent: %v", err)
 	}
-}
-
-type failListWorkspaceStore struct{}
-
-func (failListWorkspaceStore) Put(context.Context, string, string, string, string, io.Reader, int64, string) error {
-	return nil
-}
-
-func (failListWorkspaceStore) Get(context.Context, string, string, string, string) (io.ReadCloser, error) {
-	return nil, workspace.ErrNotFound
-}
-
-func (failListWorkspaceStore) Stat(context.Context, string, string, string, string) (*workspace.ObjectInfo, error) {
-	return nil, workspace.ErrNotFound
-}
-
-func (failListWorkspaceStore) List(context.Context, string, string, string) ([]workspace.ObjectInfo, error) {
-	return nil, errors.New("workspace.List must not be called by v1 handler")
-}
-
-func (failListWorkspaceStore) Delete(context.Context, string, string, string, string) error {
-	return nil
-}
-
-func (failListWorkspaceStore) Move(context.Context, string, string, string, string, string) error {
-	return nil
-}
-
-func (failListWorkspaceStore) SignedURL(context.Context, string, string, string, string, time.Duration) (string, error) {
-	return "", workspace.ErrSignedURLUnsupported
 }

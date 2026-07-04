@@ -193,6 +193,28 @@ func parseLimit(r *http.Request) int {
 	return n
 }
 
+func parseOffset(r *http.Request) int {
+	n, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	if n < 0 {
+		return 0
+	}
+	return n
+}
+
+type sortOption struct {
+	Field string `json:"field"`
+	Order string `json:"order"`
+}
+
+type pagerResponse struct {
+	Total      int        `json:"total"`
+	PageNo     int        `json:"pageno"`
+	PageSize   int        `json:"pagesize"`
+	HasNext    bool       `json:"hasnext"`
+	SortOption sortOption `json:"sort_option"`
+	Data       any        `json:"data"`
+}
+
 func newID(prefix string) (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {

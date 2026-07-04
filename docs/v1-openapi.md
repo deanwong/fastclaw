@@ -165,38 +165,49 @@ Agent 管理接口要求 admin API Key。通过 `/v1` 创建的 agent 归属于�
 
 ### GET /v1/agents
 
-列出当前 API Key 创建或拥有的 agent。
+列出目标 subject 可用的 agent，同时包含当前 API Key 通过 `/v1` 创建的 agent。
 
 ```http
-GET /v1/agents?limit=50
+GET /v1/agents?offset=0&limit=50
 Authorization: Bearer <admin-key>
+x-subject-workcode: W001
 ```
 
-响应为 cursor 分页：
+响应为传统分页：
 
 ```json
 {
-  "items": [
-    {
-      "id": "agt_xxx",
-      "name": "Sales Assistant",
-      "description": "Handles sales questions",
-      "model": "openai/gpt-4o",
-      "visibility": "private",
-      "is_public": false,
-      "created_at": 1730000000,
-      "updated_at": 1730000100,
-      "cursor": "opaque-cursor"
-    }
-  ],
-  "next_cursor": null
+  "pager": {
+    "total": 1,
+    "pageno": 1,
+    "pagesize": 50,
+    "hasnext": false,
+    "sort_option": {
+      "field": "created_at",
+      "order": "desc"
+    },
+    "data": [
+      {
+        "id": "agt_xxx",
+        "name": "Sales Assistant",
+        "description": "Handles sales questions",
+        "model": "openai/gpt-4o",
+        "visibility": "private",
+        "is_public": false,
+        "created_at": 1730000000,
+        "updated_at": 1730000100
+      }
+    ]
+  }
 }
 ```
 
 说明：
 
+- `offset` 默认 0，从 0 开始。
 - `limit` 默认 50，最大 200。
 - 默认按 `created_at DESC, id DESC` 排序。
+- 返回当前 API Key 创建的 agent，以及目标 subject 自己拥有、公开或 ACL 授权可访问的 agent。
 
 ### POST /v1/agents
 
@@ -300,36 +311,45 @@ Authorization: Bearer <admin-key>
 x-subject-workcode: W001
 ```
 
-响应为 cursor 分页：
+响应为传统分页：
 
 ```json
 {
-  "items": [
-    {
-      "id": "session_abc",
-      "title": "Q3 report review",
-      "agent_id": "agt_xxx",
-      "subject": {
-        "user_id": "u_xxx",
-        "external_type": "workcode",
-        "external_id": "W001",
-        "provider": "corp_gateway"
-      },
-      "channel": "api",
-      "account_id": "",
-      "chat_id": "session_abc",
-      "project_id": "",
-      "message_count": 10,
-      "updated_at": 1730000300,
-      "cursor": "opaque-cursor"
-    }
-  ],
-  "next_cursor": null
+  "pager": {
+    "total": 1,
+    "pageno": 1,
+    "pagesize": 50,
+    "hasnext": false,
+    "sort_option": {
+      "field": "updated_at",
+      "order": "desc"
+    },
+    "data": [
+      {
+        "id": "session_abc",
+        "title": "Q3 report review",
+        "agent_id": "agt_xxx",
+        "subject": {
+          "user_id": "u_xxx",
+          "external_type": "workcode",
+          "external_id": "W001",
+          "provider": "corp_gateway"
+        },
+        "channel": "api",
+        "account_id": "",
+        "chat_id": "session_abc",
+        "project_id": "",
+        "message_count": 10,
+        "updated_at": 1730000300
+      }
+    ]
+  }
 }
 ```
 
 说明：
 
+- `offset` 默认 0，从 0 开始。
 - `limit` 默认 50，最大 200。
 - 默认按 `updated_at DESC, id DESC` 排序。
 
@@ -526,5 +546,53 @@ x-subject-workcode: W001
   "agent_id": "agt_xxx",
   "name": "USER.md",
   "scope": "user"
+}
+```
+
+## 7. Workspace Files
+
+### GET /v1/agents/{agent_id}/workspace/files
+
+按 project 或 session 作用域懒加载目录树。每次只返回 `parent` 下的一层目录和文件。
+
+```http
+GET /v1/agents/agt_xxx/workspace/files?scope=session&session_id=session_abc&parent=reports
+Authorization: Bearer <admin-key>
+x-subject-workcode: W001
+```
+
+查询参数：
+
+- `scope`：`session` 或 `project`；不传时有 `session_id` 默认为 `session`，否则默认为 `project`。
+- `session_id`：session 级目录树必填。
+- `project_id`：project 级目录树必填。
+- `parent`：可选，相对目录路径；不传表示根目录。
+
+响应：
+
+```json
+{
+  "agent_id": "agt_xxx",
+  "project_id": "proj_xxx",
+  "session_id": "session_abc",
+  "scope": "session",
+  "parent": "reports",
+  "lazy_loaded": true,
+  "items": [
+    {
+      "path": "reports/q1.md",
+      "name": "q1.md",
+      "type": "file",
+      "size": 1024,
+      "content_type": "text/markdown",
+      "updated_at": 1730000000
+    },
+    {
+      "path": "reports/assets",
+      "name": "assets",
+      "type": "directory",
+      "has_children": true
+    }
+  ]
 }
 ```
