@@ -609,9 +609,22 @@ type ProjectRecord struct {
 	ID          string    `json:"id"`
 	Name        string    `json:"name"`
 	Description string    `json:"description,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	// WorkspaceMode fixes how sessions in this project share files.
+	// "isolated_sessions" (default): project has a shared root plus a
+	// private subspace per session. "shared": every session reads and
+	// writes the project root directly, no per-session subspace. Set at
+	// creation and immutable — changing it would require migrating
+	// stored files between layouts. Empty is treated as the default.
+	WorkspaceMode string    `json:"workspaceMode"`
+	CreatedAt     time.Time `json:"createdAt"`
+	UpdatedAt     time.Time `json:"updatedAt"`
 }
+
+// Project workspace modes. See ProjectRecord.WorkspaceMode.
+const (
+	ProjectWorkspaceModeIsolatedSessions = "isolated_sessions"
+	ProjectWorkspaceModeShared           = "shared"
+)
 
 // Kinds for ConfigRecord.
 const (

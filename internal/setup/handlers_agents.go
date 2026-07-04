@@ -1069,7 +1069,10 @@ func (s *Server) workspaceViewForRequest(r *http.Request, agentID string) (works
 			return workspace.ViewRef{}, fmt.Errorf("invalid session scope")
 		}
 		if pid := s.resolveSessionProject(r.Context(), r, agentID, rawSession); pid != "" {
-			return workspace.ViewRef{Kind: workspace.ViewKindProjectTree, AgentID: agentID, ProjectID: pid, SessionID: sessionID}, nil
+			// The resolver collapses a shared-mode project session onto
+			// the project root, so every session sees the same files.
+			mode := s.projectWorkspaceMode(r.Context(), s.effectiveUserID(r), agentID, pid)
+			return workspace.ResolveWorkspace(agentID, pid, sessionID, mode).View, nil
 		}
 		return workspace.ViewRef{Kind: workspace.ViewKindSession, AgentID: agentID, SessionID: sessionID}, nil
 	}
@@ -1077,19 +1080,6 @@ func (s *Server) workspaceViewForRequest(r *http.Request, agentID string) (works
 		return workspace.ViewRef{Kind: workspace.ViewKindProjectTree, AgentID: agentID, ProjectID: rawProject}, nil
 	}
 	return workspace.ViewRef{Kind: workspace.ViewKindAgentTree, AgentID: agentID}, nil
-}
-
-func workspaceScopeForUpload(agentID, projectID, sessionID string) workspace.ScopeRef {
-	switch {
-	case projectID != "" && sessionID != "":
-		return workspace.ScopeRef{Kind: workspace.ScopeKindProjectSession, AgentID: agentID, ProjectID: projectID, SessionID: sessionID}
-	case projectID != "":
-		return workspace.ScopeRef{Kind: workspace.ScopeKindProjectRoot, AgentID: agentID, ProjectID: projectID}
-	case sessionID != "":
-		return workspace.ScopeRef{Kind: workspace.ScopeKindSession, AgentID: agentID, SessionID: sessionID}
-	default:
-		return workspace.ScopeRef{Kind: workspace.ScopeKindAgentRoot, AgentID: agentID}
-	}
 }
 
 func (s *Server) handleAgentFile(w http.ResponseWriter, r *http.Request) {
@@ -1323,21 +1313,13 @@ func (s *Server) handleAgentFilePatch(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "logicalPath required"})
 		return
 	}
-	scope := workspaceScopeForUpload(id, req.ProjectID, req.SessionID)
-	if req.ScopeKind != "" && req.ScopeKind != string(scope.Kind) {
+	mode := s.projectWorkspaceMode(r.Context(), s.effectiveUserID(r), id, req.ProjectID)
+	res := workspace.ResolveWorkspace(id, req.ProjectID, req.SessionID, mode)
+	if req.ScopeKind != "" && req.ScopeKind != string(res.WriteScope.Kind) {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "scopeKind does not match project/session context"})
 		return
 	}
-	view := workspace.ViewRef{Kind: workspace.ViewKindAgentTree, AgentID: id}
-	switch scope.Kind {
-	case workspace.ScopeKindProjectSession:
-		view = workspace.ViewRef{Kind: workspace.ViewKindProjectTree, AgentID: id, ProjectID: scope.ProjectID, SessionID: scope.SessionID}
-	case workspace.ScopeKindProjectRoot:
-		view = workspace.ViewRef{Kind: workspace.ViewKindProjectTree, AgentID: id, ProjectID: scope.ProjectID}
-	case workspace.ScopeKindSession:
-		view = workspace.ViewRef{Kind: workspace.ViewKindSession, AgentID: id, SessionID: scope.SessionID}
-	}
-	fileItem, err := s.renameWorkspaceFile(r.Context(), view, fileID, req.LogicalPath)
+	fileItem, err := s.renameWorkspaceFile(r.Context(), res.View, fileID, req.LogicalPath, mode)
 	if err == nil {
 		jsonResponse(w, http.StatusOK, map[string]any{"ok": true, "file": workspaceFileItemResponse(fileItem)})
 		return
@@ -1379,7 +1361,7 @@ func (s *Server) handleAgentFileDelete(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (s *Server) renameWorkspaceFile(ctx context.Context, view workspace.ViewRef, oldPath, newPath string) (workspaceFileItem, error) {
+func (s *Server) renameWorkspaceFile(ctx context.Context, view workspace.ViewRef, oldPath, newPath, mode string) (workspaceFileItem, error) {
 	if s.workspace == nil || s.workspace.Store == nil {
 		return workspaceFileItem{}, errors.New("no workspace")
 	}
@@ -1416,7 +1398,7 @@ func (s *Server) renameWorkspaceFile(ctx context.Context, view workspace.ViewRef
 	if err != nil {
 		return workspaceFileItem{}, err
 	}
-	item := workspaceFileItemFromObject(view, *nextInfo)
+	item := workspaceFileItemFromObject(view, *nextInfo, mode)
 	return item, nil
 }
 
@@ -1465,16 +1447,23 @@ func (s *Server) handleAgentFileUpload(w http.ResponseWriter, r *http.Request) {
 	if projectID == "" && (s.callerOwnsAgent(r, id) || s.workspaceSessionScope(r.Context(), id, sessionKey) != "") {
 		projectID = s.resolveSessionProject(r.Context(), r, id, sessionKey)
 	}
-	scope := workspaceScopeForUpload(id, projectID, sessionID)
-	view := workspace.ViewRef{Kind: workspace.ViewKindAgentTree, AgentID: id}
-	switch {
-	case projectID != "" && sessionID != "":
-		view = workspace.ViewRef{Kind: workspace.ViewKindProjectTree, AgentID: id, ProjectID: projectID, SessionID: sessionID}
-	case sessionID != "":
-		view = workspace.ViewRef{Kind: workspace.ViewKindSession, AgentID: id, SessionID: sessionID}
-	case projectID != "":
-		view = workspace.ViewRef{Kind: workspace.ViewKindProjectTree, AgentID: id, ProjectID: projectID}
+	// One resolver call decides both where the upload lands (WriteScope)
+	// and the read view we echo the saved file back through. In shared
+	// mode a project session collapses to the project root, so uploads
+	// from any session write to the same shared files.
+	mode := s.projectWorkspaceMode(r.Context(), s.effectiveUserID(r), id, projectID)
+	// target=shared lets an isolated-project session upload into the
+	// project-shared root instead of its private per-session subspace —
+	// the only way to grow the shared area from within a session chat.
+	// Ignored outside a project (nothing to share into) and in shared
+	// mode (already project-root).
+	uploadSessionID := sessionID
+	if projectID != "" && strings.EqualFold(r.URL.Query().Get("target"), "shared") {
+		uploadSessionID = ""
 	}
+	res := workspace.ResolveWorkspace(id, projectID, uploadSessionID, mode)
+	scope := res.WriteScope
+	view := res.View
 	if err := s.restoreArchivedWorkspaceView(r.Context(), s.effectiveUserID(r), view); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1501,7 +1490,7 @@ func (s *Server) handleAgentFileUpload(w http.ResponseWriter, r *http.Request) {
 			jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
-		fileItem := workspaceFileItemFromObject(view, *info)
+		fileItem := workspaceFileItemFromObject(view, *info, mode)
 		item := workspaceFileItemResponse(fileItem)
 		if item != nil {
 			saved = append(saved, item)
@@ -1558,6 +1547,7 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 
 	zw := zip.NewWriter(w)
 	written, skipped, failed := 0, 0, 0
+	modeFor := s.workspaceModeResolver(r.Context(), s.effectiveUserID(r), view)
 	for _, file := range files {
 		if isHiddenScratchFile(file.Path) {
 			skipped++
@@ -1568,7 +1558,7 @@ func (s *Server) handleAgentFilesZip(w http.ResponseWriter, r *http.Request) {
 			skipped++
 			continue
 		}
-		displayPath := strings.Trim(strings.TrimSpace(logicalPathForWorkspaceObject(view, entryName)), "/")
+		displayPath := strings.Trim(strings.TrimSpace(logicalPathForWorkspaceObject(view, entryName, modeFor(entryName))), "/")
 		if filterPath != "" && !workspaceZipPathMatches(filterPath, displayPath, entryName) {
 			skipped++
 			continue

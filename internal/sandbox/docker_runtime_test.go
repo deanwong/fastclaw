@@ -62,10 +62,8 @@ func TestDockerRuntimeManagerPrepareRuntimeCopiesToStableRoot(t *testing.T) {
 	mat := workspace2.NewMaterializer(filepath.Join(root, "materialized"), files)
 	files.SetSnapshotWorker(nil)
 	rt := &workspace2.WorkspaceRuntime{
-		Files:        files,
-		Backend:      workspace2.NewCatalogBackedStore(files, mat),
-		Store:        workspace2.NewCatalogBackedStore(files, mat),
-		Materializer: mat,
+		Backend: workspace2.NewCatalogBackedStore(files, mat),
+		Store:   workspace2.NewCatalogBackedStore(files, mat),
 	}
 
 	if _, err := files.Upload(ctx, workspace2.ScopeRef{Kind: workspace2.ScopeKindSession, AgentID: "agt", SessionID: "sess"}, "note.txt", []byte("v1"), "text/plain"); err != nil {
@@ -112,10 +110,8 @@ func TestDockerRuntimeManagerCleanupRemovesRuntimeAndState(t *testing.T) {
 	mat := workspace2.NewMaterializer(filepath.Join(root, "materialized"), files)
 	files.SetSnapshotWorker(nil)
 	rt := &workspace2.WorkspaceRuntime{
-		Files:        files,
-		Backend:      workspace2.NewCatalogBackedStore(files, mat),
-		Store:        workspace2.NewCatalogBackedStore(files, mat),
-		Materializer: mat,
+		Backend: workspace2.NewCatalogBackedStore(files, mat),
+		Store:   workspace2.NewCatalogBackedStore(files, mat),
 	}
 
 	if _, err := files.Upload(ctx, workspace2.ScopeRef{Kind: workspace2.ScopeKindSession, AgentID: "agt", SessionID: "sess"}, "note.txt", []byte("v1"), "text/plain"); err != nil {
@@ -195,10 +191,8 @@ func TestDockerRuntimeManagerMovesDirectoryConflictAside(t *testing.T) {
 	mat := workspace2.NewMaterializer(filepath.Join(root, "materialized"), files)
 	files.SetSnapshotWorker(nil)
 	rt := &workspace2.WorkspaceRuntime{
-		Files:        files,
-		Backend:      workspace2.NewCatalogBackedStore(files, mat),
-		Store:        workspace2.NewCatalogBackedStore(files, mat),
-		Materializer: mat,
+		Backend: workspace2.NewCatalogBackedStore(files, mat),
+		Store:   workspace2.NewCatalogBackedStore(files, mat),
 	}
 
 	if _, err := files.Upload(ctx, workspace2.ScopeRef{Kind: workspace2.ScopeKindSession, AgentID: "agt", SessionID: "sess"}, "note.txt", []byte("v1"), "text/plain"); err != nil {
@@ -243,10 +237,8 @@ func TestDockerRuntimeManagerFailsOnCorruptRuntimeState(t *testing.T) {
 	mat := workspace2.NewMaterializer(filepath.Join(root, "materialized"), files)
 	files.SetSnapshotWorker(nil)
 	rt := &workspace2.WorkspaceRuntime{
-		Files:        files,
-		Backend:      workspace2.NewCatalogBackedStore(files, mat),
-		Store:        workspace2.NewCatalogBackedStore(files, mat),
-		Materializer: mat,
+		Backend: workspace2.NewCatalogBackedStore(files, mat),
+		Store:   workspace2.NewCatalogBackedStore(files, mat),
 	}
 	if _, err := files.Upload(ctx, workspace2.ScopeRef{Kind: workspace2.ScopeKindSession, AgentID: "agt", SessionID: "sess"}, "note.txt", []byte("v1"), "text/plain"); err != nil {
 		t.Fatal(err)
@@ -288,10 +280,8 @@ func TestDockerRuntimeManagerKeepsSandboxSourceOnCatalogConflict(t *testing.T) {
 	mat := workspace2.NewMaterializer(filepath.Join(root, "materialized"), files)
 	files.SetSnapshotWorker(nil)
 	rt := &workspace2.WorkspaceRuntime{
-		Files:        files,
-		Backend:      workspace2.NewCatalogBackedStore(files, mat),
-		Store:        workspace2.NewCatalogBackedStore(files, mat),
-		Materializer: mat,
+		Backend: workspace2.NewCatalogBackedStore(files, mat),
+		Store:   workspace2.NewCatalogBackedStore(files, mat),
 	}
 	if _, err := files.Upload(ctx, workspace2.ScopeRef{Kind: workspace2.ScopeKindSession, AgentID: "agt", SessionID: "sess"}, "note.txt", []byte("catalog-v1"), "text/plain"); err != nil {
 		t.Fatal(err)
@@ -336,10 +326,8 @@ func TestDockerRuntimeManagerCatalogSyncedFileCanReconcileFromCatalog(t *testing
 	mat := workspace2.NewMaterializer(filepath.Join(root, "materialized"), files)
 	files.SetSnapshotWorker(nil)
 	rt := &workspace2.WorkspaceRuntime{
-		Files:        files,
-		Backend:      workspace2.NewCatalogBackedStore(files, mat),
-		Store:        workspace2.NewCatalogBackedStore(files, mat),
-		Materializer: mat,
+		Backend: workspace2.NewCatalogBackedStore(files, mat),
+		Store:   workspace2.NewCatalogBackedStore(files, mat),
 	}
 	if _, err := files.Upload(ctx, workspace2.ScopeRef{Kind: workspace2.ScopeKindSession, AgentID: "agt", SessionID: "sess"}, "note.txt", []byte("catalog-v1"), "text/plain"); err != nil {
 		t.Fatal(err)
@@ -390,10 +378,8 @@ func TestDockerRuntimeManagerSandboxSourceNeedsCatalogUploadEvenWithSameSize(t *
 	mat := workspace2.NewMaterializer(filepath.Join(root, "materialized"), files)
 	files.SetSnapshotWorker(nil)
 	rt := &workspace2.WorkspaceRuntime{
-		Files:        files,
-		Backend:      workspace2.NewCatalogBackedStore(files, mat),
-		Store:        workspace2.NewCatalogBackedStore(files, mat),
-		Materializer: mat,
+		Backend: workspace2.NewCatalogBackedStore(files, mat),
+		Store:   workspace2.NewCatalogBackedStore(files, mat),
 	}
 	if _, err := files.Upload(ctx, workspace2.ScopeRef{Kind: workspace2.ScopeKindSession, AgentID: "agt", SessionID: "sess"}, "note.txt", []byte("input"), "text/plain"); err != nil {
 		t.Fatal(err)
@@ -432,10 +418,8 @@ func TestDockerRuntimeManagerDoesNotMarkCatalogSyncedWhenRuntimeChanged(t *testi
 	mat := workspace2.NewMaterializer(filepath.Join(root, "materialized"), files)
 	files.SetSnapshotWorker(nil)
 	rt := &workspace2.WorkspaceRuntime{
-		Files:        files,
-		Backend:      workspace2.NewCatalogBackedStore(files, mat),
-		Store:        workspace2.NewCatalogBackedStore(files, mat),
-		Materializer: mat,
+		Backend: workspace2.NewCatalogBackedStore(files, mat),
+		Store:   workspace2.NewCatalogBackedStore(files, mat),
 	}
 	if _, err := files.Upload(ctx, workspace2.ScopeRef{Kind: workspace2.ScopeKindSession, AgentID: "agt", SessionID: "sess"}, "note.txt", []byte("input"), "text/plain"); err != nil {
 		t.Fatal(err)

@@ -188,6 +188,7 @@ func (a *Agent) bindSession(ctx context.Context, ts *tools.TurnState, channel, c
 	ts.AgentID = a.agentID
 	ts.SessionID = workspaceSessionID
 	ts.ProjectID = projectID
+	ts.WorkspaceMode = a.projectWorkspaceMode(ctx, projectID)
 	ts.MessageChannel = channel
 	ts.MessageChatID = chatID
 	ts.WorkingDir = a.scopeWorkingDir(ctx, projectID, workspaceSessionID)
@@ -197,6 +198,11 @@ func (a *Agent) bindSession(ctx context.Context, ts *tools.TurnState, channel, c
 	ctx = tools.WithTurnState(ctx, ts)
 	ctx = a.withSandboxProvisionEnv(ctx, workspaceSessionID)
 	ctx = sandbox.WithDisabledSkills(ctx, ts.DisabledSkills)
+	// Stamp the project's workspace mode so the pool mounts the
+	// mode-aware view: shared-mode project sessions cwd into /workspace
+	// (project root) instead of /workspace/<sid>. The pool key stays
+	// per-session so containers never share shell state.
+	ctx = sandbox.WithProjectWorkspaceMode(ctx, a.projectWorkspaceMode(ctx, projectID))
 	ex, err := a.sandboxPool.Get(ctx, a.name, projectID, workspaceSessionID)
 	if err != nil {
 		// Error level (not warn) — when sandbox is required and we
@@ -341,12 +347,38 @@ func (a *Agent) bindRequestLogContext(ctx context.Context, msg bus.InboundMessag
 func (a *Agent) scopeWorkingDir(ctx context.Context, projectID, sessionID string) string {
 	if a.workspaceStore != nil {
 		if scoper, ok := a.workspaceStore.(workspace.LocalScoper); ok {
-			if dir, ok := scoper.LocalScopeDir(a.agentID, projectID, sessionID); ok && dir != "" {
+			// Mode-aware scope: in shared mode a project session collapses
+			// onto the project root (WriteScope drops the SessionID), so
+			// the host working dir is projects/<pid>/ and every session
+			// lands in the same files. Isolated mode keeps the private
+			// projects/<pid>/<sid>/ subdir.
+			scope := workspace.ResolveWorkspace(a.agentID, projectID, sessionID, a.projectWorkspaceMode(ctx, projectID)).WriteScope
+			if dir, ok := scoper.LocalScopeDir(a.agentID, scope.ProjectID, scope.SessionID); ok && dir != "" {
 				return dir
 			}
 		}
 	}
 	return a.workspacePath
+}
+
+// projectWorkspaceMode resolves a project's workspace mode for the
+// current chatter. Returns "" for loose (non-project) chats, which the
+// resolver treats as the isolated default. A project row that can't be
+// read falls back to isolated_sessions so a transient store error never
+// silently flips a session onto a shared layout.
+func (a *Agent) projectWorkspaceMode(ctx context.Context, projectID string) string {
+	if projectID == "" || a.dataStore == nil {
+		return ""
+	}
+	userID := sandbox.UserIDFromContext(ctx)
+	if userID == "" {
+		userID = a.ownerUserID
+	}
+	p, err := a.dataStore.GetProject(ctx, userID, a.agentID, projectID)
+	if err != nil || p == nil || p.WorkspaceMode == "" {
+		return store.ProjectWorkspaceModeIsolatedSessions
+	}
+	return p.WorkspaceMode
 }
 
 // NewAgent creates a new Agent from a resolved config.

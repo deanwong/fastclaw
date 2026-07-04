@@ -17,7 +17,10 @@ func addMaterializedWorkspaceToBundle(ctx context.Context, b localDirBundler, ws
 		return 0, nil
 	}
 	if backend, ok := ws.(workspace.WorkspaceBackend); ok {
-		view, err := backend.RuntimeView(ctx, workspaceRuntimeView(agentID, projectID, sessionID))
+		// Mode-aware: shared-mode project sessions hydrate from the
+		// project root (no per-session subdir), matching the mount the
+		// docker path uses. poolViewRef reads the mode off ctx.
+		view, err := backend.RuntimeView(ctx, poolViewRef(ctx, agentID, projectID, sessionID))
 		if err != nil {
 			return 0, err
 		}
@@ -44,13 +47,3 @@ func addMaterializedWorkspaceToBundle(ctx context.Context, b localDirBundler, ws
 	return b.addLocalDir(root, "workspace")
 }
 
-func workspaceRuntimeView(agentID, projectID, sessionID string) workspace.ViewRef {
-	view := workspace.ViewRef{Kind: workspace.ViewKindAgentTree, AgentID: agentID, ProjectID: projectID, SessionID: sessionID}
-	switch {
-	case projectID != "":
-		view.Kind = workspace.ViewKindProjectTree
-	case sessionID != "":
-		view.Kind = workspace.ViewKindSession
-	}
-	return view
-}

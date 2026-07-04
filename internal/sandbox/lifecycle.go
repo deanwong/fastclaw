@@ -67,12 +67,28 @@ type LifecyclePool struct {
 // can call back into ExecutorPool.Get/Release with the right scope
 // without re-parsing.
 type sandboxScope struct {
-	agentID               string
-	projectID             string
-	sessionID             string
+	agentID   string
+	projectID string
+	sessionID string
+	// mode is the owning project's workspace mode, captured from ctx at
+	// Get time so flush paths that run off context.Background() (idle
+	// eviction) still know how to scope catalog writes. Empty for loose
+	// sessions / non-project scopes.
+	mode                  string
 	disabledSkills        map[string]bool
 	provisionEnv          map[string]string
 	provisionEnvResolvers []ProvisionEnvResolver
+}
+
+// storeScope resolves the mode-aware (projectID, sessionID) the durable
+// workspace.Store should be keyed on. In shared mode a project session
+// collapses onto the project root, so catalog writes/reads land in the
+// same shared files the sandbox mount exposes at /workspace. Isolated
+// mode keeps the per-session subspace. Non-project scopes pass through
+// unchanged.
+func (sc sandboxScope) storeScope() (projectID, sessionID string) {
+	ws := workspace.ResolveWorkspace(sc.agentID, sc.projectID, sc.sessionID, sc.mode).WriteScope
+	return ws.ProjectID, ws.SessionID
 }
 
 // NewLifecyclePool wraps inner with idle tracking. idleTTL=0 disables
@@ -243,11 +259,12 @@ func (p *LifecyclePool) flushIfSupported(sc sandboxScope) {
 	if p.workspace == nil {
 		return
 	}
-	ex, err := p.inner.Get(context.Background(), sc.agentID, sc.projectID, sc.sessionID)
+	ctx := WithProjectWorkspaceMode(context.Background(), sc.mode)
+	ex, err := p.inner.Get(ctx, sc.agentID, sc.projectID, sc.sessionID)
 	if err != nil {
 		return
 	}
-	p.syncSnapshot(context.Background(), sc, ex, "evict", true)
+	p.syncSnapshot(ctx, sc, ex, "evict", true)
 }
 
 // syncSnapshot does the actual snapshot+diff+Put+Delete work. Pulled out of
@@ -277,6 +294,11 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 			_ = p.runtime.markSnapshotSync(sc.agentID, sc.projectID, sc.sessionID, time.Now(), result.Err)
 		}
 	}()
+	// Durable catalog ops are keyed on the mode-aware scope: in shared
+	// mode a project session collapses onto the project root, so files
+	// the agent wrote at /workspace (project root) sync back to the
+	// shared files rather than a phantom projects/<pid>/<sid>/ subspace.
+	storeProjectID, storeSessionID := sc.storeScope()
 	existing, runtimeOnlyDeleted, listErr := p.cleanupRuntimeOnlyCatalogPaths(ctx, sc, cause)
 	result.Deleted += runtimeOnlyDeleted
 	if listErr != nil {
@@ -320,7 +342,7 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 		// avoids rewriting every file every sync when nothing changed.
 		// Content equality would be stricter but requires a full
 		// round-trip per file; size is usually enough.
-		if info, err := p.workspace.Stat(ctx, sc.agentID, sc.projectID, sc.sessionID, path); err == nil && info.Size == int64(len(data)) {
+		if info, err := p.workspace.Stat(ctx, sc.agentID, storeProjectID, storeSessionID, path); err == nil && info.Size == int64(len(data)) {
 			needsUpload := false
 			if p.runtime != nil {
 				var runtimeErr error
@@ -333,7 +355,7 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 				continue
 			}
 		}
-		if err := p.workspace.Put(ctx, sc.agentID, sc.projectID, sc.sessionID, path, bytesReader(data), int64(len(data)), ""); err != nil {
+		if err := p.workspace.Put(ctx, sc.agentID, storeProjectID, storeSessionID, path, bytesReader(data), int64(len(data)), ""); err != nil {
 			logx.Warn(ctx, "sandbox sync: put failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", path, "error", err)
 			if result.Err == nil {
 				result.Err = err
@@ -360,7 +382,7 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 						logx.Warn(ctx, "sandbox sync: skipped deleting file outside sandbox hydrate watermark", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", obj.Path, "mod_time", obj.ModTime)
 						continue
 					}
-					if err := p.workspace.Delete(ctx, sc.agentID, sc.projectID, sc.sessionID, obj.Path); err != nil {
+					if err := p.workspace.Delete(ctx, sc.agentID, storeProjectID, storeSessionID, obj.Path); err != nil {
 						logx.Warn(ctx, "sandbox sync: delete failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", obj.Path, "error", err)
 						if result.Err == nil {
 							result.Err = err
@@ -400,7 +422,8 @@ func (p *LifecyclePool) syncSnapshot(ctx context.Context, sc sandboxScope, ex Ex
 }
 
 func (p *LifecyclePool) cleanupRuntimeOnlyCatalogPaths(ctx context.Context, sc sandboxScope, cause string) ([]workspace.ObjectInfo, int, error) {
-	existing, listErr := p.workspace.List(ctx, sc.agentID, sc.projectID, sc.sessionID)
+	storeProjectID, storeSessionID := sc.storeScope()
+	existing, listErr := p.workspace.List(ctx, sc.agentID, storeProjectID, storeSessionID)
 	if listErr != nil {
 		return nil, 0, listErr
 	}
@@ -411,7 +434,7 @@ func (p *LifecyclePool) cleanupRuntimeOnlyCatalogPaths(ctx context.Context, sc s
 			persisted = append(persisted, obj)
 			continue
 		}
-		if err := p.workspace.Delete(ctx, sc.agentID, sc.projectID, sc.sessionID, obj.Path); err != nil {
+		if err := p.workspace.Delete(ctx, sc.agentID, storeProjectID, storeSessionID, obj.Path); err != nil {
 			logx.Warn(ctx, "sandbox sync: delete runtime-only catalog path failed", "agent", sc.agentID, "session", sc.sessionID, "cause", cause, "path", obj.Path, "error", err)
 			return persisted, deleted, err
 		}
@@ -433,6 +456,7 @@ func (p *LifecyclePool) Get(ctx context.Context, agentID, projectID, sessionID s
 		agentID:               agentID,
 		projectID:             projectID,
 		sessionID:             sessionID,
+		mode:                  ProjectWorkspaceModeFromContext(ctx),
 		disabledSkills:        cloneDisabledSkills(disabledSkillsFromContext(ctx)),
 		provisionEnv:          cloneEnv(provisionEnvValue(ctx)),
 		provisionEnvResolvers: provisionEnvResolvers(ctx),
@@ -551,6 +575,7 @@ func (p *LifecyclePool) getInner(ctx context.Context, sc sandboxScope) (Executor
 
 	ctx = WithDisabledSkills(ctx, sc.disabledSkills)
 	ctx = WithProvisionEnv(ctx, sc.provisionEnv)
+	ctx = WithProjectWorkspaceMode(ctx, sc.mode)
 	for _, resolve := range sc.provisionEnvResolvers {
 		ctx = WithProvisionEnvResolver(ctx, resolve)
 	}
@@ -559,6 +584,7 @@ func (p *LifecyclePool) getInner(ctx context.Context, sc sandboxScope) (Executor
 		return nil, err
 	}
 	if p.workspace != nil {
+		storeProjectID, storeSessionID := sc.storeScope()
 		_, runtimeManaged := p.inner.(runtimeManagedWorkspace)
 		latest := p.workspaceWatermark(ctx, sc)
 		_, selfHydrates := p.inner.(workspaceAware)
@@ -580,7 +606,7 @@ func (p *LifecyclePool) getInner(ctx context.Context, sc sandboxScope) (Executor
 			case selfHydrates:
 				p.markHydrated(k, latest)
 			default:
-				result := hydrateWorkspace(ctx, p.workspace, ex, sc.agentID, sc.projectID, sc.sessionID, defaultSandboxRoot)
+				result := hydrateWorkspace(ctx, p.workspace, ex, sc.agentID, storeProjectID, storeSessionID, defaultSandboxRoot)
 				if shouldMarkHydrated(result) {
 					p.markHydrated(k, latest)
 				}
@@ -602,7 +628,7 @@ func (p *LifecyclePool) getInner(ctx context.Context, sc sandboxScope) (Executor
 			case selfHydrates:
 				p.markHydrated(k, latest)
 			default:
-				result := hydrateWorkspace(ctx, p.workspace, ex, sc.agentID, sc.projectID, sc.sessionID, defaultSandboxRoot)
+				result := hydrateWorkspace(ctx, p.workspace, ex, sc.agentID, storeProjectID, storeSessionID, defaultSandboxRoot)
 				if shouldMarkHydrated(result) {
 					p.markHydrated(k, latest)
 				}
@@ -641,7 +667,8 @@ func (p *LifecyclePool) workspaceWatermark(ctx context.Context, sc sandboxScope)
 	if p.workspace == nil {
 		return time.Time{}
 	}
-	objs, err := p.workspace.List(ctx, sc.agentID, sc.projectID, sc.sessionID)
+	storeProjectID, storeSessionID := sc.storeScope()
+	objs, err := p.workspace.List(ctx, sc.agentID, storeProjectID, storeSessionID)
 	if err != nil {
 		logx.Warn(ctx, "workspace hydrate watermark: list failed", "agent", sc.agentID, "project", sc.projectID, "session", sc.sessionID, "error", err)
 		return time.Time{}
@@ -788,7 +815,8 @@ func (p *LifecyclePool) mirrorSandboxWrite(ctx context.Context, sc sandboxScope,
 	if key == "" {
 		return
 	}
-	if err := p.workspace.Put(ctx, sc.agentID, sc.projectID, sc.sessionID, key,
+	storeProjectID, storeSessionID := sc.storeScope()
+	if err := p.workspace.Put(ctx, sc.agentID, storeProjectID, storeSessionID, key,
 		bytesReader([]byte(content)), int64(len(content)), ""); err != nil {
 		logx.Warn(ctx, "sandbox sync: write_file mirror failed",
 			"agent", sc.agentID, "project", sc.projectID, "session", sc.sessionID,

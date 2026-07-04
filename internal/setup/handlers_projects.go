@@ -68,12 +68,30 @@ func trimProjectDescription(s string) string {
 }
 
 func projectToJSON(p *store.ProjectRecord) map[string]any {
+	mode := p.WorkspaceMode
+	if mode == "" {
+		mode = store.ProjectWorkspaceModeIsolatedSessions
+	}
 	return map[string]any{
-		"id":          p.ID,
-		"name":        p.Name,
-		"description": p.Description,
-		"createdAt":   p.CreatedAt,
-		"updatedAt":   p.UpdatedAt,
+		"id":            p.ID,
+		"name":          p.Name,
+		"description":   p.Description,
+		"workspaceMode": mode,
+		"createdAt":     p.CreatedAt,
+		"updatedAt":     p.UpdatedAt,
+	}
+}
+
+// normalizeWorkspaceMode validates a caller-supplied mode. Empty maps to
+// the default; anything else must be one of the known modes.
+func normalizeWorkspaceMode(raw string) (string, bool) {
+	switch raw {
+	case "":
+		return store.ProjectWorkspaceModeIsolatedSessions, true
+	case store.ProjectWorkspaceModeIsolatedSessions, store.ProjectWorkspaceModeShared:
+		return raw, true
+	default:
+		return "", false
 	}
 }
 
@@ -113,8 +131,9 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	}
 	uid := s.effectiveUserID(r)
 	var req struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
+		Name          string `json:"name"`
+		Description   string `json:"description"`
+		WorkspaceMode string `json:"workspaceMode"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -125,12 +144,18 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "name is required"})
 		return
 	}
+	mode, ok := normalizeWorkspaceMode(req.WorkspaceMode)
+	if !ok {
+		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "invalid workspaceMode"})
+		return
+	}
 	rec := &store.ProjectRecord{
-		UserID:      uid,
-		AgentID:     id,
-		ID:          generateProjectID(),
-		Name:        name,
-		Description: trimProjectDescription(req.Description),
+		UserID:        uid,
+		AgentID:       id,
+		ID:            generateProjectID(),
+		Name:          name,
+		Description:   trimProjectDescription(req.Description),
+		WorkspaceMode: mode,
 	}
 	if err := s.dataStore.SaveProject(r.Context(), rec); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -168,12 +193,28 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 	// Use pointers so we can distinguish "not sent" from "sent empty
 	// string" — the latter is a legitimate clear of the description.
 	var req struct {
-		Name        *string `json:"name"`
-		Description *string `json:"description"`
+		Name          *string `json:"name"`
+		Description   *string `json:"description"`
+		WorkspaceMode *string `json:"workspaceMode"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
+	}
+	// workspace_mode is immutable after creation: switching layouts
+	// would require migrating stored files between the isolated and
+	// shared arrangements, which v1 doesn't support. Reject a change
+	// outright; accept a no-op that echoes the current mode.
+	if req.WorkspaceMode != nil {
+		want, ok := normalizeWorkspaceMode(*req.WorkspaceMode)
+		current := existing.WorkspaceMode
+		if current == "" {
+			current = store.ProjectWorkspaceModeIsolatedSessions
+		}
+		if !ok || want != current {
+			jsonResponse(w, http.StatusConflict, map[string]any{"error": "workspaceMode cannot be changed after creation"})
+			return
+		}
 	}
 	if req.Name != nil {
 		n := trimProjectName(*req.Name)

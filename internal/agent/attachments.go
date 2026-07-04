@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/fastclaw-ai/fastclaw/internal/sandbox"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
@@ -79,12 +80,20 @@ func (a *Agent) WriteSessionAttachments(ctx context.Context, sessionID, projectI
 	if len(atts) == 0 {
 		return nil, nil
 	}
+	// Resolve the mode-aware write scope once: in shared mode a project
+	// session collapses onto the project root (drops sessionID), so the
+	// durable Put, host copy, and sandbox all target the same shared
+	// files. Isolated mode keeps the private per-session subspace.
+	mode := a.projectWorkspaceMode(ctx, projectID)
+	writeScope := workspace.ResolveWorkspace(a.agentID, projectID, sessionID, mode).WriteScope
+	storeProjectID, storeSessionID := writeScope.ProjectID, writeScope.SessionID
+	ctx = sandbox.WithProjectWorkspaceMode(ctx, mode)
 	if _, ok := workspace.QuotaSubjectFromContext(ctx); !ok && a.ownerUserID != "" {
 		ctx = workspace.WithQuotaSubject(ctx, workspace.QuotaSubject{
 			UserID:    a.ownerUserID,
 			AgentID:   a.agentID,
-			ProjectID: projectID,
-			SessionID: sessionID,
+			ProjectID: storeProjectID,
+			SessionID: storeSessionID,
 		})
 	}
 	type materializedAttachment struct {
@@ -123,9 +132,9 @@ func (a *Agent) WriteSessionAttachments(ctx context.Context, sessionID, projectI
 		// This is the authoritative write; cache/sandbox copies happen only
 		// after every attachment in this batch has reached catalog/blob.
 		if a.workspaceStore != nil {
-			if pErr := a.workspaceStore.Put(ctx, a.agentID, projectID, sessionID, name, bytes.NewReader(data), int64(len(data)), contentTypeFromExt(ext)); pErr != nil {
+			if pErr := a.workspaceStore.Put(ctx, a.agentID, storeProjectID, storeSessionID, name, bytes.NewReader(data), int64(len(data)), contentTypeFromExt(ext)); pErr != nil {
 				slog.Warn("attachment store put failed", "agent", a.name, "session", sessionID, "path", name, "error", pErr)
-				a.rollbackStoredAttachments(ctx, projectID, sessionID, paths)
+				a.rollbackStoredAttachments(ctx, storeProjectID, storeSessionID, paths)
 				return nil, fmt.Errorf("materialize attachment %s: %w", name, pErr)
 			}
 		}

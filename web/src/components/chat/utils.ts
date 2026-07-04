@@ -99,21 +99,21 @@ export function stripWorkspaceScopePrefix(path: string): string {
   return path;
 }
 
+// Canonical dedupe key for a produced-file entry. Produced files arrive
+// from two sources that spell the same file differently:
+//   - write_file tool calls carry the model's relative path ("main.cpp").
+//   - the post-turn workspace diff carries the store path
+//     ("projects/<pid>/main.cpp" in a shared project, or
+//     "projects/<pid>/s-…/main.cpp" in an isolated one).
+// Keying on the scope-stripped logical path collapses both onto the same
+// key so the same file isn't surfaced twice. (The earlier split into
+// `session:`/`project-root:` buckets keyed the shared-project store path
+// on its full path, which never matched the model's bare relative path —
+// that mismatch was the duplicate-file bug.)
 export function producedFileDedupeKey(path: string): string {
   const stripped = stripWorkspaceScopePrefix(path);
   if (!stripped) return "";
-  if (path.startsWith("projects/")) {
-    const rest = path.slice("projects/".length);
-    const firstSlash = rest.indexOf("/");
-    if (firstSlash < 0) return "";
-    const afterProject = rest.slice(firstSlash + 1);
-    const secondSlash = afterProject.indexOf("/");
-    if (secondSlash >= 0 && afterProject.slice(0, secondSlash).startsWith("s-")) {
-      return `session:${stripped}`;
-    }
-    return `project-root:${path}`;
-  }
-  return `session:${stripped}`;
+  return `file:${stripped}`;
 }
 
 export function hasWorkspaceScopePrefix(path: string): boolean {
@@ -162,10 +162,24 @@ export function dedupeProducedFiles(files: ProducedFile[]): ProducedFile[] {
   return Array.from(byKey.values());
 }
 
+// Dedupe key for a WorkspaceFile, preferring the backend's mode-aware
+// logicalPath over the raw store path. logicalPath already strips the
+// scope prefix correctly for both shared and isolated projects (the
+// server knows the mode), so it avoids the s-*-prefix heuristic in
+// stripWorkspaceScopePrefix that can't tell a shared project's real
+// "s-foo" folder from a session prefix.
+export function workspaceFileDedupeKey(file: WorkspaceFile): string {
+  if (file.logicalPath) {
+    const stripped = file.logicalPath.replace(/^\/+/, "");
+    if (stripped) return `file:${stripped}`;
+  }
+  return producedFileDedupeKey(file.path);
+}
+
 export function findWorkspaceFileByProducedPath(files: WorkspaceFile[], path: string): WorkspaceFile | undefined {
   const key = producedFileDedupeKey(path);
   if (!key) return undefined;
-  return files.find((file) => producedFileDedupeKey(file.path) === key);
+  return files.find((file) => workspaceFileDedupeKey(file) === key);
 }
 
 export function hydrateProducedFileIDs(files: ProducedFile[], workspaceFiles: WorkspaceFile[]): ProducedFile[] {

@@ -129,8 +129,11 @@ func (a *Agent) finishPrepareTurn(ctx context.Context, req TurnRequest, prep pre
 	msg := req.Inbound
 	a.hooks.Run(ctx, &HookContext{AgentName: a.name, Point: BeforeSystemPrompt, UserID: a.ownerUserID})
 	chatterMem := a.memory.WithUserID(chatterUID)
+	isolatedProjectSession := prep.turnState.ProjectID != "" &&
+		prep.turnState.WorkspaceMode != store.ProjectWorkspaceModeShared
 	systemPrompt := a.ctxBuilder.
 		WithWorkspace(prep.turnState.WorkingDir).
+		WithWorkspaceScope(isolatedProjectSession).
 		WithSkillsSummary(prep.skillsSummary).
 		BuildSystemPromptAs(chatterUID, chatterMem)
 	a.logSystemPromptFingerprint(ctx, msg.Channel, msg.ChatID, chatterUID, systemPrompt)

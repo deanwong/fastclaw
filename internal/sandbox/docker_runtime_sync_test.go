@@ -20,10 +20,8 @@ func TestLifecycleSyncSnapshotSkipsCatalogTombstone(t *testing.T) {
 	mat := workspace2.NewMaterializer(filepath.Join(root, "materialized"), files)
 	files.SetSnapshotWorker(nil)
 	rt := &workspace2.WorkspaceRuntime{
-		Files:        files,
-		Backend:      workspace2.NewCatalogBackedStore(files, mat),
-		Store:        workspace2.NewCatalogBackedStore(files, mat),
-		Materializer: mat,
+		Backend: workspace2.NewCatalogBackedStore(files, mat),
+		Store:   workspace2.NewCatalogBackedStore(files, mat),
 	}
 
 	if _, err := files.Upload(ctx, workspace2.ScopeRef{Kind: workspace2.ScopeKindSession, AgentID: "agt", SessionID: "sess"}, "ghost.txt", []byte("v1"), "text/plain"); err != nil {

@@ -4,12 +4,18 @@
 import { apiURL } from "@/lib/base-path";
 import { apiFetch } from "./core";
 
+export type WorkspaceSection =
+  | "project_shared"
+  | "session_private"
+  | "project_workspace";
+
 export interface WorkspaceFile {
   id: string;
   path: string;
   logicalPath?: string;
   displayName?: string;
   scopeKind?: string;
+  workspaceSection?: WorkspaceSection;
   contentType?: string;
   size: number;
   modTime: number;

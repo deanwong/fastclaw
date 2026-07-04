@@ -319,10 +319,8 @@ func newTestDockerRuntimeForGC(t *testing.T, root string) (*dockerRuntimeManager
 	mat := workspace.NewMaterializer(filepath.Join(root, "materialized"), files)
 	files.SetSnapshotWorker(nil)
 	rt := &workspace.WorkspaceRuntime{
-		Files:        files,
-		Backend:      workspace.NewCatalogBackedStore(files, mat),
-		Store:        workspace.NewCatalogBackedStore(files, mat),
-		Materializer: mat,
+		Backend: workspace.NewCatalogBackedStore(files, mat),
+		Store:   workspace.NewCatalogBackedStore(files, mat),
 	}
 	if _, err := files.Upload(context.Background(), workspace.ScopeRef{Kind: workspace.ScopeKindSession, AgentID: "agt", SessionID: "sess"}, "input.txt", []byte("input"), "text/plain"); err != nil {
 		t.Fatal(err)

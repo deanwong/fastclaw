@@ -113,6 +113,18 @@ func workspaceStorePath(path string) (string, bool) {
 	return filepath.ToSlash(filepath.Clean(path)), true
 }
 
+// isMountRootAnchored reports whether path was written in the absolute
+// /workspace mount-root form (e.g. "/workspace/shared.md" or bare
+// "/workspace") rather than as a bare relative path. Mirrors the docker
+// bind-mount semantics: the mount root is the project-shared root, so an
+// anchored path targets shared files while a relative path targets the
+// chat's own write scope. Derived from the same /workspace classification
+// workspaceStorePath uses so anchoring and path-stripping stay in lockstep.
+func isMountRootAnchored(path string) bool {
+	clean := filepath.ToSlash(filepath.Clean(strings.TrimSpace(path)))
+	return clean == "/workspace" || strings.HasPrefix(clean, "/workspace/")
+}
+
 // applyEdit performs the in-memory string replacement that backs edit_file.
 // Centralised so every backend (filesystem, workspaceStore, systemFileStore,
 // sandbox executor) shares the same uniqueness / not-found / no-op rules.
@@ -538,8 +550,9 @@ func makeReadFile(r *Registry) ToolFunc {
 			switch r.routeFor(ctx, args.Path, OpRead) {
 			case RouteWorkspaceStore:
 				storePath := r.workspacePathForStore(args.Path)
+				pid, sid := r.workspaceStoreScope(ctx, args.Path)
 				logx.Debug(ctx, "file read workspace store", "path", args.Path, "store_path", storePath)
-				rc, err := r.workspaceStore.Get(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx), storePath)
+				rc, err := r.workspaceStore.Get(ctx, r.agentID, pid, sid, storePath)
 				if err == nil {
 					defer rc.Close()
 					data, readErr := io.ReadAll(rc)
@@ -623,8 +636,9 @@ func makeReadFile(r *Registry) ToolFunc {
 		// workspace store when one is configured.
 		if r.workspaceStore != nil && r.agentID != "" && r.isWorkspacePath(args.Path) {
 			storePath := r.workspacePathForStore(args.Path)
+			pid, sid := r.workspaceStoreScope(ctx, args.Path)
 			logx.Debug(ctx, "file read workspace store", "path", args.Path, "store_path", storePath)
-			rc, err := r.workspaceStore.Get(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx), storePath)
+			rc, err := r.workspaceStore.Get(ctx, r.agentID, pid, sid, storePath)
 			if err != nil {
 				logx.Warn(ctx, "file read workspace store failed", "path", args.Path, "store_path", storePath, "error", err)
 				return "", fmt.Errorf("workspace get: %w", err)
@@ -728,7 +742,8 @@ func makeWriteFile(r *Registry) ToolFunc {
 				return fmt.Sprintf("Written %d bytes to %s", len(args.Content), name), nil
 			case RouteWorkspaceStore:
 				storePath := r.workspacePathForStore(args.Path)
-				if err := r.workspaceStore.Put(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx), storePath,
+				pid, sid := r.workspaceStoreScope(ctx, args.Path)
+				if err := r.workspaceStore.Put(ctx, r.agentID, pid, sid, storePath,
 					strings.NewReader(args.Content), int64(len(args.Content)), ""); err != nil {
 					logx.Warn(ctx, "file write workspace store failed", "path", args.Path, "store_path", storePath, "bytes", len(args.Content), "error", err)
 					if friendly := asIsDirToolError("write_file", args.Path, err); friendly != nil {
@@ -779,7 +794,8 @@ func makeWriteFile(r *Registry) ToolFunc {
 		// durability via a separate path.
 		if r.workspaceStore != nil && r.agentID != "" && r.isWorkspacePath(args.Path) {
 			storePath := r.workspacePathForStore(args.Path)
-			if err := r.workspaceStore.Put(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx), storePath,
+			pid, sid := r.workspaceStoreScope(ctx, args.Path)
+			if err := r.workspaceStore.Put(ctx, r.agentID, pid, sid, storePath,
 				strings.NewReader(args.Content), int64(len(args.Content)), ""); err != nil {
 				logx.Warn(ctx, "file write workspace store failed", "path", args.Path, "store_path", storePath, "bytes", len(args.Content), "error", err)
 				if friendly := asIsDirToolError("write_file", args.Path, err); friendly != nil {
@@ -903,7 +919,8 @@ func makeEditFile(r *Registry) ToolFunc {
 				return fmt.Sprintf("Edited %s (%d replacement(s))", name, count), nil
 			case RouteWorkspaceStore:
 				storePath := r.workspacePathForStore(args.Path)
-				rc, err := r.workspaceStore.Get(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx), storePath)
+				pid, sid := r.workspaceStoreScope(ctx, args.Path)
+				rc, err := r.workspaceStore.Get(ctx, r.agentID, pid, sid, storePath)
 				if err == nil {
 					data, readErr := io.ReadAll(rc)
 					rc.Close()
@@ -915,7 +932,7 @@ func makeEditFile(r *Registry) ToolFunc {
 						if err != nil {
 							return "", err
 						}
-						if err := r.workspaceStore.Put(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx), storePath,
+						if err := r.workspaceStore.Put(ctx, r.agentID, pid, sid, storePath,
 							strings.NewReader(updated), int64(len(updated)), ""); err != nil {
 							if friendly := asIsDirToolError("edit_file", args.Path, err); friendly != nil {
 								return "", friendly
@@ -962,7 +979,8 @@ func makeEditFile(r *Registry) ToolFunc {
 		// store than the one the agent later reads from.
 		if r.workspaceStore != nil && r.agentID != "" && r.isWorkspacePath(args.Path) {
 			storePath := r.workspacePathForStore(args.Path)
-			rc, err := r.workspaceStore.Get(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx), storePath)
+			pid, sid := r.workspaceStoreScope(ctx, args.Path)
+			rc, err := r.workspaceStore.Get(ctx, r.agentID, pid, sid, storePath)
 			if err != nil {
 				return "", fmt.Errorf("workspace get: %w", err)
 			}
@@ -978,7 +996,7 @@ func makeEditFile(r *Registry) ToolFunc {
 			if err != nil {
 				return "", err
 			}
-			if err := r.workspaceStore.Put(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx), storePath,
+			if err := r.workspaceStore.Put(ctx, r.agentID, pid, sid, storePath,
 				strings.NewReader(updated), int64(len(updated)), ""); err != nil {
 				if friendly := asIsDirToolError("edit_file", args.Path, err); friendly != nil {
 					return "", friendly
@@ -1082,7 +1100,8 @@ func makeListDir(r *Registry) ToolFunc {
 		if turnExec := r.executorFor(ctx); turnExec != nil {
 			switch r.routeFor(ctx, args.Path, OpList) {
 			case RouteWorkspaceStore:
-				objs, err := r.workspaceStore.List(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx))
+				pid, sid := r.workspaceStoreScope(ctx, args.Path)
+				objs, err := r.workspaceStore.List(ctx, r.agentID, pid, sid)
 				if err == nil {
 					prefix := strings.Trim(filepath.ToSlash(filepath.Clean(r.workspacePathForStore(args.Path))), "/")
 					if prefix == "." {
@@ -1149,7 +1168,8 @@ func makeListDir(r *Registry) ToolFunc {
 		// listing" by filtering List output to entries whose agent-relative
 		// path sits under args.Path's prefix.
 		if r.workspaceStore != nil && r.agentID != "" && r.isWorkspacePath(args.Path) {
-			objs, err := r.workspaceStore.List(ctx, r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx))
+			pid, sid := r.workspaceStoreScope(ctx, args.Path)
+			objs, err := r.workspaceStore.List(ctx, r.agentID, pid, sid)
 			if err != nil {
 				return "", fmt.Errorf("workspace list: %w", err)
 			}

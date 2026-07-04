@@ -88,12 +88,16 @@ export type FileTreeEntry =
   | { kind: "file"; name: string; file: WorkspaceFile }
   | { kind: "dir"; name: string; displayPath: string; children: FileTreeEntry[] };
 
-// Build a nested tree from a flat, scope-prefixed file list.
-// stripWorkspaceScopePrefix converts "sessions/<sid>/my-docs/file.txt" → "my-docs/file.txt".
+// Build a nested tree from a flat file list. Prefers the backend's
+// mode-aware `logicalPath` (which already accounts for shared vs. isolated
+// projects) and only falls back to the s-*-prefix heuristic in
+// stripWorkspaceScopePrefix when the server didn't send one. Using
+// logicalPath keeps a shared project's folder named like "s-foo" intact
+// instead of mistaking it for a session prefix.
 export function buildFileTree(files: WorkspaceFile[]): FileTreeEntry[] {
   const root: FileTreeEntry[] = [];
   for (const f of files) {
-    const rel = stripWorkspaceScopePrefix(f.path);
+    const rel = f.logicalPath ?? stripWorkspaceScopePrefix(f.path);
     if (!rel) continue;
     const parts = rel.split("/").filter(Boolean);
     if (parts.length === 0) continue;

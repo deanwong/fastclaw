@@ -1,12 +1,18 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"strings"
 
 	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
 	"github.com/fastclaw-ai/fastclaw/internal/session"
+	"github.com/fastclaw-ai/fastclaw/internal/store"
+	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
 // WebChatHistory returns chat history for a specific session — the
@@ -208,9 +214,101 @@ func (a *Agent) MoveWebChatSession(ctx context.Context, sessionId, projectID str
 		}
 	}
 	if a.workspaceStore != nil {
-		if err := a.workspaceStore.Move(ctx, a.name, oldProject, key, projectID, key); err != nil {
+		if err := a.moveSessionWorkspace(ctx, oldProject, projectID, key); err != nil {
 			return fmt.Errorf("workspace move: %w", err)
 		}
 	}
 	return a.sessions.MoveSessionByID(sessionId, projectID)
+}
+
+// moveSessionWorkspace relocates a chat's files when it's dragged in or
+// out of a project. The destination scope is mode-aware:
+//
+//   - shared target project: the project has no per-session subspace, so
+//     the session's files merge into the project root
+//     (moveSessionFilesToScope). A dir-rename can't be used because the
+//     root is shared with other sessions and Store.Move refuses a
+//     non-empty destination.
+//   - isolated target (or loose detach): keep the session's private
+//     subspace — a whole-dir rename via Store.Move
+//     (projects/<pid>/<sid>/ or sessions/<sid>/).
+//
+// Without the shared branch a session moved into a shared project would
+// land in projects/<pid>/<sid>/ with a session marker, which
+// listProjectRoot hides — so the shared project's file panel would show
+// nothing (the files exist but under a phantom session dir).
+func (a *Agent) moveSessionWorkspace(ctx context.Context, oldProject, newProject, sessionKey string) error {
+	if a.projectWorkspaceMode(ctx, newProject) == store.ProjectWorkspaceModeShared {
+		return a.moveSessionFilesToScope(ctx, oldProject, sessionKey, newProject, "")
+	}
+	return a.workspaceStore.Move(ctx, a.name, oldProject, sessionKey, newProject, sessionKey)
+}
+
+// moveSessionFilesToScope copies a session's *private* files from its
+// source scope into the destination (project root) scope one file at a
+// time, then deletes the moved source files. Used for the shared-project
+// merge where a whole-dir rename isn't possible (the root is shared with
+// other sessions). Existing destination files with the same name are
+// overwritten — the shared project root is intentionally a single merged
+// namespace.
+//
+// Store.List merges project-root files (bare paths) with the session's
+// private files (prefixed <sessionKey>/) when fromProject is set, so we
+// keep only the private ones; a loose source (fromProject == "") has no
+// root files and every path is already scope-relative.
+func (a *Agent) moveSessionFilesToScope(ctx context.Context, fromProject, sessionKey, toProject, toSession string) error {
+	files, err := a.workspaceStore.List(ctx, a.name, fromProject, sessionKey)
+	if err != nil {
+		return err
+	}
+	type moved struct{ storePath, logical string }
+	var toMove []moved
+	for _, f := range files {
+		logical, ok := sessionPrivateLogicalPath(fromProject, sessionKey, f.Path)
+		if !ok {
+			continue
+		}
+		rc, err := a.workspaceStore.Get(ctx, a.name, fromProject, sessionKey, f.Path)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", f.Path, err)
+		}
+		data, readErr := io.ReadAll(rc)
+		rc.Close()
+		if readErr != nil {
+			return fmt.Errorf("read %s: %w", f.Path, readErr)
+		}
+		if err := a.workspaceStore.Put(ctx, a.name, toProject, toSession, logical, bytes.NewReader(data), int64(len(data)), f.ContentType); err != nil {
+			return fmt.Errorf("write %s: %w", logical, err)
+		}
+		toMove = append(toMove, moved{storePath: f.Path, logical: logical})
+	}
+	// Drop the now-copied source files (leaves the empty subspace + marker
+	// to be pruned by the store's own delete path).
+	for _, m := range toMove {
+		if err := a.workspaceStore.Delete(ctx, a.name, fromProject, sessionKey, m.storePath); err != nil && !errors.Is(err, workspace.ErrNotFound) {
+			logx.Warn(ctx, "moveSessionFilesToScope: source cleanup failed",
+				"agent", a.name, "session", sessionKey, "path", m.storePath, "error", err)
+		}
+	}
+	return nil
+}
+
+// sessionPrivateLogicalPath extracts the scope-relative path of a
+// session-private file from a Store.List result, or reports false when
+// the path is a project-root file that belongs to the source project
+// (not this session) and must not be moved.
+//
+//   - loose source (fromProject == ""): every listed path is already the
+//     session's own file, scope-relative.
+//   - project source: private files come back prefixed with
+//     <sessionKey>/; root files come back bare and are skipped.
+func sessionPrivateLogicalPath(fromProject, sessionKey, storePath string) (string, bool) {
+	if fromProject == "" {
+		return storePath, storePath != ""
+	}
+	prefix := sessionKey + "/"
+	if rest, ok := strings.CutPrefix(storePath, prefix); ok && rest != "" {
+		return rest, true
+	}
+	return "", false
 }

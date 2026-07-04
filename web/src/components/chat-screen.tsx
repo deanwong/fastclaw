@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import {
   fileUrl, getChatTodo, listAgentFiles, listProjects,
   sendChatStream, steerChat, stopChat, uploadAgentFiles,
-  type ChatStreamEvent, type SkillInfo, type ToolResultMetadata, type WorkspaceFile,
+  type ChatStreamEvent, type ProjectWorkspaceMode, type SkillInfo, type ToolResultMetadata, type WorkspaceFile,
 } from "@/lib/api";
 import { apiURL, appPath, routePath } from "@/lib/base-path";
 import { terminationMetadataFromEventData } from "@/lib/turn-termination";
@@ -155,6 +155,7 @@ export function ChatScreen() {
     id: string;
     name: string;
     description?: string;
+    workspaceMode?: ProjectWorkspaceMode;
     updatedAt?: string;
     createdAt?: string;
   } | null>(null);
@@ -230,6 +231,10 @@ export function ChatScreen() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [filesSheetOpen, setFilesSheetOpen] = useState(false);
   const [attachments, setAttachments] = useState<File[]>([]);
+  // Where an attached file lands on upload. Only surfaced (and only
+  // meaningful) in an isolated-mode project session; "shared" targets the
+  // project-shared root, "session" this chat's private area.
+  const [uploadTarget, setUploadTarget] = useState<"session" | "shared">("session");
   const uploadInFlightRef = useRef(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const dragCounterRef = useRef(0);
@@ -404,7 +409,7 @@ export function ChatScreen() {
     const q = fileMentionQuery.toLowerCase().replace(/^\/?workspace\//, "").replace(/^\//, "");
     return fileMentionFiles
       .map((file) => {
-        const label = stripWorkspaceScopePrefix(file.path);
+        const label = file.logicalPath ?? stripWorkspaceScopePrefix(file.path);
         const name = label.split("/").pop() || label;
         const labelLower = label.toLowerCase();
         const nameLower = name.toLowerCase();
@@ -436,7 +441,7 @@ export function ChatScreen() {
         if (cancelled) return;
         const cleaned = list
           .filter((f) => {
-            const rel = stripWorkspaceScopePrefix(f.path);
+            const rel = f.logicalPath ?? stripWorkspaceScopePrefix(f.path);
             return !!rel && shouldSurfaceWorkspaceFile(f.path);
           })
           .sort((a, b) => (b.modTime || 0) - (a.modTime || 0));
@@ -709,12 +714,13 @@ export function ChatScreen() {
             percent: progress.percent,
             fileCount: filesToUpload.length,
           });
-        }, projectIdHint || undefined);
+        }, projectIdHint || undefined, uploadTarget === "shared" ? "shared" : undefined);
         if (uploaded.length !== filesToUpload.length) {
           throw new Error(`uploaded ${uploaded.length} of ${filesToUpload.length} files`);
         }
         setUploadState(null);
         setAttachments([]);
+        setUploadTarget("session");
         userBubbleAttachments = filesToUpload.map((f) => ({
           name: f.name,
           isImage: f.type.startsWith("image/"),
@@ -1866,6 +1872,36 @@ export function ChatScreen() {
                       );
                     })}
                   </div>
+                  {urlProjectId &&
+                    projectInfo?.workspaceMode === "isolated_sessions" && (
+                      <div className="mt-2 flex items-center gap-2 text-xs">
+                        <span className="text-muted-foreground">Save to</span>
+                        <div className="inline-flex overflow-hidden rounded-md border border-border">
+                          {(
+                            [
+                              ["session", "This chat"],
+                              ["shared", "Project shared"],
+                            ] as const
+                          ).map(([value, label]) => (
+                            <button
+                              key={value}
+                              type="button"
+                              onClick={() => setUploadTarget(value)}
+                              disabled={uploadInProgress}
+                              aria-pressed={uploadTarget === value}
+                              className={
+                                "px-2.5 py-1 transition disabled:cursor-not-allowed disabled:opacity-40 " +
+                                (uploadTarget === value
+                                  ? "bg-[#1a73e8] text-white"
+                                  : "bg-transparent text-muted-foreground hover:bg-muted-foreground/10")
+                              }
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   {uploadState && (
                     <div className="mt-2 rounded-md border border-border/70 bg-muted/35 px-3 py-2">
                       <div className="flex items-center justify-between gap-3 text-xs">

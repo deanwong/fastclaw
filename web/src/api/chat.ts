@@ -49,10 +49,13 @@ export interface ChatHistoryResult {
   latestEventSeq: number;
 }
 
+export type ProjectWorkspaceMode = "isolated_sessions" | "shared";
+
 export interface ProjectEntry {
   id: string;
   name: string;
   description?: string;
+  workspaceMode?: ProjectWorkspaceMode;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -228,7 +231,7 @@ export async function listProjects(
 
 export async function createProject(
   agentId: string,
-  req: { name: string; description?: string },
+  req: { name: string; description?: string; workspaceMode?: ProjectWorkspaceMode },
 ): Promise<ProjectEntry | { error: string }> {
   const res = await apiFetch(
     `/api/agents/${encodeURIComponent(agentId)}/projects`,
@@ -357,12 +360,17 @@ export async function uploadAgentFiles(
   files: File[],
   onProgress?: (progress: UploadProgress) => void,
   projectId?: string,
+  target?: "session" | "shared",
 ): Promise<UploadedFile[]> {
   const fd = new FormData();
   for (const f of files) fd.append("file", f, f.name);
   const params = new URLSearchParams();
   if (sessionId) params.set("sessionId", sessionId);
   if (projectId) params.set("projectId", projectId);
+  // target=shared redirects an isolated-project session upload into the
+  // project-shared root. No-op server-side outside a project or in shared
+  // mode, so only send it when explicitly chosen.
+  if (target === "shared") params.set("target", "shared");
   const qs = params.toString();
   let path = `/api/agents/${encodeURIComponent(agentId)}/files${qs ? "?" + qs : ""}`;
   if (typeof window !== "undefined") {

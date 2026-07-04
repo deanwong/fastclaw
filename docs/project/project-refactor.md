@@ -248,34 +248,36 @@ interface WorkspaceFile {
 
 **推荐落地顺序**
 
+> 进度标记：`[x]` 已完成，`[ ]` 待办。截至 2026-07-04，阶段 0 / 一 / 二 全部完成，阶段三从 #1（文件 API revision/ETag）开始待办。
+
 阶段 0（独立前置，先发布）：
 
-1. 修复新草稿 project session 上传落错空间的 bug：前端上传同时传 `projectId + sessionId`，后端优先信任显式 `projectId`，不再单纯依赖 session row 反查。
+1. [x] 修复新草稿 project session 上传落错空间的 bug：前端上传同时传 `projectId + sessionId`，后端优先信任显式 `projectId`，不再单纯依赖 session row 反查。
 
 第一阶段先修语义和显示，不做大迁移：
 
-1. 给 `projects` 增加 `workspace_mode`，默认 `isolated_sessions`；`ProjectRecord` 加字段；`SaveProject/GetProject/ListProjects` 读写。
-2. Project API：创建支持 `workspaceMode`，列表返回 `workspaceMode`，PATCH 拒绝改模式。
-3. Project 创建弹窗增加两种模式选择。
-4. Project 列表返回并展示模式 logo。
-5. 后端返回 `workspaceSection`；`WorkspacePanel` 改成基于 `workspaceSection` 分 section，不再显示 raw `sessionID`。
+1. [x] 给 `projects` 增加 `workspace_mode`，默认 `isolated_sessions`；`ProjectRecord` 加字段；`SaveProject/GetProject/ListProjects` 读写。
+2. [x] Project API：创建支持 `workspaceMode`，列表返回 `workspaceMode`，PATCH 拒绝改模式。
+3. [x] Project 创建弹窗增加两种模式选择。
+4. [x] Project 列表返回并展示模式 logo。
+5. [x] 后端返回 `workspaceSection`；`WorkspacePanel` 改成基于 `workspaceSection` 分 section，不再显示 raw `sessionID`。
 
 第二阶段实现 `shared` 模式运行语义：
 
-1. 新增统一的后端 workspace scope resolver（精简结构：scope + section，其余派生）。
-2. 所有 list/read/upload/download/rename/delete 都走 resolver。
-3. `shared` 模式下 session 请求解析到 project root。
-4. sandbox/runtime workdir 按 mode 切换，`shared` 使用 `/workspace`，`isolated_sessions` 使用 `/workspace/<sessionId>`。
-5. 聚合 agent-tree 视图按 mode materialize，`shared` project 不出现 session 子目录。
-6. 前端 project/session workspace 视图按 `workspaceMode` 展示一致或分区。
+1. [x] 新增统一的后端 workspace scope resolver（精简结构：scope + section，其余派生）。
+2. [x] 所有 list/read/upload/download/rename/delete 都走 resolver。
+3. [x] `shared` 模式下 session 请求解析到 project root。
+4. [x] sandbox/runtime workdir 按 mode 切换，`shared` 使用 `/workspace`，`isolated_sessions` 使用 `/workspace/<sessionId>`。
+5. [x] 聚合 agent-tree 视图按 mode materialize，`shared` project 不出现 session 子目录。
+6. [x] 前端 project/session workspace 视图按 `workspaceMode` 展示一致或分区。
 
 第三阶段补并发和迁移能力：
 
-1. 文件 API 引入 revision/ETag 和 `409 Conflict`。
-2. shared/project-root 写入增加 per-file CAS 或分布式锁，**同时覆盖 API 路径和 agent 工具/容器挂载路径**。
-3. 对 project mode 变更提供受控迁移方案（在此之前 v1 禁止改模式）。
-4. 把 session 移动和 workspace 文件迁移改成可恢复任务，避免 DB 和文件状态不一致。
+1. [ ] 文件 API 引入 revision/ETag 和 `409 Conflict`。
+2. [ ] shared/project-root 写入增加 per-file CAS 或分布式锁，**同时覆盖 API 路径和 agent 工具/容器挂载路径**。
+3. [ ] 对 project mode 变更提供受控迁移方案（在此之前 v1 禁止改模式）。
+4. [ ] 把 session 移动和 workspace 文件迁移改成可恢复任务，避免 DB 和文件状态不一致。
 
 单独跟踪（不在本次 scope）：
 
-- 上传接口大文件流式处理，替换 `io.ReadAll` 全量读入。
+- [ ] 上传接口大文件流式处理，替换 `io.ReadAll` 全量读入。

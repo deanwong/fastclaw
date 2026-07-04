@@ -151,6 +151,9 @@ func (d *DBStore) Migrate(ctx context.Context) error {
 	if err := d.migrateSessionsAddProjectID(ctx); err != nil {
 		return fmt.Errorf("migrate sessions.project_id: %w", err)
 	}
+	if err := d.migrateProjectsAddWorkspaceMode(ctx); err != nil {
+		return fmt.Errorf("migrate projects.workspace_mode: %w", err)
+	}
 	if err := d.migrateSessionMessagesAddOrigin(ctx); err != nil {
 		return fmt.Errorf("migrate session_messages.origin: %w", err)
 	}
@@ -484,6 +487,27 @@ func (d *DBStore) migrateSessionsAddProjectID(ctx context.Context) error {
 	}
 	if _, err := d.db.ExecContext(ctx,
 		`ALTER TABLE sessions ADD COLUMN project_id TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("add column: %w", err)
+	}
+	return nil
+}
+
+// migrateProjectsAddWorkspaceMode adds the workspace_mode column to
+// legacy projects tables. Existing rows default to "isolated_sessions",
+// which matches pre-feature behavior (shared root + per-session
+// subspace), so old projects keep their layout untouched.
+//
+// Idempotent: returns early if the column already exists.
+func (d *DBStore) migrateProjectsAddWorkspaceMode(ctx context.Context) error {
+	has, err := d.tableHasColumn(ctx, "projects", "workspace_mode")
+	if err != nil {
+		return err
+	}
+	if has {
+		return nil
+	}
+	if _, err := d.db.ExecContext(ctx,
+		`ALTER TABLE projects ADD COLUMN workspace_mode TEXT NOT NULL DEFAULT 'isolated_sessions'`); err != nil {
 		return fmt.Errorf("add column: %w", err)
 	}
 	return nil
@@ -1783,6 +1807,7 @@ func (d *DBStore) migrationSQL() []string {
 			project_id TEXT NOT NULL,
 			name TEXT NOT NULL DEFAULT '',
 			description TEXT NOT NULL DEFAULT '',
+			workspace_mode TEXT NOT NULL DEFAULT 'isolated_sessions',
 			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			PRIMARY KEY (user_id, agent_id, project_id)
@@ -4533,7 +4558,7 @@ func (d *DBStore) ReleaseChannelLease(ctx context.Context, channel, accountID, h
 
 func (d *DBStore) ListProjects(ctx context.Context, userID, agentID string) ([]ProjectRecord, error) {
 	rows, err := d.db.QueryContext(ctx,
-		fmt.Sprintf(`SELECT project_id, name, description, created_at, updated_at FROM projects
+		fmt.Sprintf(`SELECT project_id, name, description, workspace_mode, created_at, updated_at FROM projects
 			WHERE user_id = %s AND agent_id = %s ORDER BY updated_at DESC`,
 			d.ph(1), d.ph(2)),
 		userID, agentID)
@@ -4544,8 +4569,11 @@ func (d *DBStore) ListProjects(ctx context.Context, userID, agentID string) ([]P
 	var out []ProjectRecord
 	for rows.Next() {
 		p := ProjectRecord{UserID: userID, AgentID: agentID}
-		if err := rows.Scan(&p.ID, &p.Name, &p.Description, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Description, &p.WorkspaceMode, &p.CreatedAt, &p.UpdatedAt); err != nil {
 			return nil, err
+		}
+		if p.WorkspaceMode == "" {
+			p.WorkspaceMode = ProjectWorkspaceModeIsolatedSessions
 		}
 		out = append(out, p)
 	}
@@ -4554,13 +4582,16 @@ func (d *DBStore) ListProjects(ctx context.Context, userID, agentID string) ([]P
 
 func (d *DBStore) GetProject(ctx context.Context, userID, agentID, projectID string) (*ProjectRecord, error) {
 	row := d.db.QueryRowContext(ctx,
-		fmt.Sprintf(`SELECT name, description, created_at, updated_at FROM projects
+		fmt.Sprintf(`SELECT name, description, workspace_mode, created_at, updated_at FROM projects
 			WHERE user_id = %s AND agent_id = %s AND project_id = %s`,
 			d.ph(1), d.ph(2), d.ph(3)),
 		userID, agentID, projectID)
 	p := ProjectRecord{UserID: userID, AgentID: agentID, ID: projectID}
-	if err := row.Scan(&p.Name, &p.Description, &p.CreatedAt, &p.UpdatedAt); err != nil {
+	if err := row.Scan(&p.Name, &p.Description, &p.WorkspaceMode, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		return nil, scanErr(err)
+	}
+	if p.WorkspaceMode == "" {
+		p.WorkspaceMode = ProjectWorkspaceModeIsolatedSessions
 	}
 	return &p, nil
 }
@@ -4572,22 +4603,30 @@ func (d *DBStore) SaveProject(ctx context.Context, p *ProjectRecord) error {
 	if p.UserID == "" || p.AgentID == "" || p.ID == "" {
 		return errors.New("store: SaveProject requires user_id, agent_id, project_id")
 	}
+	mode := p.WorkspaceMode
+	if mode == "" {
+		mode = ProjectWorkspaceModeIsolatedSessions
+	}
 	now := time.Now().UTC()
+	// workspace_mode is set once on insert and never overwritten by the
+	// conflict path — the mode is immutable after creation, so a
+	// name/description edit must not silently flip an existing project's
+	// layout.
 	if d.dialect == "postgres" {
 		_, err := d.db.ExecContext(ctx,
-			`INSERT INTO projects (user_id, agent_id, project_id, name, description, created_at, updated_at)
-				VALUES ($1, $2, $3, $4, $5, $6, $6)
+			`INSERT INTO projects (user_id, agent_id, project_id, name, description, workspace_mode, created_at, updated_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
 				ON CONFLICT (user_id, agent_id, project_id) DO UPDATE
-				SET name=$4, description=$5, updated_at=$6`,
-			p.UserID, p.AgentID, p.ID, p.Name, p.Description, now)
+				SET name=$4, description=$5, updated_at=$7`,
+			p.UserID, p.AgentID, p.ID, p.Name, p.Description, mode, now)
 		return err
 	}
 	_, err := d.db.ExecContext(ctx,
-		`INSERT INTO projects (user_id, agent_id, project_id, name, description, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO projects (user_id, agent_id, project_id, name, description, workspace_mode, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (user_id, agent_id, project_id) DO UPDATE SET
 			  name=excluded.name, description=excluded.description, updated_at=excluded.updated_at`,
-		p.UserID, p.AgentID, p.ID, p.Name, p.Description, now, now)
+		p.UserID, p.AgentID, p.ID, p.Name, p.Description, mode, now, now)
 	return err
 }
 

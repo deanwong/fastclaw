@@ -273,16 +273,7 @@ func (p *DockerExecutorPool) Get(ctx context.Context, agentID, projectID, sessio
 	if ex, ok := p.executors[key]; ok {
 		p.mu.Unlock()
 		if p.runtime != nil {
-			view := workspace2.ViewRef{Kind: workspace2.ViewKindAgentTree, AgentID: agentID, ProjectID: projectID, SessionID: sessionID}
-			switch {
-			case projectID != "" && sessionID != "":
-				view.Kind = workspace2.ViewKindProjectTree
-			case sessionID != "":
-				view.Kind = workspace2.ViewKindSession
-			case projectID != "":
-				view.Kind = workspace2.ViewKindProjectTree
-			}
-			if err := p.runtime.reconcileIfStale(ctx, view); err != nil {
+			if err := p.runtime.reconcileIfStale(ctx, poolViewRef(ctx, agentID, projectID, sessionID)); err != nil {
 				return nil, fmt.Errorf("reconcile docker runtime: %w", err)
 			}
 		}
@@ -297,16 +288,7 @@ func (p *DockerExecutorPool) Get(ctx context.Context, agentID, projectID, sessio
 	if ex, ok := p.executors[key]; ok {
 		p.mu.Unlock()
 		if p.runtime != nil {
-			view := workspace2.ViewRef{Kind: workspace2.ViewKindAgentTree, AgentID: agentID, ProjectID: projectID, SessionID: sessionID}
-			switch {
-			case projectID != "" && sessionID != "":
-				view.Kind = workspace2.ViewKindProjectTree
-			case sessionID != "":
-				view.Kind = workspace2.ViewKindSession
-			case projectID != "":
-				view.Kind = workspace2.ViewKindProjectTree
-			}
-			if err := p.runtime.reconcileIfStale(ctx, view); err != nil {
+			if err := p.runtime.reconcileIfStale(ctx, poolViewRef(ctx, agentID, projectID, sessionID)); err != nil {
 				return nil, fmt.Errorf("reconcile docker runtime: %w", err)
 			}
 		}
@@ -317,48 +299,42 @@ func (p *DockerExecutorPool) Get(ctx context.Context, agentID, projectID, sessio
 	// Bind-mount layout. Project chats mount the materialized project
 	// root (so siblings show up under /workspace) and cwd into their
 	// own subdir, so relative writes default to the chat's files but
-	// reads/walks see the whole project. Mirrors the workspace
-	// materializer's project/session view semantics:
+	// reads/walks see the whole project. The view is mode-aware
+	// (poolViewRef): in isolated_sessions a project session keeps its
+	// private subdir; in shared mode it collapses onto the project root
+	// so every session reads and writes the same files. Mirrors the
+	// workspace resolver's view semantics:
 	//
-	//   pid="p", sid="s" → mount projects/p/, workdir /workspace/s/
-	//   pid="",  sid="s" → mount sessions/s/,  workdir /workspace
-	//   pid="p", sid=""  → mount projects/p/,  workdir /workspace
-	//   both empty       → mount agent root,   workdir /workspace
+	//   isolated pid="p", sid="s" → mount projects/p/, workdir /workspace/s/
+	//   shared   pid="p", sid="s" → mount projects/p/, workdir /workspace
+	//   pid="",  sid="s"          → mount sessions/s/,  workdir /workspace
+	//   pid="p", sid=""           → mount projects/p/,  workdir /workspace
+	//   both empty                → mount agent root,   workdir /workspace
 	//
-	// Per-chat per-container — even within the same project — so
-	// concurrent chats don't share shell state. The shared part is the
-	// FS mount, not the container.
+	// Per-chat per-container — even within the same project, even in
+	// shared mode — so concurrent chats don't share shell state. The
+	// shared part is the FS mount, not the container.
 	if p.workspace == nil {
 		return nil, errors.New("docker sandbox requires workspace runtime")
 	}
 	workspace := ""
 	var workdir string
-	view := workspace2.ViewRef{Kind: workspace2.ViewKindAgentTree, AgentID: agentID, ProjectID: projectID, SessionID: sessionID}
-	switch {
-	case projectID != "" && sessionID != "":
-		view.Kind = workspace2.ViewKindProjectTree
-	case sessionID != "":
-		view.Kind = workspace2.ViewKindSession
-	}
+	view := poolViewRef(ctx, agentID, projectID, sessionID)
 	root, revision, err := p.runtime.prepareRuntime(ctx, view)
 	if err != nil {
 		return nil, fmt.Errorf("prepare docker runtime: %w", err)
 	}
 	workspace = root
+	// A per-session subdir only exists when the resolved view kept the
+	// session scope (isolated project session). Shared mode drops the
+	// SessionID, so the cwd stays at the mount root.
 	runtimeWorkdir := ""
-	if projectID != "" && sessionID != "" {
+	if view.Kind == workspace2.ViewKindProjectTree && view.SessionID != "" {
 		runtimeWorkdir, err = p.runtime.runtimeWorkdir(ctx, view)
 		if err != nil {
 			return nil, fmt.Errorf("resolve docker runtime workdir: %w", err)
 		}
-	}
-	switch {
-	case projectID != "" && sessionID != "":
 		workdir = "/workspace/" + runtimeWorkdir
-	case projectID != "":
-	case sessionID != "":
-	}
-	if projectID != "" && sessionID != "" {
 		if err := os.MkdirAll(filepath.Join(workspace, runtimeWorkdir), 0o755); err != nil {
 			return nil, fmt.Errorf("create chat workspace subdir: %w", err)
 		}

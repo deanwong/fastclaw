@@ -7,6 +7,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/fastclaw-ai/fastclaw/internal/store"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
@@ -16,9 +17,47 @@ type workspaceFileItem struct {
 	LogicalPath string
 	DisplayName string
 	ScopeKind   string
-	Size        int64
-	ContentType string
-	ModTime     int64
+	// WorkspaceSection is the mode-aware display bucket the frontend
+	// groups by, so it never has to reverse-engineer "shared vs. this
+	// session" from the raw path (which used to surface a bare
+	// sessionID folder). Derived from ScopeKind + the project's mode.
+	WorkspaceSection string
+	Size             int64
+	ContentType      string
+	ModTime          int64
+}
+
+// Display buckets returned to the frontend. See workspaceFileItem.WorkspaceSection.
+const (
+	workspaceSectionProjectShared    = "project_shared"
+	workspaceSectionSessionPrivate   = "session_private"
+	workspaceSectionProjectWorkspace = "project_workspace"
+)
+
+// workspaceSectionForScope maps a file's storage scope + the project's
+// workspace mode to the display bucket the UI groups by.
+//
+//   - shared project: every file is one flat "Project workspace".
+//   - isolated project: project-root files are "Project shared", each
+//     session's private files are "This session" (session_private).
+//   - loose session (no project): session_private.
+//   - agent-root aggregate view: no section (empty) — the aggregate tree
+//     spans scopes and isn't grouped.
+func workspaceSectionForScope(scopeKind, mode string) string {
+	if mode == store.ProjectWorkspaceModeShared {
+		switch scopeKind {
+		case string(workspace.ScopeKindProjectRoot), string(workspace.ScopeKindProjectSession):
+			return workspaceSectionProjectWorkspace
+		}
+	}
+	switch scopeKind {
+	case string(workspace.ScopeKindProjectRoot):
+		return workspaceSectionProjectShared
+	case string(workspace.ScopeKindProjectSession), string(workspace.ScopeKindSession):
+		return workspaceSectionSessionPrivate
+	default:
+		return ""
+	}
 }
 
 func (s *Server) listWorkspaceFiles(ctx context.Context, userID string, view workspace.ViewRef) (int64, []workspaceFileItem, error) {
@@ -33,15 +72,68 @@ func (s *Server) listWorkspaceFiles(ctx context.Context, userID string, view wor
 		return 0, nil, err
 	}
 	revision, _ := s.currentWorkspaceRevision(ctx, view)
+	modeFor := s.workspaceModeResolver(ctx, userID, view)
 	out := make([]workspaceFileItem, 0, len(files))
 	for _, file := range files {
-		item := workspaceFileItemFromObject(view, file)
+		item := workspaceFileItemFromObject(view, file, modeFor(file.Path))
 		if item.Path == "" {
 			continue
 		}
 		out = append(out, item)
 	}
 	return revision, out, nil
+}
+
+// workspaceModeResolver returns a per-file mode lookup. For a single-project
+// view the mode is fixed; for the agent-tree aggregate (which spans projects)
+// the mode is resolved from each file's projects/<pid>/ prefix and cached, so
+// a shared project's files never get split onto a phantom session subdir while
+// an isolated project's still do.
+func (s *Server) workspaceModeResolver(ctx context.Context, userID string, view workspace.ViewRef) func(path string) string {
+	if view.Kind != workspace.ViewKindAgentTree {
+		mode := s.projectWorkspaceModeForView(ctx, userID, view)
+		return func(string) string { return mode }
+	}
+	cache := map[string]string{}
+	return func(p string) string {
+		rest, ok := strings.CutPrefix(strings.Trim(strings.TrimSpace(p), "/"), "projects/")
+		if !ok {
+			return ""
+		}
+		projectID, _, hasProjectPath := strings.Cut(rest, "/")
+		if !hasProjectPath || projectID == "" {
+			return ""
+		}
+		if mode, seen := cache[projectID]; seen {
+			return mode
+		}
+		mode := s.projectWorkspaceMode(ctx, userID, view.AgentID, projectID)
+		cache[projectID] = mode
+		return mode
+	}
+}
+
+// projectWorkspaceModeForView resolves the workspace mode for a view.
+// Returns "" for non-project views (loose session / agent aggregate),
+// where no mode-aware sectioning applies. A project whose row can't be
+// read falls back to the default so files still get a sensible section.
+func (s *Server) projectWorkspaceModeForView(ctx context.Context, userID string, view workspace.ViewRef) string {
+	return s.projectWorkspaceMode(ctx, userID, view.AgentID, view.ProjectID)
+}
+
+// projectWorkspaceMode resolves a project's workspace mode by id.
+// Returns "" when there's no project (loose session / agent aggregate).
+// A project whose row can't be read falls back to the default so
+// callers still get sensible mode-aware behavior.
+func (s *Server) projectWorkspaceMode(ctx context.Context, userID, agentID, projectID string) string {
+	if projectID == "" || s.dataStore == nil {
+		return ""
+	}
+	p, err := s.dataStore.GetProject(ctx, userID, agentID, projectID)
+	if err != nil || p == nil || p.WorkspaceMode == "" {
+		return store.ProjectWorkspaceModeIsolatedSessions
+	}
+	return p.WorkspaceMode
 }
 
 func (s *Server) currentWorkspaceRevision(ctx context.Context, view workspace.ViewRef) (int64, bool) {
@@ -55,79 +147,39 @@ func (s *Server) currentWorkspaceRevision(ctx context.Context, view workspace.Vi
 	return rev.Revision, true
 }
 
-func workspaceFileItemFromObject(view workspace.ViewRef, file workspace.ObjectInfo) workspaceFileItem {
+func workspaceFileItemFromObject(view workspace.ViewRef, file workspace.ObjectInfo, mode string) workspaceFileItem {
 	filePath := file.Path
-	logicalPath := logicalPathForWorkspaceObject(view, filePath)
+	logicalPath := logicalPathForWorkspaceObject(view, filePath, mode)
+	scopeKind := scopeKindForWorkspaceObject(view, filePath, mode)
 	return workspaceFileItem{
-		ID:          filePath,
-		Path:        filePath,
-		LogicalPath: logicalPath,
-		DisplayName: path.Base(logicalPath),
-		ScopeKind:   scopeKindForWorkspaceObject(view, filePath),
-		Size:        file.Size,
-		ContentType: file.ContentType,
-		ModTime:     file.ModTime.Unix(),
+		ID:               filePath,
+		Path:             filePath,
+		LogicalPath:      logicalPath,
+		DisplayName:      path.Base(logicalPath),
+		ScopeKind:        scopeKind,
+		WorkspaceSection: workspaceSectionForScope(scopeKind, mode),
+		Size:             file.Size,
+		ContentType:      file.ContentType,
+		ModTime:          file.ModTime.Unix(),
 	}
 }
 
 func workspaceFileItemResponse(file workspaceFileItem) map[string]any {
 	return map[string]any{
-		"id":          file.ID,
-		"path":        file.Path,
-		"logicalPath": file.LogicalPath,
-		"displayName": file.DisplayName,
-		"scopeKind":   file.ScopeKind,
-		"size":        file.Size,
-		"contentType": file.ContentType,
-		"modTime":     file.ModTime,
-		"updatedAt":   file.ModTime,
+		"id":               file.ID,
+		"path":             file.Path,
+		"logicalPath":      file.LogicalPath,
+		"displayName":      file.DisplayName,
+		"scopeKind":        file.ScopeKind,
+		"workspaceSection": file.WorkspaceSection,
+		"size":             file.Size,
+		"contentType":      file.ContentType,
+		"modTime":          file.ModTime,
+		"updatedAt":        file.ModTime,
 	}
 }
 
-type workspaceFileResolveCandidate struct {
-	view        workspace.ViewRef
-	logicalPath string
-}
-
-func workspaceFileResolveTargets(view workspace.ViewRef, p string) []workspaceFileResolveCandidate {
-	resolveView, logicalPath := view, p
-	if view.Kind == workspace.ViewKindAgentTree {
-		projectID, sessionID, path := workspaceScopeFromAggregatePath(p)
-		logicalPath = path
-		switch {
-		case projectID != "":
-			resolveView = workspace.ViewRef{
-				Kind:      workspace.ViewKindProjectTree,
-				AgentID:   view.AgentID,
-				ProjectID: projectID,
-				SessionID: sessionID,
-			}
-		case sessionID != "":
-			resolveView = workspace.ViewRef{Kind: workspace.ViewKindSession, AgentID: view.AgentID, SessionID: sessionID}
-		default:
-			resolveView = workspace.ViewRef{Kind: workspace.ViewKindAgentTree, AgentID: view.AgentID}
-		}
-	}
-	out := []workspaceFileResolveCandidate{{view: resolveView, logicalPath: logicalPath}}
-	if view.Kind == workspace.ViewKindAgentTree {
-		if rest, ok := strings.CutPrefix(strings.Trim(strings.TrimSpace(p), "/"), "projects/"); ok {
-			if projectID, afterProject, hasProjectPath := strings.Cut(rest, "/"); hasProjectPath {
-				if sessionID, path, hasSessionPath := strings.Cut(afterProject, "/"); hasSessionPath {
-					candidate := workspaceFileResolveCandidate{
-						view:        workspace.ViewRef{Kind: workspace.ViewKindProjectTree, AgentID: view.AgentID, ProjectID: projectID, SessionID: sessionID},
-						logicalPath: path,
-					}
-					if candidate != out[0] {
-						out = append([]workspaceFileResolveCandidate{candidate}, out...)
-					}
-				}
-			}
-		}
-	}
-	return out
-}
-
-func logicalPathForWorkspaceObject(view workspace.ViewRef, p string) string {
+func logicalPathForWorkspaceObject(view workspace.ViewRef, p, mode string) string {
 	p = strings.Trim(strings.TrimSpace(path.Clean("/"+p)), "/")
 	if view.Kind == workspace.ViewKindAgentTree {
 		if rest, ok := strings.CutPrefix(p, "sessions/"); ok {
@@ -142,6 +194,12 @@ func logicalPathForWorkspaceObject(view workspace.ViewRef, p string) string {
 			if !hasProjectPath {
 				return ""
 			}
+			// A shared project has no session subspace, so its files stay
+			// flat under the project root even if the first segment happens
+			// to look like an s-* session key.
+			if mode == store.ProjectWorkspaceModeShared {
+				return afterProject
+			}
 			if sid, logicalPath, hasSessionPath := strings.Cut(afterProject, "/"); hasSessionPath && workspace.IsSessionPathSegment(sid) {
 				return logicalPath
 			}
@@ -149,6 +207,10 @@ func logicalPathForWorkspaceObject(view workspace.ViewRef, p string) string {
 		}
 	}
 	if view.Kind == workspace.ViewKindProjectTree && view.SessionID == "" {
+		// Shared project: never peel off an s-* prefix as a session dir.
+		if mode == store.ProjectWorkspaceModeShared {
+			return p
+		}
 		if sid, logicalPath, hasSessionPath := strings.Cut(p, "/"); hasSessionPath && workspace.IsSessionPathSegment(sid) {
 			return logicalPath
 		}
@@ -161,7 +223,7 @@ func logicalPathForWorkspaceObject(view workspace.ViewRef, p string) string {
 	return p
 }
 
-func scopeKindForWorkspaceObject(view workspace.ViewRef, p string) string {
+func scopeKindForWorkspaceObject(view workspace.ViewRef, p, mode string) string {
 	switch view.Kind {
 	case workspace.ViewKindSession:
 		return string(workspace.ScopeKindSession)
@@ -170,6 +232,10 @@ func scopeKindForWorkspaceObject(view workspace.ViewRef, p string) string {
 			if strings.HasPrefix(p, view.SessionID+"/") {
 				return string(workspace.ScopeKindProjectSession)
 			}
+			return string(workspace.ScopeKindProjectRoot)
+		}
+		// Shared project: every file lives at the project root.
+		if mode == store.ProjectWorkspaceModeShared {
 			return string(workspace.ScopeKindProjectRoot)
 		}
 		if first, _, ok := strings.Cut(p, "/"); ok && workspace.IsSessionPathSegment(first) {
@@ -183,6 +249,11 @@ func scopeKindForWorkspaceObject(view workspace.ViewRef, p string) string {
 		if rest, ok := strings.CutPrefix(p, "projects/"); ok {
 			_, afterProject, hasProjectPath := strings.Cut(rest, "/")
 			if !hasProjectPath {
+				return string(workspace.ScopeKindProjectRoot)
+			}
+			// Shared project: no session subspace, so every file is
+			// project-root even if a directory is named like a session key.
+			if mode == store.ProjectWorkspaceModeShared {
 				return string(workspace.ScopeKindProjectRoot)
 			}
 			if sid, _, hasSessionPath := strings.Cut(afterProject, "/"); hasSessionPath && workspace.IsSessionPathSegment(sid) {
@@ -205,7 +276,8 @@ func (s *Server) openWorkspaceFile(ctx context.Context, userID string, view work
 	if err != nil {
 		return nil, "", err
 	}
-	return rc, path.Base(logicalPathForWorkspaceObject(view, p)), nil
+	mode := s.workspaceModeResolver(ctx, userID, view)(p)
+	return rc, path.Base(logicalPathForWorkspaceObject(view, p, mode)), nil
 }
 
 func (s *Server) restoreArchivedWorkspaceView(ctx context.Context, userID string, view workspace.ViewRef) error {
@@ -227,9 +299,10 @@ func (s *Server) openUniqueAgentTreeLogicalFile(ctx context.Context, userID stri
 	if err != nil {
 		return nil, "", err
 	}
+	modeFor := s.workspaceModeResolver(ctx, userID, view)
 	var match string
 	for _, file := range files {
-		if logicalPathForWorkspaceObject(view, file.Path) != logicalPath {
+		if logicalPathForWorkspaceObject(view, file.Path, modeFor(file.Path)) != logicalPath {
 			continue
 		}
 		if match != "" && match != file.Path {

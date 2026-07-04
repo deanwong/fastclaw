@@ -14,9 +14,65 @@ import (
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
+	"github.com/fastclaw-ai/fastclaw/internal/store"
 	"github.com/fastclaw-ai/fastclaw/internal/users"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
+
+func TestLogicalPathAndScopeAreModeAware(t *testing.T) {
+	const session = "s-abc"
+	cases := []struct {
+		name        string
+		view        workspace.ViewRef
+		path        string
+		mode        string
+		wantLogical string
+		wantScope   workspace.ScopeKind
+	}{
+		{
+			name:        "isolated project tree peels session prefix",
+			view:        workspace.ViewRef{Kind: workspace.ViewKindProjectTree, AgentID: "agt", ProjectID: "p1"},
+			path:        session + "/note.txt",
+			mode:        store.ProjectWorkspaceModeIsolatedSessions,
+			wantLogical: "note.txt",
+			wantScope:   workspace.ScopeKindProjectSession,
+		},
+		{
+			name:        "shared project tree keeps session-like dir flat",
+			view:        workspace.ViewRef{Kind: workspace.ViewKindProjectTree, AgentID: "agt", ProjectID: "p1"},
+			path:        session + "/note.txt",
+			mode:        store.ProjectWorkspaceModeShared,
+			wantLogical: session + "/note.txt",
+			wantScope:   workspace.ScopeKindProjectRoot,
+		},
+		{
+			name:        "agent tree isolated project splits session subdir",
+			view:        workspace.ViewRef{Kind: workspace.ViewKindAgentTree, AgentID: "agt"},
+			path:        "projects/p1/" + session + "/note.txt",
+			mode:        store.ProjectWorkspaceModeIsolatedSessions,
+			wantLogical: "note.txt",
+			wantScope:   workspace.ScopeKindProjectSession,
+		},
+		{
+			name:        "agent tree shared project stays project-root",
+			view:        workspace.ViewRef{Kind: workspace.ViewKindAgentTree, AgentID: "agt"},
+			path:        "projects/p1/" + session + "/note.txt",
+			mode:        store.ProjectWorkspaceModeShared,
+			wantLogical: session + "/note.txt",
+			wantScope:   workspace.ScopeKindProjectRoot,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := logicalPathForWorkspaceObject(tc.view, tc.path, tc.mode); got != tc.wantLogical {
+				t.Errorf("logicalPath = %q, want %q", got, tc.wantLogical)
+			}
+			if got := scopeKindForWorkspaceObject(tc.view, tc.path, tc.mode); got != string(tc.wantScope) {
+				t.Errorf("scopeKind = %q, want %q", got, tc.wantScope)
+			}
+		})
+	}
+}
 
 func TestAgentFileHandlersUseStoreWithoutFileService(t *testing.T) {
 	ctx := context.Background()

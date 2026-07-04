@@ -45,8 +45,9 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
   ChevronRightIcon,
-  FolderIcon,
   FolderOpenIcon,
+  FolderLockIcon,
+  UsersIcon,
   MoreHorizontalIcon,
   PencilIcon,
   PlusIcon,
@@ -58,6 +59,7 @@ import {
   moveChatSessionToProject,
   updateProject,
   type ProjectEntry,
+  type ProjectWorkspaceMode,
 } from "@/lib/api";
 import {
   CHAT_DRAG_MIME,
@@ -516,8 +518,19 @@ function ProjectRow({
               ? "bg-primary/10 text-primary ring-primary/20"
               : "bg-sidebar-accent text-sidebar-foreground/70 ring-sidebar-border")
           }
+          title={
+            project.workspaceMode === "shared"
+              ? t("nav.projectModeSharedLabel")
+              : t("nav.projectModeIsolatedLabel")
+          }
         >
-          {open ? <FolderOpenIcon /> : <FolderIcon />}
+          {project.workspaceMode === "shared" ? (
+            <UsersIcon />
+          ) : open ? (
+            <FolderOpenIcon />
+          ) : (
+            <FolderLockIcon />
+          )}
         </span>
         <span className="min-w-0 flex-1 truncate">{project.name}</span>
         <span className="ml-1 shrink-0 rounded-md bg-sidebar-accent/60 px-1.5 py-0.5 text-[10px] font-medium leading-none text-sidebar-foreground/60">
@@ -594,12 +607,14 @@ function CreateProjectDialog({
   const { t } = useLocale();
   const [name, setName] = React.useState("");
   const [description, setDescription] = React.useState("");
+  const [mode, setMode] = React.useState<ProjectWorkspaceMode>("isolated_sessions");
   const [saving, setSaving] = React.useState(false);
 
   React.useEffect(() => {
     if (open) {
       setName("");
       setDescription("");
+      setMode("isolated_sessions");
     }
   }, [open]);
 
@@ -611,6 +626,7 @@ function CreateProjectDialog({
       const res = await createProject(agentId, {
         name: n,
         description: description.trim() || undefined,
+        workspaceMode: mode,
       });
       if ("error" in res && res.error) return;
       onCreated();
@@ -650,6 +666,57 @@ function CreateProjectDialog({
               placeholder={t("nav.projectDescriptionPlaceholder")}
               rows={3}
             />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium">
+              {t("nav.projectModeLabel")}
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  {
+                    value: "isolated_sessions" as const,
+                    Icon: FolderLockIcon,
+                    label: t("nav.projectModeIsolatedLabel"),
+                    hint: t("nav.projectModeIsolatedHint"),
+                  },
+                  {
+                    value: "shared" as const,
+                    Icon: UsersIcon,
+                    label: t("nav.projectModeSharedLabel"),
+                    hint: t("nav.projectModeSharedHint"),
+                  },
+                ]
+              ).map(({ value, Icon, label, hint }) => {
+                const selected = mode === value;
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => setMode(value)}
+                    aria-pressed={selected}
+                    className={
+                      "flex flex-col gap-1 rounded-lg border p-3 text-left transition-colors " +
+                      (selected
+                        ? "border-primary bg-primary/5 ring-1 ring-primary/20"
+                        : "border-border hover:bg-muted/40")
+                    }
+                  >
+                    <span className="flex items-center gap-1.5 text-xs font-medium">
+                      <Icon
+                        className={
+                          "size-3.5 " + (selected ? "text-primary" : "text-muted-foreground")
+                        }
+                      />
+                      {label}
+                    </span>
+                    <span className="text-[11px] leading-snug text-muted-foreground">
+                      {hint}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
         <DialogFooter>

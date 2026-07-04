@@ -110,6 +110,30 @@ func (r *Registry) projectIDFor(ctx context.Context) string {
 	return ""
 }
 
+func (r *Registry) workspaceModeFor(ctx context.Context) string {
+	if ts := r.turnState(ctx); ts != nil {
+		return ts.WorkspaceMode
+	}
+	return ""
+}
+
+// workspaceStoreScope resolves the (projectID, sessionID) a workspace-store
+// call should key under, honoring the project's workspace mode and the
+// /workspace mount-root path convention that exec/docker already use. An
+// absolute /workspace/... path targets the project-shared root; a bare
+// relative path targets the resolved WriteScope — session-private in
+// isolated mode, project root in shared mode. Loose chats (no project) are
+// unaffected: ResolveWorkspace keeps the session scope and the pid guard
+// prevents dropping the session id.
+func (r *Registry) workspaceStoreScope(ctx context.Context, path string) (string, string) {
+	scope := workspace.ResolveWorkspace(r.agentID, r.projectIDFor(ctx), r.sessionIDFor(ctx), r.workspaceModeFor(ctx)).WriteScope
+	pid, sid := scope.ProjectID, scope.SessionID
+	if pid != "" && isMountRootAnchored(path) {
+		sid = ""
+	}
+	return pid, sid
+}
+
 func (r *Registry) messageChannelFor(ctx context.Context) string {
 	if ts := r.turnState(ctx); ts != nil {
 		return ts.MessageChannel
@@ -205,6 +229,7 @@ type TurnState struct {
 	SessionID          string
 	RequestID          string
 	ProjectID          string
+	WorkspaceMode      string
 	AgentID            string
 	MessageChannel     string
 	MessageChatID      string

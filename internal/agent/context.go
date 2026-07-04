@@ -178,6 +178,13 @@ type ContextBuilder struct {
 	thinking       string // off, low, medium, high, adaptive
 	sandboxEnabled bool
 	sandboxBackend string
+	// isolatedProjectSession is true only for a turn inside a project
+	// whose workspace mode keeps per-session files private (the default,
+	// isolated_sessions). It is the only case where a relative path and
+	// the project-shared root diverge, so it gates the shared-write path
+	// hint in the runtime-info prompt block. Loose chats and shared-mode
+	// projects leave it false (no hint — there is no distinction to draw).
+	isolatedProjectSession bool
 	// promptMode selects how heavily the framework system prompt
 	// participates in the assembled prompt. Empty defaults to
 	// config.PromptModeAgent for backward compatibility. Chatbot and
@@ -245,6 +252,20 @@ func (cb *ContextBuilder) WithWorkspace(p string) *ContextBuilder {
 	}
 	out := *cb
 	out.workspace = p
+	return &out
+}
+
+// WithWorkspaceScope returns a shallow copy tagged with whether this turn
+// runs inside an isolated-mode project session. Chained after WithWorkspace
+// at turn start so the runtime-info block can add the shared-write path
+// hint only where a relative path and the project-shared root actually
+// diverge (see isolatedProjectSession).
+func (cb *ContextBuilder) WithWorkspaceScope(isolatedProjectSession bool) *ContextBuilder {
+	if cb == nil {
+		return nil
+	}
+	out := *cb
+	out.isolatedProjectSession = isolatedProjectSession
 	return &out
 }
 
@@ -466,6 +487,9 @@ identity files.
 		var workdir, homeDesc string
 		if cb.sandboxEnabled {
 			workdir = "/workspace"
+			if cb.isolatedProjectSession {
+				workdir = "/workspace (this chat's private working area inside the project)"
+			}
 			homeDesc = "/workspace (identity files like SOUL.md / IDENTITY.md are managed by the runtime, not the sandbox FS — call write_file with a bare filename, never path it)"
 		} else {
 			workdir = cb.workspace
@@ -555,6 +579,14 @@ USER.md, which grow over time and would lose context if rewritten in full.`,
 			dateLine, fastclawLine,
 			runtime.GOOS, runtime.GOARCH, workdir, homeDesc)
 		parts = append(parts, runtimeInfo)
+
+		// Shared-write hint — only in an isolated-mode project session,
+		// the sole case where a relative path (this chat's private area)
+		// and the project-shared root diverge. Mirrors the store route's
+		// /workspace mount-root convention (see Registry.workspaceStoreScope).
+		if cb.isolatedProjectSession {
+			parts = append(parts, `Project file sharing: this chat lives inside a project that keeps each chat's files private. A relative path (e.g. `+"`report.md`"+`) saves into THIS chat's private area, invisible to other chats in the project. To add a file to the project's SHARED area — visible to every chat in the project — write it under the project root with an absolute path, e.g. `+"`/workspace/shared.md`"+`. Reading and listing already span both areas, so a bare filename finds shared files too.`)
+		}
 	}
 
 	// Confidentiality boundary. Belt-and-suspenders for the tool-layer
