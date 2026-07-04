@@ -709,7 +709,7 @@ export function ChatScreen() {
             percent: progress.percent,
             fileCount: filesToUpload.length,
           });
-        });
+        }, projectIdHint || undefined);
         if (uploaded.length !== filesToUpload.length) {
           throw new Error(`uploaded ${uploaded.length} of ${filesToUpload.length} files`);
         }

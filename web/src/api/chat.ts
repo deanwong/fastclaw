@@ -356,13 +356,15 @@ export async function uploadAgentFiles(
   sessionId: string,
   files: File[],
   onProgress?: (progress: UploadProgress) => void,
+  projectId?: string,
 ): Promise<UploadedFile[]> {
   const fd = new FormData();
   for (const f of files) fd.append("file", f, f.name);
-  const qs = sessionId
-    ? `?sessionId=${encodeURIComponent(sessionId)}`
-    : "";
-  let path = `/api/agents/${encodeURIComponent(agentId)}/files${qs}`;
+  const params = new URLSearchParams();
+  if (sessionId) params.set("sessionId", sessionId);
+  if (projectId) params.set("projectId", projectId);
+  const qs = params.toString();
+  let path = `/api/agents/${encodeURIComponent(agentId)}/files${qs ? "?" + qs : ""}`;
   if (typeof window !== "undefined") {
     const pageActAs = new URLSearchParams(window.location.search).get("actAs");
     if (pageActAs && !/[?&]actAs=/.test(path)) {

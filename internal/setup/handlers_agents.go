@@ -1447,8 +1447,22 @@ func (s *Server) handleAgentFileUpload(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"error": "sessionId required"})
 		return
 	}
+	// Prefer an explicit projectId from the caller. A project chat's
+	// first upload can arrive before SaveSession runs, so the session
+	// row has no project_id yet and reverse-lookup would miss — landing
+	// the file in sessions/<sid>/ instead of projects/<pid>/<sid>/.
+	// The explicit hint is authorized via GetProject (keyed by
+	// user_id+agent_id), so a caller can't target another user's
+	// project. Fall back to the session row only when no hint is given.
 	projectID := ""
-	if s.callerOwnsAgent(r, id) || s.workspaceSessionScope(r.Context(), id, sessionKey) != "" {
+	if rawProject := r.URL.Query().Get("projectId"); rawProject != "" {
+		if s.dataStore != nil {
+			if p, err := s.dataStore.GetProject(r.Context(), s.effectiveUserID(r), id, rawProject); err == nil && p != nil {
+				projectID = rawProject
+			}
+		}
+	}
+	if projectID == "" && (s.callerOwnsAgent(r, id) || s.workspaceSessionScope(r.Context(), id, sessionKey) != "") {
 		projectID = s.resolveSessionProject(r.Context(), r, id, sessionKey)
 	}
 	scope := workspaceScopeForUpload(id, projectID, sessionID)
