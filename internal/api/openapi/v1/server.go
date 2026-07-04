@@ -20,16 +20,19 @@ import (
 )
 
 const subjectWorkcodeHeader = "x-subject-workcode"
+const subjectUserIDHeader = "x-subject-user-id"
 
 type Server struct {
-	store            store.Store
-	workspace        workspace.Store
-	subjects         *enterpriseauth.UserResolver
-	allowAgentDelete bool
+	store              store.Store
+	workspace          workspace.Store
+	subjects           *enterpriseauth.UserResolver
+	allowAgentDelete   bool
+	allowSubjectUserID bool
 }
 
 type Options struct {
-	AllowAgentDelete bool
+	AllowAgentDelete   bool
+	AllowSubjectUserID bool
 }
 
 func New(st store.Store, ws workspace.Store, opts Options) *Server {
@@ -37,7 +40,13 @@ func New(st store.Store, ws workspace.Store, opts Options) *Server {
 	if st != nil {
 		subjects, _ = enterpriseauth.NewUserResolver(st)
 	}
-	return &Server{store: st, workspace: ws, subjects: subjects, allowAgentDelete: opts.AllowAgentDelete}
+	return &Server{
+		store:              st,
+		workspace:          ws,
+		subjects:           subjects,
+		allowAgentDelete:   opts.AllowAgentDelete,
+		allowSubjectUserID: opts.AllowSubjectUserID,
+	}
 }
 
 func (s *Server) RegisterRoutes(mux *http.ServeMux, wrap func(http.HandlerFunc) http.HandlerFunc) {
@@ -87,6 +96,24 @@ func subjectFromContext(ctx context.Context) (Subject, bool) {
 
 func (s *Server) resolveSubject(w http.ResponseWriter, r *http.Request) (Subject, bool) {
 	workcode := strings.TrimSpace(r.Header.Get(subjectWorkcodeHeader))
+	if workcode != "" {
+		return s.resolveSubjectWorkcode(w, r, workcode)
+	}
+	if s.allowSubjectUserID {
+		userID := strings.TrimSpace(r.Header.Get(subjectUserIDHeader))
+		if userID != "" {
+			return s.resolveSubjectUserID(w, r, userID)
+		}
+	}
+	if s.allowSubjectUserID {
+		writeError(w, http.StatusBadRequest, "subject workcode or user id is required", "invalid_request_error", "subject_required")
+		return Subject{}, false
+	}
+	writeError(w, http.StatusBadRequest, "subject workcode is required", "invalid_request_error", "subject_required")
+	return Subject{}, false
+}
+
+func (s *Server) resolveSubjectWorkcode(w http.ResponseWriter, r *http.Request, workcode string) (Subject, bool) {
 	if workcode == "" {
 		writeError(w, http.StatusBadRequest, "subject workcode is required", "invalid_request_error", "subject_required")
 		return Subject{}, false
@@ -105,6 +132,23 @@ func (s *Server) resolveSubject(w http.ResponseWriter, r *http.Request) (Subject
 		return Subject{}, false
 	}
 	return Subject{UserID: acct.ID, ExternalType: "workcode", ExternalID: workcode, Provider: users.AuthSourceCorpGateway}, true
+}
+
+func (s *Server) resolveSubjectUserID(w http.ResponseWriter, r *http.Request, userID string) (Subject, bool) {
+	if userID == "" {
+		writeError(w, http.StatusBadRequest, "subject user id is required", "invalid_request_error", "subject_required")
+		return Subject{}, false
+	}
+	if s.store == nil {
+		writeError(w, http.StatusInternalServerError, "subject resolver not configured", "server_error", "subject_resolver_not_configured")
+		return Subject{}, false
+	}
+	rec, err := s.store.GetUser(r.Context(), userID)
+	if err != nil || rec == nil || rec.Status != users.StatusActive {
+		writeError(w, http.StatusNotFound, "subject user not found", "not_found_error", "subject_not_found")
+		return Subject{}, false
+	}
+	return Subject{UserID: rec.ID, ExternalType: "user_id", ExternalID: rec.ID}, true
 }
 
 func (s *Server) requireStore(w http.ResponseWriter) bool {

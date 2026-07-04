@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -183,9 +184,15 @@ func (s *Server) SetWorkspace(ws *workspace.WorkspaceRuntime) {
 
 func (s *Server) newOpenAPIServer() *openapi.Server {
 	return openapi.NewServer(openapi.Deps{
-		Store:          s.dataStore,
-		WorkspaceStore: s.workspaceStore,
+		Store:              s.dataStore,
+		WorkspaceStore:     s.workspaceStore,
+		AllowSubjectUserID: allowOpenAPISubjectUserID(),
 	})
+}
+
+func allowOpenAPISubjectUserID() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("FASTCLAW_OPENAPI_ALLOW_SUBJECT_USER_ID")))
+	return v == "1" || v == "true" || v == "yes"
 }
 
 // SetUsageMeter installs the per-tenant resource counter.

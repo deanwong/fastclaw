@@ -172,6 +172,60 @@ func TestSubjectWorkcodeRequiredAndResolved(t *testing.T) {
 	}
 }
 
+func TestSubjectUserIDResolverIsInternalOptIn(t *testing.T) {
+	db := openTestDB(t)
+	if err := db.CreateUser(context.Background(), &store.UserRecord{
+		ID:       "u-subject",
+		Username: "subject",
+		Email:    "subject@example.com",
+		Role:     users.RoleAppUser,
+		Status:   users.StatusActive,
+	}); err != nil {
+		t.Fatalf("CreateUser active: %v", err)
+	}
+	if err := db.CreateUser(context.Background(), &store.UserRecord{
+		ID:       "u-disabled",
+		Username: "disabled",
+		Email:    "disabled@example.com",
+		Role:     users.RoleAppUser,
+		Status:   users.StatusDisabled,
+	}); err != nil {
+		t.Fatalf("CreateUser disabled: %v", err)
+	}
+
+	req := requestWithIdentity(t, http.MethodGet, "/v1/agents/agt/sessions", nil, adminIdentity())
+	req.Header.Set(subjectUserIDHeader, "u-subject")
+	rr := httptest.NewRecorder()
+	if _, ok := New(db, nil, Options{}).resolveSubject(rr, req); ok {
+		t.Fatal("resolveSubject accepted user id without opt-in")
+	}
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("default status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+
+	srv := New(db, nil, Options{AllowSubjectUserID: true})
+	req = requestWithIdentity(t, http.MethodGet, "/v1/agents/agt/sessions", nil, adminIdentity())
+	req.Header.Set(subjectUserIDHeader, "u-subject")
+	rr = httptest.NewRecorder()
+	subj, ok := srv.resolveSubject(rr, req)
+	if !ok {
+		t.Fatalf("resolveSubject failed with opt-in: status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	if subj.UserID != "u-subject" || subj.ExternalType != "user_id" || subj.ExternalID != "u-subject" {
+		t.Fatalf("subject = %+v", subj)
+	}
+
+	req = requestWithIdentity(t, http.MethodGet, "/v1/agents/agt/sessions", nil, adminIdentity())
+	req.Header.Set(subjectUserIDHeader, "u-disabled")
+	rr = httptest.NewRecorder()
+	if _, ok := srv.resolveSubject(rr, req); ok {
+		t.Fatal("resolveSubject accepted disabled user")
+	}
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("disabled status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+}
+
 func TestListMessagesUsesSeqCursor(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
