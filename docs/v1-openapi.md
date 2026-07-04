@@ -1,0 +1,530 @@
+# V1 OpenAPI 调用方接入文档
+
+本文面向外部系统调用方，描述 `/v1` 下可调用接口的请求头、请求参数、响应格式和错误格式。
+
+## 1. 基础约定
+
+### 1.1 Base Path
+
+所有 HTTP 接口都以 `/v1` 为前缀。
+
+### 1.2 认证
+
+所有接口都需要 API Key：
+
+```http
+Authorization: Bearer <api-key>
+```
+
+管理类接口要求 `type=admin` 的 API Key。`type=agent` API Key 主要用于 chat 调用，并会按绑定 agent 做访问限制。
+
+### 1.3 目标用户标识
+
+涉及“某个用户的数据”的接口，不要求调用方传系统用户 ID，而是传业务侧工号：
+
+```http
+x-subject-workcode: W001
+```
+
+服务端会根据该工号定位目标用户。如果工号未同步到本系统，接口返回 `404 subject_not_found`。
+
+需要 `x-subject-workcode` 的接口包括：
+
+- `GET /v1/agents/{agent_id}/sessions`
+- `PATCH /v1/agents/{agent_id}/sessions/{session_id}`
+- `DELETE /v1/agents/{agent_id}/sessions/{session_id}`
+- `GET /v1/agents/{agent_id}/sessions/{session_id}/messages`
+- `GET/PUT/DELETE /v1/agents/{agent_id}/markdown/USER.md`
+- `GET/PUT/DELETE /v1/agents/{agent_id}/markdown/MEMORY.md`
+`SOUL.md` 等 agent 级 markdown 文件不需要目标用户头。
+
+### 1.4 错误格式
+
+错误统一返回 OpenAI 风格 envelope：
+
+```json
+{
+  "error": {
+    "message": "subject workcode is required",
+    "type": "invalid_request_error",
+    "code": "subject_required"
+  }
+}
+```
+
+常见错误码：
+
+- `admin_api_key_required`：需要 admin API Key
+- `subject_required`：缺少 `x-subject-workcode`
+- `subject_not_found`：工号没有映射到可用用户
+- `agent_not_found`：agent 不存在或调用方无权访问
+- `session_not_found`：会话不存在或不属于目标用户
+- `filename_not_allowed`：markdown 文件名不在允许列表内
+
+## 2. Chat Completions
+
+### POST /v1/chat/completions
+
+OpenAI Chat Completions 兼容入口，底层由 agent runtime 执行。
+
+请求示例：
+
+```http
+POST /v1/chat/completions
+Authorization: Bearer <api-key>
+x-fastclaw-agent-id: agt_xxx
+x-fastclaw-session-key: session_abc
+Content-Type: application/json
+```
+
+```json
+{
+  "model": "gpt-4o",
+  "messages": [
+    { "role": "user", "content": "你好" }
+  ],
+  "stream": false,
+  "user": "external-user-123",
+  "params": {},
+  "images": [],
+  "attachments": []
+}
+```
+
+字段说明：
+
+- `messages` 必填；服务端以最后一条 `role="user"` 消息作为本轮输入。
+- `stream` 为 `true` 时返回 SSE。
+- `user` 可选；API Key 调用时用于绑定下游 app-user。
+- `agent_id` 可放在 body，也可用请求头 `x-fastclaw-agent-id`，body 优先。
+- `x-fastclaw-session-key` 可选；不传则服务端生成 `api-<timestamp>`。
+- `images` / `imageUrls` 用于视觉模型内联图片。
+- `attachments` 会写入 workspace，并在 prompt 中以 `/workspace/...` 引用。
+- `tools` / `tool_choice` 在协议层接收；工具执行由目标 agent 的工具配置决定。
+
+非流式响应示例：
+
+```json
+{
+  "id": "chatcmpl-123",
+  "object": "chat.completion",
+  "created": 1730000000,
+  "model": "gpt-4o",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "处理完成",
+        "tool_calls": [
+          {
+            "id": "call_1",
+            "type": "function",
+            "function": {
+              "name": "read_file",
+              "arguments": "{\"path\":\"SOUL.md\"}"
+            }
+          }
+        ],
+        "tool_outputs": [
+          {
+            "tool_call_id": "call_1",
+            "name": "read_file",
+            "content": "file content"
+          }
+        ]
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "total_tokens": 0
+  }
+}
+```
+
+说明：
+
+- `tool_calls` 是标准 OpenAI tool call 声明。
+- `tool_outputs` 是 FastClaw 扩展字段，表示服务端 agent 已执行工具后的结果。
+- `usage` 字段保留；不返回真实 token 统计时为 0。
+
+流式响应使用 SSE，终止帧为：
+
+```text
+data: [DONE]
+```
+
+工具调用会通过 `choices[].delta.tool_calls` 输出；服务端工具结果通过扩展字段 `choices[].delta.tool_outputs` 输出。
+
+## 3. Agent 管理
+
+Agent 管理接口要求 admin API Key。通过 `/v1` 创建的 agent 归属于当前 API Key；调用方不能传 `source`，响应中也不会返回 `source`。
+
+### GET /v1/agents
+
+列出当前 API Key 创建或拥有的 agent。
+
+```http
+GET /v1/agents?limit=50
+Authorization: Bearer <admin-key>
+```
+
+响应为 cursor 分页：
+
+```json
+{
+  "items": [
+    {
+      "id": "agt_xxx",
+      "name": "Sales Assistant",
+      "description": "Handles sales questions",
+      "model": "openai/gpt-4o",
+      "visibility": "private",
+      "is_public": false,
+      "created_at": 1730000000,
+      "updated_at": 1730000100,
+      "cursor": "opaque-cursor"
+    }
+  ],
+  "next_cursor": null
+}
+```
+
+说明：
+
+- `limit` 默认 50，最大 200。
+- 默认按 `created_at DESC, id DESC` 排序。
+
+### POST /v1/agents
+
+创建 agent。
+
+```http
+POST /v1/agents
+Authorization: Bearer <admin-key>
+Content-Type: application/json
+```
+
+```json
+{
+  "name": "Sales Assistant",
+  "description": "Handles sales questions",
+  "model": "openai/gpt-4o"
+}
+```
+
+响应：
+
+```json
+{
+  "agent": {
+    "id": "agt_xxx",
+    "name": "Sales Assistant",
+    "description": "Handles sales questions",
+    "model": "openai/gpt-4o",
+    "visibility": "private",
+    "is_public": false,
+    "created_at": 1730000000,
+    "updated_at": 1730000000
+  }
+}
+```
+
+### GET /v1/agents/{agent_id}
+
+查询单个 agent。
+
+```http
+GET /v1/agents/agt_xxx
+Authorization: Bearer <admin-key>
+```
+
+响应：
+
+```json
+{
+  "agent": {
+    "id": "agt_xxx",
+    "name": "Sales Assistant",
+    "description": "Handles sales questions",
+    "model": "openai/gpt-4o",
+    "visibility": "private",
+    "is_public": false,
+    "created_at": 1730000000,
+    "updated_at": 1730000100
+  }
+}
+```
+
+### PATCH /v1/agents/{agent_id}
+
+更新 agent 元数据。
+
+```json
+{
+  "name": "Sales Assistant v2",
+  "description": "Updated description",
+  "model": "openai/gpt-4.1",
+  "visibility": "private",
+  "is_public": false
+}
+```
+
+说明：
+
+- PATCH 语义：未传字段保持不变。
+- `source` 不允许更新。
+- markdown 内容不通过该接口更新。
+
+## 4. Session 管理
+
+Session 管理接口都需要：
+
+```http
+Authorization: Bearer <admin-key>
+x-subject-workcode: W001
+```
+
+Session 不提供单独创建接口。会话由 `POST /v1/chat/completions` 在聊天时创建。
+
+### GET /v1/agents/{agent_id}/sessions
+
+列出某个目标用户在某个 agent 下的会话。
+
+```http
+GET /v1/agents/agt_xxx/sessions?limit=50
+Authorization: Bearer <admin-key>
+x-subject-workcode: W001
+```
+
+响应为 cursor 分页：
+
+```json
+{
+  "items": [
+    {
+      "id": "session_abc",
+      "title": "Q3 report review",
+      "agent_id": "agt_xxx",
+      "subject": {
+        "user_id": "u_xxx",
+        "external_type": "workcode",
+        "external_id": "W001",
+        "provider": "corp_gateway"
+      },
+      "channel": "api",
+      "account_id": "",
+      "chat_id": "session_abc",
+      "project_id": "",
+      "message_count": 10,
+      "updated_at": 1730000300,
+      "cursor": "opaque-cursor"
+    }
+  ],
+  "next_cursor": null
+}
+```
+
+说明：
+
+- `limit` 默认 50，最大 200。
+- 默认按 `updated_at DESC, id DESC` 排序。
+
+### PATCH /v1/agents/{agent_id}/sessions/{session_id}
+
+重命名会话。
+
+```http
+PATCH /v1/agents/agt_xxx/sessions/session_abc
+Authorization: Bearer <admin-key>
+x-subject-workcode: W001
+Content-Type: application/json
+```
+
+```json
+{
+  "title": "Renamed session"
+}
+```
+
+响应：
+
+```json
+{
+  "session": {
+    "id": "session_abc",
+    "title": "Renamed session",
+    "agent_id": "agt_xxx",
+    "subject": {
+      "user_id": "u_xxx",
+      "external_type": "workcode",
+      "external_id": "W001",
+      "provider": "corp_gateway"
+    }
+  }
+}
+```
+
+### DELETE /v1/agents/{agent_id}/sessions/{session_id}
+
+删除会话。
+
+```http
+DELETE /v1/agents/agt_xxx/sessions/session_abc
+Authorization: Bearer <admin-key>
+x-subject-workcode: W001
+```
+
+响应：
+
+```json
+{
+  "deleted": true,
+  "id": "session_abc"
+}
+```
+
+## 5. Session 消息
+
+### GET /v1/agents/{agent_id}/sessions/{session_id}/messages
+
+读取会话内历史消息。
+
+```http
+GET /v1/agents/agt_xxx/sessions/session_abc/messages?limit=100
+Authorization: Bearer <admin-key>
+x-subject-workcode: W001
+```
+
+查询参数：
+
+- `limit`：默认 50，最大 200。
+- `cursor`：上一页返回的 cursor。
+- `order`：支持 `created_asc` 表示正序；其他值默认倒序。
+- `include_internal`：是否包含系统注入消息，默认 `false`。
+
+响应：
+
+```json
+{
+  "items": [
+    {
+      "id": "opaque-message-id",
+      "role": "assistant",
+      "content": "hi",
+      "content_parts": null,
+      "tool_calls": null,
+      "tool_call_id": "",
+      "name": "",
+      "metadata": {},
+      "thinking": "",
+      "origin": "",
+      "turn_id": "turn_xxx",
+      "created_at": 1730000001,
+      "cursor": "opaque-message-cursor"
+    }
+  ],
+  "next_cursor": null
+}
+```
+
+分页规则：
+
+- 消息列表使用 cursor 分页，调用方只需要透传上一页返回的 cursor。
+- 默认返回最新消息在前。
+- `cursor` 只用于继续翻页，不要自行解析。
+
+## 6. Agent Markdown 文件
+
+允许文件名：
+
+- `SOUL.md`
+- `IDENTITY.md`
+- `AGENTS.md`
+- `BOOTSTRAP.md`
+- `TOOLS.md`
+- `HEARTBEAT.md`
+- `USER.md`
+- `MEMORY.md`
+
+作用域：
+
+- Agent 级：`SOUL.md`、`IDENTITY.md`、`AGENTS.md`、`BOOTSTRAP.md`、`TOOLS.md`、`HEARTBEAT.md`。
+- 用户级：`USER.md`、`MEMORY.md`，必须传 `x-subject-workcode`。
+
+### GET /v1/agents/{agent_id}/markdown/{name}
+
+读取文件。
+
+Agent 级示例：
+
+```http
+GET /v1/agents/agt_xxx/markdown/SOUL.md
+Authorization: Bearer <admin-key>
+```
+
+用户级示例：
+
+```http
+GET /v1/agents/agt_xxx/markdown/USER.md
+Authorization: Bearer <admin-key>
+x-subject-workcode: W001
+```
+
+响应：
+
+```json
+{
+  "agent_id": "agt_xxx",
+  "name": "USER.md",
+  "scope": "user",
+  "content": "# User\n...",
+  "source": "db"
+}
+```
+
+如果没有覆盖内容，返回：
+
+```json
+{
+  "content": "",
+  "source": "default"
+}
+```
+
+### PUT /v1/agents/{agent_id}/markdown/{name}
+
+整体替换文件内容。
+
+```json
+{
+  "content": "# User\n..."
+}
+```
+
+响应：
+
+```json
+{
+  "updated": true,
+  "agent_id": "agt_xxx",
+  "name": "USER.md",
+  "scope": "user"
+}
+```
+
+### DELETE /v1/agents/{agent_id}/markdown/{name}
+
+删除覆盖行，不是写入空字符串。
+
+```json
+{
+  "deleted": true,
+  "agent_id": "agt_xxx",
+  "name": "USER.md",
+  "scope": "user"
+}
+```

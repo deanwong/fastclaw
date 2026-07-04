@@ -127,6 +127,9 @@ func (d *DBStore) Migrate(ctx context.Context) error {
 	if err := d.migrateAgentsAddVisibility(ctx); err != nil {
 		return fmt.Errorf("migrate agents.visibility: %w", err)
 	}
+	if err := d.migrateAgentsAddSource(ctx); err != nil {
+		return fmt.Errorf("migrate agents.source: %w", err)
+	}
 	if err := d.migrateDropAgentGrants(ctx); err != nil {
 		return fmt.Errorf("migrate drop agent_grants: %w", err)
 	}
@@ -876,6 +879,28 @@ func (d *DBStore) migrateAgentsAddVisibility(ctx context.Context) error {
 	return nil
 }
 
+func (d *DBStore) migrateAgentsAddSource(ctx context.Context) error {
+	exists, err := d.tableExists(ctx, "agents")
+	if err != nil || !exists {
+		return err
+	}
+	for _, col := range []string{"source_type", "source_id"} {
+		has, err := d.tableHasColumn(ctx, "agents", col)
+		if err != nil {
+			return err
+		}
+		if has {
+			continue
+		}
+		if _, err := d.db.ExecContext(ctx,
+			fmt.Sprintf(`ALTER TABLE agents ADD COLUMN %s TEXT NOT NULL DEFAULT ''`, col)); err != nil {
+			return fmt.Errorf("add %s: %w", col, err)
+		}
+	}
+	_, err = d.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_agents_source ON agents (source_type, source_id)`)
+	return err
+}
+
 // migrateDropAgentGrants removes the legacy per-user share table.
 // Sharing now lives on agents.is_public; existing per-user grants are
 // not migrated forward (the prior model wasn't shipped to general
@@ -1519,10 +1544,13 @@ func (d *DBStore) migrationSQL() []string {
 			config TEXT NOT NULL DEFAULT '{}',
 			visibility TEXT NOT NULL DEFAULT 'private',
 			is_public BOOLEAN NOT NULL DEFAULT FALSE,
+			source_type TEXT NOT NULL DEFAULT '',
+			source_id TEXT NOT NULL DEFAULT '',
 			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_agents_user ON agents (user_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_agents_source ON agents (source_type, source_id)`,
 		// channel / account_id / chat_id together identify the
 		// (channel-type, channel-instance, conversation) the session
 		// belongs to. Multiple session_keys can share that triple — the
@@ -2755,7 +2783,7 @@ func (d *DBStore) UserCanAccessAgentACL(ctx context.Context, agentID, userID str
 
 // --- Agents ---
 
-const agentSelectCols = `id, user_id, name, config, visibility, is_public, created_at, updated_at`
+const agentSelectCols = `id, user_id, name, config, visibility, is_public, source_type, source_id, created_at, updated_at`
 
 func (d *DBStore) ListAgents(ctx context.Context, ownerUserID string) ([]AgentRecord, error) {
 	rows, err := d.db.QueryContext(ctx,
@@ -2773,7 +2801,7 @@ func (d *DBStore) GetAgent(ctx context.Context, agentID string) (*AgentRecord, e
 		fmt.Sprintf(`SELECT `+agentSelectCols+` FROM agents WHERE id = %s`, d.ph(1)), agentID)
 	var ag AgentRecord
 	var cfgStr string
-	if err := row.Scan(&ag.ID, &ag.UserID, &ag.Name, &cfgStr, &ag.Visibility, &ag.IsPublic, &ag.CreatedAt, &ag.UpdatedAt); err != nil {
+	if err := row.Scan(&ag.ID, &ag.UserID, &ag.Name, &cfgStr, &ag.Visibility, &ag.IsPublic, &ag.SourceType, &ag.SourceID, &ag.CreatedAt, &ag.UpdatedAt); err != nil {
 		return nil, scanErr(err)
 	}
 	normalizeAgentRecord(&ag)
@@ -2797,21 +2825,22 @@ func (d *DBStore) SaveAgent(ctx context.Context, agent *AgentRecord) error {
 	agent.UpdatedAt = now
 	if d.dialect == "postgres" {
 		_, err := d.db.ExecContext(ctx,
-			`INSERT INTO agents (id, user_id, name, config, visibility, is_public, created_at, updated_at)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			`INSERT INTO agents (id, user_id, name, config, visibility, is_public, source_type, source_id, created_at, updated_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 				ON CONFLICT (id) DO UPDATE
-				SET user_id=$2, name=$3, config=$4, visibility=$5, is_public=$6, updated_at=$8`,
-			agent.ID, agent.UserID, agent.Name, string(cfgData), agent.Visibility, agent.IsPublic, agent.CreatedAt, agent.UpdatedAt)
+				SET user_id=$2, name=$3, config=$4, visibility=$5, is_public=$6, source_type=$7, source_id=$8, updated_at=$10`,
+			agent.ID, agent.UserID, agent.Name, string(cfgData), agent.Visibility, agent.IsPublic, agent.SourceType, agent.SourceID, agent.CreatedAt, agent.UpdatedAt)
 		return err
 	}
 	_, err := d.db.ExecContext(ctx,
-		`INSERT INTO agents (id, user_id, name, config, visibility, is_public, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO agents (id, user_id, name, config, visibility, is_public, source_type, source_id, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET
 			  user_id=excluded.user_id, name=excluded.name,
 			  config=excluded.config, visibility=excluded.visibility, is_public=excluded.is_public,
+			  source_type=excluded.source_type, source_id=excluded.source_id,
 			  updated_at=excluded.updated_at`,
-		agent.ID, agent.UserID, agent.Name, string(cfgData), agent.Visibility, agent.IsPublic, agent.CreatedAt, agent.UpdatedAt)
+		agent.ID, agent.UserID, agent.Name, string(cfgData), agent.Visibility, agent.IsPublic, agent.SourceType, agent.SourceID, agent.CreatedAt, agent.UpdatedAt)
 	return err
 }
 
@@ -2865,7 +2894,7 @@ func scanAgents(rows *sql.Rows) ([]AgentRecord, error) {
 	for rows.Next() {
 		var ag AgentRecord
 		var cfgStr string
-		if err := rows.Scan(&ag.ID, &ag.UserID, &ag.Name, &cfgStr, &ag.Visibility, &ag.IsPublic, &ag.CreatedAt, &ag.UpdatedAt); err != nil {
+		if err := rows.Scan(&ag.ID, &ag.UserID, &ag.Name, &cfgStr, &ag.Visibility, &ag.IsPublic, &ag.SourceType, &ag.SourceID, &ag.CreatedAt, &ag.UpdatedAt); err != nil {
 			return nil, err
 		}
 		normalizeAgentRecord(&ag)
@@ -3450,6 +3479,81 @@ func (d *DBStore) ListSessionMessages(ctx context.Context, userID, agentID, sess
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+func (d *DBStore) ListSessionMessagesPage(ctx context.Context, q SessionMessagesPageQuery) ([]SessionMessageRecord, error) {
+	if q.UserID == "" || q.AgentID == "" || q.SessionKey == "" {
+		return nil, errors.New("store: ListSessionMessagesPage requires user_id, agent_id, session_key")
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 50
+	} else if limit > 201 {
+		limit = 201
+	}
+	order := "ASC"
+	op := ">"
+	if q.Desc {
+		order = "DESC"
+		op = "<"
+	}
+	args := []any{q.UserID, q.AgentID, q.SessionKey}
+	where := fmt.Sprintf(`WHERE user_id = %s AND agent_id = %s AND session_key = %s`, d.ph(1), d.ph(2), d.ph(3))
+	if q.AfterSeq != nil {
+		args = append(args, *q.AfterSeq)
+		where += fmt.Sprintf(` AND seq %s %s`, op, d.ph(len(args)))
+	}
+	if !q.IncludeInternal {
+		where += ` AND origin = ''`
+	}
+	args = append(args, limit)
+	rows, err := d.db.QueryContext(ctx,
+		fmt.Sprintf(`SELECT seq, role, content, content_parts, tool_calls, tool_call_id, name, metadata, thinking, raw_assistant, origin, created_at, turn_id
+			FROM session_messages
+			%s
+			ORDER BY seq %s
+			LIMIT %s`, where, order, d.ph(len(args))),
+		args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SessionMessageRecord
+	for rows.Next() {
+		rec, err := scanSessionMessageRecord(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func scanSessionMessageRecord(scanner interface{ Scan(dest ...any) error }) (SessionMessageRecord, error) {
+	var rec SessionMessageRecord
+	var contentParts, toolCalls, metadata, rawAssistant string
+	if err := scanner.Scan(&rec.Seq, &rec.Role, &rec.Content, &contentParts, &toolCalls, &rec.ToolCallID, &rec.Name, &metadata, &rec.Thinking, &rawAssistant, &rec.Origin, &rec.Timestamp, &rec.TurnID); err != nil {
+		return rec, err
+	}
+	if contentParts != "" && contentParts != "null" {
+		var v interface{}
+		if json.Unmarshal([]byte(contentParts), &v) == nil {
+			rec.ContentParts = v
+		}
+	}
+	if toolCalls != "" && toolCalls != "null" {
+		var v interface{}
+		if json.Unmarshal([]byte(toolCalls), &v) == nil {
+			rec.ToolCalls = v
+		}
+	}
+	if metadata != "" && metadata != "null" {
+		_ = json.Unmarshal([]byte(metadata), &rec.Metadata)
+	}
+	if rawAssistant != "" && rawAssistant != "null" {
+		rec.RawAssistant = json.RawMessage(rawAssistant)
+	}
+	return rec, nil
 }
 
 // CountChatterUserMessages returns the count of user-role messages

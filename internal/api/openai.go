@@ -11,154 +11,8 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
 	"github.com/fastclaw-ai/fastclaw/internal/logx"
+	"github.com/fastclaw-ai/fastclaw/internal/provider"
 )
-
-// chatCompletionRequest mirrors the OpenAI chat completion request.
-//
-// User is OpenAI's standard "end-user identifier" field. When the
-// request authenticates with an api_key, a non-empty value triggers
-// rebinding the request identity to a fastclaw app_user keyed on
-// (apikey_id, user) so sessions and agent_files partition per
-// end-user. Clients that prefer a header-only contract can use
-// X-Fastclaw-End-User instead — both arrive at the same code path.
-type chatCompletionRequest struct {
-	Model    string        `json:"model"`
-	Messages []chatMessage `json:"messages"`
-	Stream   *bool         `json:"stream,omitempty"`
-	User     string        `json:"user,omitempty"`
-	// AgentID is a fastclaw extension: lets the caller pick the agent
-	// in the request body instead of (or in addition to) the
-	// `x-fastclaw-agent-id` header. Body wins when both are set —
-	// matches the pattern used for `user`. Optional.
-	AgentID string `json:"agent_id,omitempty"`
-	// Params is a fastclaw extension: a freeform structured-parameter
-	// blob the calling app submits alongside the chat. Rendered into
-	// a per-turn system message so the agent's LLM can honor it when
-	// calling tools (e.g. a third-party app's "model selector" +
-	// "settings" UI translate to {provider, aspect_ratio, n} here,
-	// rather than the user typing those into the prompt). Scope is
-	// per-request — params don't persist across turns. OpenAI clients
-	// that don't know about this field are unaffected (omitempty).
-	Params map[string]any `json:"params,omitempty"`
-	// Images is a fastclaw extension: image attachments for the
-	// current turn. Each entry is one of:
-	//   - HTTPS URL: "https://example.com/photo.jpg" (must be
-	//     reachable from the LLM provider; not validated here)
-	//   - Data URL:  "data:image/png;base64,iVBORw0KGgo..."
-	//
-	// Accepted MIME types depend on the LLM model. Anthropic / OpenAI
-	// vision models all support png, jpeg, webp; gif is hit-or-miss.
-	// Per-image and total-request size limits are also model-side
-	// (Anthropic ~5MB/image, OpenAI ~20MB) — fastclaw does not enforce
-	// its own ceiling, the upstream provider returns the rejection.
-	Images []string `json:"images,omitempty"`
-	// ImageURLs is an accepted alias for Images. The web-facing chat
-	// endpoint historically calls this field `imageUrls`; allowing it
-	// here means a caller writing one client against both endpoints
-	// doesn't get silently dropped attachments when they pick the
-	// wrong name.
-	ImageURLs []string `json:"imageUrls,omitempty"`
-	// Attachments is the typed, general-purpose attachment field. Each
-	// entry can carry an optional Name which is sanitized and used as
-	// the on-disk filename so the LLM sees `report.pdf` instead of
-	// `image_3jk7l_0.pdf`. Unlike Images / ImageURLs, entries here are
-	// NOT inlined as vision content parts — they only land in
-	// /workspace and reach the LLM via the `[Attached: /workspace/X]`
-	// breadcrumb. Use Images / ImageURLs (not Attachments) when you
-	// want the bytes shown directly to a vision model.
-	Attachments []attachmentRequest `json:"attachments,omitempty"`
-}
-
-// attachmentRequest is the wire form of a single attachment.
-type attachmentRequest struct {
-	URL  string `json:"url"`
-	Name string `json:"name,omitempty"`
-}
-
-// allAttachments flattens the three input shapes (Images, ImageURLs,
-// Attachments) into one ordered slice for materialization into
-// /workspace. Clients normally pick one; mixing is allowed.
-func (r chatCompletionRequest) allAttachments() []agent.Attachment {
-	n := len(r.Images) + len(r.ImageURLs) + len(r.Attachments)
-	if n == 0 {
-		return nil
-	}
-	out := make([]agent.Attachment, 0, n)
-	for _, u := range r.Images {
-		out = append(out, agent.Attachment{URL: u})
-	}
-	for _, u := range r.ImageURLs {
-		out = append(out, agent.Attachment{URL: u})
-	}
-	for _, a := range r.Attachments {
-		out = append(out, agent.Attachment{URL: a.URL, Name: a.Name})
-	}
-	return out
-}
-
-// inlineImageURLs returns just the URLs eligible for vision inline
-// (PhotoURLs → image_url content blocks). Only Images and ImageURLs
-// qualify — by contract they're caller-asserted images. The general
-// Attachments field is excluded: feeding a PDF / zip URL through the
-// vision channel returns HTTP 400 from upstream providers and sinks
-// the whole turn. Attachments reach the LLM via the
-// `[Attached: /workspace/<file>]` breadcrumb instead.
-func (r chatCompletionRequest) inlineImageURLs() []string {
-	if len(r.Images) == 0 && len(r.ImageURLs) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(r.Images)+len(r.ImageURLs))
-	out = append(out, r.Images...)
-	out = append(out, r.ImageURLs...)
-	return out
-}
-
-type chatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
-
-// chatCompletionChunk is a single SSE chunk in streaming mode.
-type chatCompletionChunk struct {
-	ID      string        `json:"id"`
-	Object  string        `json:"object"`
-	Created int64         `json:"created"`
-	Model   string        `json:"model"`
-	Choices []chunkChoice `json:"choices"`
-}
-
-type chunkChoice struct {
-	Index        int        `json:"index"`
-	Delta        chunkDelta `json:"delta"`
-	FinishReason *string    `json:"finish_reason"`
-}
-
-type chunkDelta struct {
-	Role    string `json:"role,omitempty"`
-	Content string `json:"content,omitempty"`
-}
-
-// chatCompletionResponse is the non-streaming response.
-type chatCompletionResponse struct {
-	ID      string             `json:"id"`
-	Object  string             `json:"object"`
-	Created int64              `json:"created"`
-	Model   string             `json:"model"`
-	Choices []completionChoice `json:"choices"`
-	Usage   completionUsage    `json:"usage"`
-}
-
-type completionChoice struct {
-	Index        int         `json:"index"`
-	Message      chatMessage `json:"message"`
-	FinishReason string      `json:"finish_reason"`
-}
-
-type completionUsage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
-}
 
 // HandleChatCompletions handles POST /v1/chat/completions.
 func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
@@ -328,7 +182,8 @@ func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	} else {
 		// Get reply from agent
 		reply := ag.HandleMessage(r.Context(), msg)
-		s.fullResponse(w, reply, chatID, model, now)
+		trace := openAIChatToolTrace(ag, msg)
+		s.fullResponse(w, reply, chatID, model, now, trace)
 	}
 }
 
@@ -342,11 +197,24 @@ func (s *Server) streamResponseFromAgent(w http.ResponseWriter, r *http.Request,
 	flusher, ok := w.(http.Flusher)
 
 	sr := ag.HandleMessageStream(r.Context(), msg)
+	trace := openAIChatToolTrace(ag, msg)
 
 	// Send role chunk
 	s.writeSSEChunk(w, chatID, model, created, "assistant", "", nil)
 	if ok {
 		flusher.Flush()
+	}
+	if len(trace.ToolCalls) > 0 {
+		s.writeSSEToolCallChunk(w, chatID, model, created, trace.ToolCalls)
+		if ok {
+			flusher.Flush()
+		}
+	}
+	if len(trace.ToolOutputs) > 0 {
+		s.writeSSEToolOutputChunk(w, chatID, model, created, trace.ToolOutputs)
+		if ok {
+			flusher.Flush()
+		}
 	}
 
 	// Forward chunks from StreamReader
@@ -373,6 +241,27 @@ func (s *Server) streamResponseFromAgent(w http.ResponseWriter, r *http.Request,
 }
 
 func (s *Server) writeSSEChunk(w http.ResponseWriter, id, model string, created int64, role, content string, finishReason *string) {
+	s.writeSSEDelta(w, id, model, created, chunkDelta{Role: role, Content: content}, finishReason)
+}
+
+func (s *Server) writeSSEToolCallChunk(w http.ResponseWriter, id, model string, created int64, calls []provider.ToolCall) {
+	deltas := make([]chatToolCallDelta, 0, len(calls))
+	for i, call := range calls {
+		deltas = append(deltas, chatToolCallDelta{
+			Index:    i,
+			ID:       call.ID,
+			Type:     call.Type,
+			Function: call.Function,
+		})
+	}
+	s.writeSSEDelta(w, id, model, created, chunkDelta{ToolCalls: deltas}, nil)
+}
+
+func (s *Server) writeSSEToolOutputChunk(w http.ResponseWriter, id, model string, created int64, outputs []chatToolOutput) {
+	s.writeSSEDelta(w, id, model, created, chunkDelta{ToolOutputs: outputs}, nil)
+}
+
+func (s *Server) writeSSEDelta(w http.ResponseWriter, id, model string, created int64, delta chunkDelta, finishReason *string) {
 	chunk := chatCompletionChunk{
 		ID:      id,
 		Object:  "chat.completion.chunk",
@@ -380,11 +269,8 @@ func (s *Server) writeSSEChunk(w http.ResponseWriter, id, model string, created 
 		Model:   model,
 		Choices: []chunkChoice{
 			{
-				Index: 0,
-				Delta: chunkDelta{
-					Role:    role,
-					Content: content,
-				},
+				Index:        0,
+				Delta:        delta,
 				FinishReason: finishReason,
 			},
 		},
@@ -393,7 +279,7 @@ func (s *Server) writeSSEChunk(w http.ResponseWriter, id, model string, created 
 	fmt.Fprintf(w, "data: %s\n\n", data)
 }
 
-func (s *Server) fullResponse(w http.ResponseWriter, reply, chatID, model string, created int64) {
+func (s *Server) fullResponse(w http.ResponseWriter, reply, chatID, model string, created int64, trace chatCompletionToolTrace) {
 	resp := chatCompletionResponse{
 		ID:      chatID,
 		Object:  "chat.completion",
@@ -401,8 +287,13 @@ func (s *Server) fullResponse(w http.ResponseWriter, reply, chatID, model string
 		Model:   model,
 		Choices: []completionChoice{
 			{
-				Index:        0,
-				Message:      chatMessage{Role: "assistant", Content: reply},
+				Index: 0,
+				Message: chatMessage{
+					Role:        "assistant",
+					Content:     reply,
+					ToolCalls:   trace.ToolCalls,
+					ToolOutputs: trace.ToolOutputs,
+				},
 				FinishReason: "stop",
 			},
 		},

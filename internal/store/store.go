@@ -150,6 +150,7 @@ type Store interface {
 	// untouched by compaction. DeleteSession cascades to clean these up.
 	AppendSessionMessage(ctx context.Context, userID, agentID, sessionKey string, msg SessionMessage) error
 	ListSessionMessages(ctx context.Context, userID, agentID, sessionKey string) ([]SessionMessage, error)
+	ListSessionMessagesPage(ctx context.Context, q SessionMessagesPageQuery) ([]SessionMessageRecord, error)
 	// CountChatterUserMessages returns how many role='user' rows this
 	// chatter has accumulated under the agent — across all sessions,
 	// all channels. Used by the autoPersist gate as a *durable* "every
@@ -411,6 +412,8 @@ type AgentRecord struct {
 	Config     map[string]interface{} `json:"config,omitempty"`
 	Visibility string                 `json:"visibility,omitempty"`
 	IsPublic   bool                   `json:"isPublic"`
+	SourceType string                 `json:"sourceType,omitempty"`
+	SourceID   string                 `json:"sourceId,omitempty"`
 	CreatedAt  time.Time              `json:"createdAt"`
 	UpdatedAt  time.Time              `json:"updatedAt"`
 }
@@ -487,6 +490,23 @@ type SessionMessage struct {
 	// (currently only "goal_context"). Stored as a column on
 	// session_messages (see migrateSessionMessagesAddOrigin).
 	Origin string `json:"origin,omitempty"`
+}
+
+// SessionMessagesPageQuery is a cursor-page request over one session's
+// append-only message archive. Desc=true returns newest first.
+type SessionMessagesPageQuery struct {
+	UserID          string
+	AgentID         string
+	SessionKey      string
+	AfterSeq        *int64
+	Desc            bool
+	Limit           int
+	IncludeInternal bool
+}
+
+type SessionMessageRecord struct {
+	Seq int64 `json:"seq"`
+	SessionMessage
 }
 
 // SessionEventRecord is one row of session_events — a single delta the

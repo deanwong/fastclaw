@@ -13,6 +13,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/agent"
 	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
 	"github.com/fastclaw-ai/fastclaw/internal/api"
+	"github.com/fastclaw-ai/fastclaw/internal/api/openapi"
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
 	"github.com/fastclaw-ai/fastclaw/internal/channels"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
@@ -134,6 +135,9 @@ func (s *Server) SetTaskQueue(tq *taskqueue.Queue) {
 // SetAPIServer sets the OpenAI-compatible API server for /v1/* and /ws routes.
 func (s *Server) SetAPIServer(apiSrv *api.Server) {
 	s.apiServer = apiSrv
+	if apiSrv != nil {
+		apiSrv.SetOpenAPIServer(s.newOpenAPIServer())
+	}
 }
 
 // SetUserResolver sets the per-user agent routing resolver.
@@ -144,6 +148,9 @@ func (s *Server) SetUserResolver(resolver api.UserResolver) {
 // SetStore sets the storage backend.
 func (s *Server) SetStore(st store.Store) {
 	s.dataStore = st
+	if s.apiServer != nil {
+		s.apiServer.SetOpenAPIServer(s.newOpenAPIServer())
+	}
 	if st != nil {
 		s.accounts, _ = users.NewAccounts(st)
 		s.apikeys, _ = users.NewAPIKeys(st)
@@ -157,6 +164,9 @@ func (s *Server) SetStore(st store.Store) {
 // runtime file and skill hydration paths.
 func (s *Server) SetWorkspaceStore(ws workspace.Store) {
 	s.workspaceStore = ws
+	if s.apiServer != nil {
+		s.apiServer.SetOpenAPIServer(s.newOpenAPIServer())
+	}
 }
 
 // SetWorkspace installs the chat workspace runtime and its catalog-backed
@@ -165,7 +175,17 @@ func (s *Server) SetWorkspace(ws *workspace.WorkspaceRuntime) {
 	s.workspace = ws
 	if ws != nil {
 		s.workspaceStore = ws.Store
+		if s.apiServer != nil {
+			s.apiServer.SetOpenAPIServer(s.newOpenAPIServer())
+		}
 	}
+}
+
+func (s *Server) newOpenAPIServer() *openapi.Server {
+	return openapi.NewServer(openapi.Deps{
+		Store:          s.dataStore,
+		WorkspaceStore: s.workspaceStore,
+	})
 }
 
 // SetUsageMeter installs the per-tenant resource counter.

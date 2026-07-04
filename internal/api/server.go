@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/fastclaw-ai/fastclaw/internal/agent"
+	"github.com/fastclaw-ai/fastclaw/internal/api/openapi"
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
 )
@@ -38,10 +39,11 @@ type UserSpaceView struct {
 
 // Server handles the OpenAI-compatible API and WebSocket gateway.
 type Server struct {
-	resolver   UserResolver
+	resolver     UserResolver
 	authResolver *auth.Resolver
-	gatewayCfg *config.GatewayCfg
-	limiter    *rateLimiter
+	gatewayCfg   *config.GatewayCfg
+	limiter      *rateLimiter
+	openapi      *openapi.Server
 }
 
 // NewServer creates a new API server. authResolver is mandatory — there is
@@ -59,6 +61,10 @@ func NewServer(resolver UserResolver, authResolver *auth.Resolver, gatewayCfg *c
 	}
 }
 
+func (s *Server) SetOpenAPIServer(openapiSrv *openapi.Server) {
+	s.openapi = openapiSrv
+}
+
 // RegisterRoutes registers API routes on the given mux.
 func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/ws", s.HandleWebSocket)
@@ -70,9 +76,10 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 		mux.HandleFunc("POST /v1/chat/completions",
 			s.authMiddleware(rateLimitMiddleware(s.limiter, getUserID, s.HandleChatCompletions)))
 	}
-	if s.gatewayCfg == nil || s.gatewayCfg.HTTP.Endpoints.Agents.Enabled {
-		mux.HandleFunc("GET /v1/agents",
-			s.authMiddleware(rateLimitMiddleware(s.limiter, getUserID, s.HandleListAgents)))
+	if (s.gatewayCfg == nil || s.gatewayCfg.HTTP.Endpoints.Agents.Enabled) && s.openapi != nil {
+		s.openapi.RegisterRoutes(mux, func(next http.HandlerFunc) http.HandlerFunc {
+			return s.authMiddleware(rateLimitMiddleware(s.limiter, getUserID, next))
+		})
 	}
 	// Explicit provisioning of an app_user for a downstream end-user.
 	// Always available — any api_key call can use the same identity-
