@@ -167,6 +167,9 @@ export function ChatScreen() {
   const stickToBottomRef = useRef(true);
   const virtuosoHandleRef = useRef<VirtuosoHandle | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // Set right before a history-navigation setInput() so the next
+  // auto-resize effect run skips resizing the composer for that update.
+  const suppressAutoResizeRef = useRef(false);
   const composerMentionMirrorRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const skillMenuRef = useRef<HTMLDivElement>(null);
@@ -324,6 +327,11 @@ export function ChatScreen() {
   useEffect(() => {
     if (lastSessionRef.current === sessionId) return;
     lastSessionRef.current = sessionId;
+    // Unsent draft text belongs to the session it was typed in — don't
+    // leak it into the next session the user switches to.
+    setInput("");
+    setHistoryIndex(-1);
+    setHistoryDraft("");
     setSelectedSkills([]);
     setUploadState(null);
     uploadInFlightRef.current = false;
@@ -596,13 +604,19 @@ export function ChatScreen() {
   );
   usePageHeader(headerSlot, [headerSlot]);
 
-  // Textarea auto-resize: grow with content up to maxHeight.
+  // Textarea auto-resize: grow with content up to maxHeight. Skipped for
+  // history-navigation updates (see suppressAutoResizeRef) so cycling
+  // through prior messages of varying length doesn't make the composer
+  // jump around — recalled entries scroll inside the current box instead.
   useEffect(() => {
     const el = textareaRef.current;
-    if (el) {
-      el.style.height = "auto";
-      el.style.height = Math.min(el.scrollHeight, 200) + "px";
+    if (!el) return;
+    if (suppressAutoResizeRef.current) {
+      suppressAutoResizeRef.current = false;
+      return;
     }
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 200) + "px";
   }, [input]);
 
   // Scroll effects (messagesEndRef + stickToBottomRef scroll listener)
@@ -1458,13 +1472,26 @@ export function ChatScreen() {
       // If we are navigating history (input was empty or we are already in history mode)
       if (userMsgs.length > 0 && (input === "" || historyIndex >= 0)) {
         e.preventDefault();
-        
+
         if (e.key === "ArrowUp") {
           const nextIndex = historyIndex + 1;
           if (nextIndex < userMsgs.length) {
             if (historyIndex === -1) setHistoryDraft(input);
             setHistoryIndex(nextIndex);
+            // Recalled entries can be multi-line and much longer than the
+            // current draft — don't let the composer grow/shrink to fit
+            // them (jarring while flicking through history) and land the
+            // caret at the top of the entry rather than its bottom line,
+            // so the box shows the start of the message instead of
+            // scrolling straight to the end.
+            suppressAutoResizeRef.current = true;
             setInput((userMsgs[userMsgs.length - 1 - nextIndex].content as string) || "");
+            requestAnimationFrame(() => {
+              const el = textareaRef.current;
+              if (!el) return;
+              el.setSelectionRange(0, 0);
+              el.scrollTop = 0;
+            });
           }
         } else if (e.key === "ArrowDown") {
           const nextIndex = historyIndex - 1;
@@ -1473,7 +1500,14 @@ export function ChatScreen() {
             setInput(historyDraft);
           } else if (nextIndex >= 0) {
             setHistoryIndex(nextIndex);
+            suppressAutoResizeRef.current = true;
             setInput((userMsgs[userMsgs.length - 1 - nextIndex].content as string) || "");
+            requestAnimationFrame(() => {
+              const el = textareaRef.current;
+              if (!el) return;
+              el.setSelectionRange(0, 0);
+              el.scrollTop = 0;
+            });
           }
         }
         return;
@@ -1519,6 +1553,10 @@ export function ChatScreen() {
   const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const next = e.target.value;
     setInput(next);
+    // Any manual edit exits history-browsing mode so the up/down keys go
+    // back to being plain cursor movement instead of clobbering what the
+    // user just typed with a history entry.
+    if (historyIndex !== -1) setHistoryIndex(-1);
     const caret = e.target.selectionStart ?? next.length;
     const ctx = slashContext(next, caret);
     if (ctx) {
@@ -1580,8 +1618,15 @@ export function ChatScreen() {
   const isEmpty = !isHydratingExistingSession && !historyError && messages.length === 0;
   const hasUserMessages = messages.some((m) => m.role === "user");
   const canShowHistoryHint = hasUserMessages || isHydratingExistingSession;
-  const showHistoryHint = (input === "" || historyIndex >= 0) && canShowHistoryHint;
-  const reserveHistoryHint = isHydratingExistingSession || showHistoryHint;
+  // Suppressed while another anchored popover (slash menu, @-mention menu,
+  // skill menu) is open — they share the same anchor point above the
+  // composer and shouldn't visually stack.
+  const showHistoryHint =
+    (input === "" || historyIndex >= 0) &&
+    canShowHistoryHint &&
+    !slashOpen &&
+    !fileMentionOpen &&
+    !skillMenuOpen;
   // Compute the id of the latest agent bubble that's a pending plan
   // (numbered plan + "Reply `go` to execute" footer), only when no
   // user message has followed it. This is the single bubble that gets
@@ -1742,6 +1787,22 @@ export function ChatScreen() {
                 onSelect={selectFileMention}
               />
             )}
+            {/* Always mounted (not conditionally rendered) and absolutely
+                positioned above the composer so toggling it never affects
+                the composer's own height — visibility is driven purely by
+                opacity/transform, the same pattern used for the slash and
+                file-mention popovers above. */}
+            <div
+              aria-hidden={!showHistoryHint}
+              className={
+                "pointer-events-none absolute inset-x-0 bottom-full z-10 mb-2 flex justify-center transition-all duration-150 ease-out " +
+                (showHistoryHint ? "translate-y-0 opacity-100" : "translate-y-1 opacity-0")
+              }
+            >
+              <span className="rounded-full border border-border/60 bg-popover/95 px-3 py-1 text-[11px] text-muted-foreground shadow-sm backdrop-blur-sm">
+                {t("chat.historyHint") || "Press ↑ or ↓ to navigate your message history"}
+              </span>
+            </div>
             <div
               className={
                 "border border-[#dadce0] bg-background shadow-[0_2px_12px_rgba(60,64,67,0.14)] focus-within:border-[#c7d2fe] focus-within:shadow-[0_3px_18px_rgba(60,64,67,0.18)] transition-[border-color,box-shadow] dark:border-border dark:bg-card " +
@@ -2005,14 +2066,6 @@ export function ChatScreen() {
               {!composerDisabled && (
                 <div className="mt-2 flex flex-col items-center gap-0.5 text-[11px] leading-4 text-muted-foreground/60">
                   <p>{t("chat.composerHint")}</p>
-                  {reserveHistoryHint && (
-                    <p
-                      aria-hidden={!showHistoryHint}
-                      className={showHistoryHint ? undefined : "invisible"}
-                    >
-                      {t("chat.historyHint") || "Press ↑ or ↓ to navigate your message history"}
-                    </p>
-                  )}
                 </div>
               )}
             </div>
