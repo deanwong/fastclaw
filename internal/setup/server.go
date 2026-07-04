@@ -480,11 +480,11 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 
 	// Static UI files.
-	webRoot, err := fs.Sub(webFS, "web")
-	if err != nil {
-		return fmt.Errorf("setup: embed sub: %w", err)
+	if webRoot, err := fs.Sub(webFS, "web"); err == nil {
+		mux.Handle("/", spaHandler{fs: webRoot})
+	} else {
+		slog.Info("web UI not embedded, running in API-only mode")
 	}
-	mux.Handle("/", spaHandler{fs: webRoot})
 
 	var addr string
 	if s.bind == "all" {

@@ -1,3 +1,5 @@
+//go:build !noembed
+
 package setup
 
 import "embed"
