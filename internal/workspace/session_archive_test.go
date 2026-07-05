@@ -225,6 +225,14 @@ func TestSessionArchiveScannerContinuesAfterCandidateFailure(t *testing.T) {
 	}
 }
 
+func TestArchiveObjectKeyUsesLogicalPrefixForAbsoluteWorkspaceRoot(t *testing.T) {
+	got := ArchiveObjectKey("/home/dean/.fastclaw/workspace-store", "u-1", "agt", "s-1")
+	want := "workspace-store/u-1/agt/sessions/s-1.tar.gz"
+	if got != want {
+		t.Fatalf("ArchiveObjectKey(abs root) = %q, want %q", got, want)
+	}
+}
+
 type rejectingSessionScoper struct {
 	inner  SessionScoper
 	reject string

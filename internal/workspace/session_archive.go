@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/config"
+	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 )
 
@@ -66,16 +67,44 @@ func (m *SessionArchiveManager) RestoreOnAccess(ctx context.Context, userID, age
 	if !m.Enabled() || m.st == nil || m.scoper == nil || m.blobs == nil || sessionID == "" {
 		return nil
 	}
+	logx.Info(ctx, "session archive restore check",
+		"userID", userID,
+		"agentID", agentID,
+		"projectID", projectID,
+		"sessionID", sessionID)
 	rec, err := m.st.GetSessionArchive(ctx, userID, agentID, sessionID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
+			logx.Info(ctx, "session archive restore skipped",
+				"userID", userID,
+				"agentID", agentID,
+				"sessionID", sessionID,
+				"reason", "archive record not found")
 			return nil
 		}
+		logx.Warn(ctx, "session archive restore lookup failed",
+			"userID", userID,
+			"agentID", agentID,
+			"sessionID", sessionID,
+			"error", err)
 		return err
 	}
 	if rec.ArchiveStatus != store.SessionArchiveStatusArchived {
+		logx.Info(ctx, "session archive restore skipped",
+			"userID", userID,
+			"agentID", agentID,
+			"sessionID", sessionID,
+			"status", rec.ArchiveStatus,
+			"reason", "archive status is not archived")
 		return nil
 	}
+	logx.Info(ctx, "session archive restore starting",
+		"userID", userID,
+		"agentID", agentID,
+		"projectID", projectID,
+		"sessionID", sessionID,
+		"archiveKey", rec.ArchiveKey,
+		"archiveBucket", rec.ArchiveBucket)
 	return m.restore(ctx, rec, projectID)
 }
 
@@ -147,12 +176,23 @@ func (m *SessionArchiveManager) ArchiveSession(ctx context.Context, c store.Sess
 func (m *SessionArchiveManager) restore(ctx context.Context, rec *store.SessionArchiveRecord, projectID string) error {
 	dir, ok := m.scoper.SessionScopeDir(rec.AgentID, projectID, rec.SessionID)
 	if !ok {
+		logx.Warn(ctx, "session archive restore scope unavailable",
+			"userID", rec.UserID,
+			"agentID", rec.AgentID,
+			"projectID", projectID,
+			"sessionID", rec.SessionID)
 		return errors.New("session restore scope is unavailable")
 	}
 	now := time.Now().UTC()
 	rec.ArchiveStatus = store.SessionArchiveStatusRestoring
 	rec.ErrorMessage = ""
 	if err := m.st.SaveSessionArchive(ctx, rec); err != nil {
+		logx.Warn(ctx, "session archive restore state update failed",
+			"userID", rec.UserID,
+			"agentID", rec.AgentID,
+			"sessionID", rec.SessionID,
+			"archiveKey", rec.ArchiveKey,
+			"error", err)
 		return err
 	}
 	rc, err := m.blobs.GetBlob(ctx, rec.ArchiveKey, "")
@@ -160,6 +200,13 @@ func (m *SessionArchiveManager) restore(ctx context.Context, rec *store.SessionA
 		rec.ArchiveStatus = store.SessionArchiveStatusArchived
 		rec.ErrorMessage = err.Error()
 		_ = m.st.SaveSessionArchive(ctx, rec)
+		logx.Warn(ctx, "session archive restore blob fetch failed",
+			"userID", rec.UserID,
+			"agentID", rec.AgentID,
+			"sessionID", rec.SessionID,
+			"archiveKey", rec.ArchiveKey,
+			"archiveBucket", rec.ArchiveBucket,
+			"error", err)
 		return err
 	}
 	defer rc.Close()
@@ -167,12 +214,36 @@ func (m *SessionArchiveManager) restore(ctx context.Context, rec *store.SessionA
 		rec.ArchiveStatus = store.SessionArchiveStatusArchived
 		rec.ErrorMessage = err.Error()
 		_ = m.st.SaveSessionArchive(ctx, rec)
+		logx.Warn(ctx, "session archive restore extract failed",
+			"userID", rec.UserID,
+			"agentID", rec.AgentID,
+			"projectID", projectID,
+			"sessionID", rec.SessionID,
+			"archiveKey", rec.ArchiveKey,
+			"dir", dir,
+			"error", err)
 		return err
 	}
 	rec.ArchiveStatus = store.SessionArchiveStatusActive
 	rec.RestoredAt = &now
 	rec.ErrorMessage = ""
-	return m.st.SaveSessionArchive(ctx, rec)
+	if err := m.st.SaveSessionArchive(ctx, rec); err != nil {
+		logx.Warn(ctx, "session archive restore finalize failed",
+			"userID", rec.UserID,
+			"agentID", rec.AgentID,
+			"sessionID", rec.SessionID,
+			"archiveKey", rec.ArchiveKey,
+			"error", err)
+		return err
+	}
+	logx.Info(ctx, "session archive restore complete",
+		"userID", rec.UserID,
+		"agentID", rec.AgentID,
+		"projectID", projectID,
+		"sessionID", rec.SessionID,
+		"archiveKey", rec.ArchiveKey,
+		"dir", dir)
+	return nil
 }
 
 func (m *SessionArchiveManager) objectKey(userID, agentID, sessionID string) string {
@@ -354,12 +425,23 @@ func restoreTarEntry(root string, hdr *tar.Header, r io.Reader) error {
 
 func ArchiveObjectKey(workspaceRoot, userID, agentID, sessionID string) string {
 	return path.Join(
-		strings.Trim(strings.TrimSpace(workspaceRoot), "/"),
+		archiveObjectPrefix(workspaceRoot),
 		directFSEncodeSegment(userID),
 		directFSEncodeSegment(agentID),
 		"sessions",
 		directFSEncodeSegment(sessionID)+".tar.gz",
 	)
+}
+
+func archiveObjectPrefix(workspaceRoot string) string {
+	root := strings.TrimSpace(workspaceRoot)
+	if root == "" {
+		return ""
+	}
+	if filepath.IsAbs(root) {
+		return filepath.Base(filepath.Clean(root))
+	}
+	return strings.Trim(root, "/")
 }
 
 func validateArchiveConfig(cfg config.SessionArchiveCfg, wsRoot string, blobs BlobStore, scoper SessionScoper) error {
