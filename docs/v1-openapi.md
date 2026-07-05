@@ -299,6 +299,12 @@ Authorization: Bearer <admin-key>
 x-subject-workcode: W001
 ```
 
+内部调用也可在启用 `FASTCLAW_OPENAPI_ALLOW_SUBJECT_USER_ID=true` 后传：
+
+```http
+x-subject-user-id: u_xxx
+```
+
 Session 不提供单独创建接口。会话由 `POST /v1/chat/completions` 在聊天时创建。
 
 ### GET /v1/agents/{agent_id}/sessions
@@ -306,7 +312,7 @@ Session 不提供单独创建接口。会话由 `POST /v1/chat/completions` 在�
 列出某个目标用户在某个 agent 下的会话。
 
 ```http
-GET /v1/agents/agt_xxx/sessions?limit=50
+GET /v1/agents/agt_xxx/sessions?offset=0&limit=50&sort_field=updated_at&sort_order=desc
 Authorization: Bearer <admin-key>
 x-subject-workcode: W001
 ```
@@ -329,12 +335,7 @@ x-subject-workcode: W001
         "id": "session_abc",
         "title": "Q3 report review",
         "agent_id": "agt_xxx",
-        "subject": {
-          "user_id": "u_xxx",
-          "external_type": "workcode",
-          "external_id": "W001",
-          "provider": "corp_gateway"
-        },
+        "user_id": "u_xxx",
         "channel": "api",
         "account_id": "",
         "chat_id": "session_abc",
@@ -351,6 +352,8 @@ x-subject-workcode: W001
 
 - `offset` 默认 0，从 0 开始。
 - `limit` 默认 50，最大 200。
+- `sort_field` 默认 `updated_at`；支持 `updated_at`、`id`、`message_count`。
+- `sort_order` 默认 `desc`；支持 `asc`、`desc`。
 - 默认按 `updated_at DESC, id DESC` 排序。
 
 ### PATCH /v1/agents/{agent_id}/sessions/{session_id}
@@ -378,12 +381,7 @@ Content-Type: application/json
     "id": "session_abc",
     "title": "Renamed session",
     "agent_id": "agt_xxx",
-    "subject": {
-      "user_id": "u_xxx",
-      "external_type": "workcode",
-      "external_id": "W001",
-      "provider": "corp_gateway"
-    }
+    "user_id": "u_xxx"
   }
 }
 ```
@@ -422,7 +420,7 @@ x-subject-workcode: W001
 查询参数：
 
 - `limit`：默认 50，最大 200。
-- `cursor`：上一页返回的 cursor。
+- `cursor`：上一页返回的 seq cursor。
 - `order`：支持 `created_asc` 表示正序；其他值默认倒序。
 - `include_internal`：是否包含系统注入消息，默认 `false`。
 
@@ -432,7 +430,7 @@ x-subject-workcode: W001
 {
   "items": [
     {
-      "id": "opaque-message-id",
+      "id": 56,
       "role": "assistant",
       "content": "hi",
       "content_parts": null,
@@ -444,18 +442,18 @@ x-subject-workcode: W001
       "origin": "",
       "turn_id": "turn_xxx",
       "created_at": 1730000001,
-      "cursor": "opaque-message-cursor"
+      "cursor": 56
     }
   ],
-  "next_cursor": null
+  "next_cursor": 56
 }
 ```
 
 分页规则：
 
-- 消息列表使用 cursor 分页，调用方只需要透传上一页返回的 cursor。
+- 消息列表使用 seq cursor 分页，调用方传上一页返回的 `next_cursor`。
+- 不带 `cursor` 时，默认返回最近的 `limit` 条消息。
 - 默认返回最新消息在前。
-- `cursor` 只用于继续翻页，不要自行解析。
 
 ## 6. Agent Markdown 文件
 

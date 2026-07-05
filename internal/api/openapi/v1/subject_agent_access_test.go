@@ -90,6 +90,9 @@ func TestListSessionsAllowsSubjectOwnedNaturalAgent(t *testing.T) {
 	if len(body.Pager.Data) != 1 || body.Pager.Data[0].ID != "sess-natural" {
 		t.Fatalf("items = %+v", body.Pager.Data)
 	}
+	if body.Pager.Data[0].UserID != "u-subject" {
+		t.Fatalf("user_id = %q, want u-subject", body.Pager.Data[0].UserID)
+	}
 }
 
 func createV1Subject(t *testing.T, db *store.DBStore, id, username, workcode string) {

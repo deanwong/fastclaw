@@ -5,21 +5,23 @@ import (
 	"errors"
 	"net/http"
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 )
 
 type sessionResponse struct {
-	ID           string  `json:"id"`
-	Title        string  `json:"title,omitempty"`
-	AgentID      string  `json:"agent_id"`
-	Subject      Subject `json:"subject"`
-	Channel      string  `json:"channel,omitempty"`
-	AccountID    string  `json:"account_id,omitempty"`
-	ChatID       string  `json:"chat_id,omitempty"`
-	ProjectID    string  `json:"project_id,omitempty"`
-	MessageCount int     `json:"message_count,omitempty"`
-	UpdatedAt    int64   `json:"updated_at,omitempty"`
+	ID           string `json:"id"`
+	Title        string `json:"title"`
+	AgentID      string `json:"agent_id"`
+	UserID       string `json:"user_id"`
+	Channel      string `json:"channel,omitempty"`
+	AccountID    string `json:"account_id,omitempty"`
+	ChatID       string `json:"chat_id,omitempty"`
+	ProjectID    string `json:"project_id,omitempty"`
+	MessageCount int    `json:"message_count,omitempty"`
+	UpdatedAt    int64  `json:"updated_at,omitempty"`
 }
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
@@ -39,11 +41,19 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error(), "server_error", "list_sessions_failed")
 		return
 	}
+	sortOpt, ok := parseSessionSort(w, r)
+	if !ok {
+		return
+	}
 	sort.SliceStable(sessions, func(i, j int) bool {
-		if sessions[i].UpdatedAt.Equal(sessions[j].UpdatedAt) {
-			return sessions[i].Key > sessions[j].Key
+		cmp := compareSessions(sessions[i], sessions[j], sortOpt.Field)
+		if cmp == 0 {
+			cmp = strings.Compare(sessions[i].Key, sessions[j].Key)
 		}
-		return sessions[i].UpdatedAt.After(sessions[j].UpdatedAt)
+		if sortOpt.Order == "asc" {
+			return cmp < 0
+		}
+		return cmp > 0
 	})
 	offset := parseOffset(r)
 	limit := parseLimit(r)
@@ -53,7 +63,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 			ID:           meta.Key,
 			Title:        meta.Title,
 			AgentID:      agentID,
-			Subject:      subj,
+			UserID:       subj.UserID,
 			Channel:      meta.Channel,
 			AccountID:    meta.AccountID,
 			ChatID:       meta.ChatID,
@@ -76,7 +86,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		PageNo:     pageNo,
 		PageSize:   limit,
 		HasNext:    end < total,
-		SortOption: sortOption{Field: "updated_at", Order: "desc"},
+		SortOption: sortOpt,
 		Data:       items[offset:end],
 	}})
 }
@@ -108,7 +118,7 @@ func (s *Server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error(), "server_error", "rename_session_failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"session": sessionResponse{ID: sessionID, Title: req.Title, AgentID: agentID, Subject: subj}})
+	writeJSON(w, http.StatusOK, map[string]any{"session": sessionResponse{ID: sessionID, Title: req.Title, AgentID: agentID, UserID: subj.UserID}})
 }
 
 func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
@@ -151,7 +161,7 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	desc := r.URL.Query().Get("order") != "created_asc"
-	cursorSeq, err := decodeIntCursor(r.URL.Query().Get("cursor"))
+	cursorSeq, err := decodeSeqCursor(r.URL.Query().Get("cursor"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid cursor", "invalid_request_error", "invalid_cursor")
 		return
@@ -176,7 +186,7 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		items = append(items, map[string]any{
-			"id":            encodeCursor(row.Seq),
+			"id":            row.Seq,
 			"role":          row.Role,
 			"content":       row.Content,
 			"content_parts": row.ContentParts,
@@ -188,7 +198,7 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 			"origin":        row.Origin,
 			"turn_id":       row.TurnID,
 			"created_at":    unixTime(row.Timestamp),
-			"cursor":        encodeCursor(row.Seq),
+			"cursor":        row.Seq,
 		})
 	}
 	var next any
@@ -213,6 +223,58 @@ func (s *Server) ensureAgentExists(w http.ResponseWriter, r *http.Request, agent
 		return nil, false
 	}
 	return rec, true
+}
+
+func parseSessionSort(w http.ResponseWriter, r *http.Request) (sortOption, bool) {
+	field := strings.TrimSpace(r.URL.Query().Get("sort_field"))
+	if field == "" {
+		field = "updated_at"
+	}
+	switch field {
+	case "updated_at", "id", "message_count":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid sort_field", "invalid_request_error", "invalid_sort_field")
+		return sortOption{}, false
+	}
+	order := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sort_order")))
+	if order == "" {
+		order = "desc"
+	}
+	switch order {
+	case "asc", "desc":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid sort_order", "invalid_request_error", "invalid_sort_order")
+		return sortOption{}, false
+	}
+	return sortOption{Field: field, Order: order}, true
+}
+
+func compareSessions(a, b store.SessionMeta, field string) int {
+	switch field {
+	case "id":
+		return strings.Compare(a.Key, b.Key)
+	case "message_count":
+		return a.MessageCount - b.MessageCount
+	case "updated_at":
+		if a.UpdatedAt.Before(b.UpdatedAt) {
+			return -1
+		}
+		if a.UpdatedAt.After(b.UpdatedAt) {
+			return 1
+		}
+	}
+	return 0
+}
+
+func decodeSeqCursor(raw string) (*int64, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	if seq, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		return &seq, nil
+	}
+	return nil, strconv.ErrSyntax
 }
 
 func (s *Server) requireSubjectAgentReadable(w http.ResponseWriter, r *http.Request, subj Subject, agentID string) (*store.AgentRecord, bool) {

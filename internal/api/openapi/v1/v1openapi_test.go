@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -256,11 +257,14 @@ func TestListMessagesUsesSeqCursor(t *testing.T) {
 	if len(firstBody.Items) != 2 || firstBody.Items[0]["content"] != "three" || firstBody.Items[1]["content"] != "two" {
 		t.Fatalf("first items = %+v", firstBody.Items)
 	}
-	if firstBody.NextCursor == "" {
-		t.Fatalf("missing first next_cursor: %+v", firstBody)
+	if firstBody.NextCursor == nil || *firstBody.NextCursor != 1 {
+		t.Fatalf("first next_cursor = %v, want 1", firstBody.NextCursor)
+	}
+	if firstBody.Items[0]["cursor"] != float64(2) || firstBody.Items[0]["id"] != float64(2) {
+		t.Fatalf("first message cursor/id = %+v", firstBody.Items[0])
 	}
 
-	second := serveWithSubject(t, srv, http.MethodGet, "/v1/agents/agt-msg/sessions/sess-msg/messages?limit=2&cursor="+firstBody.NextCursor, nil)
+	second := serveWithSubject(t, srv, http.MethodGet, "/v1/agents/agt-msg/sessions/sess-msg/messages?limit=2&cursor="+strconv.FormatInt(*firstBody.NextCursor, 10), nil)
 	if second.Code != http.StatusOK {
 		t.Fatalf("second status = %d, body = %s", second.Code, second.Body.String())
 	}
@@ -271,8 +275,8 @@ func TestListMessagesUsesSeqCursor(t *testing.T) {
 	if len(secondBody.Items) != 1 || secondBody.Items[0]["content"] != "one" {
 		t.Fatalf("second items = %+v", secondBody.Items)
 	}
-	if secondBody.NextCursor != "" {
-		t.Fatalf("second next_cursor = %q, want empty", secondBody.NextCursor)
+	if secondBody.NextCursor != nil {
+		t.Fatalf("second next_cursor = %v, want nil", *secondBody.NextCursor)
 	}
 }
 
@@ -369,6 +373,25 @@ func TestListSessionsUsesOffsetPagination(t *testing.T) {
 		len(firstBody.Pager.Data) != 2 || !firstBody.Pager.HasNext {
 		t.Fatalf("first page = %+v", firstBody)
 	}
+	if firstBody.Pager.Data[0].ID != "sess-c" || firstBody.Pager.Data[1].ID != "sess-b" {
+		t.Fatalf("default order = %+v, want sess-c,sess-b", firstBody.Pager.Data)
+	}
+	if firstBody.Pager.Data[0].UserID != "u-subject" {
+		t.Fatalf("user_id = %q, want u-subject", firstBody.Pager.Data[0].UserID)
+	}
+	var rawFirst map[string]any
+	if err := json.Unmarshal(first.Body.Bytes(), &rawFirst); err != nil {
+		t.Fatalf("decode raw first: %v", err)
+	}
+	firstPager := rawFirst["pager"].(map[string]any)
+	firstData := firstPager["data"].([]any)
+	firstItem := firstData[0].(map[string]any)
+	if _, ok := firstItem["subject"]; ok {
+		t.Fatalf("session item leaked nested subject: %s", first.Body.String())
+	}
+	if title, ok := firstItem["title"]; !ok || title != "" {
+		t.Fatalf("session title field = (%v,%v), want present empty string; body=%s", title, ok, first.Body.String())
+	}
 
 	second := serveListSessions(t, srv, "/v1/agents/agt-msg/sessions?limit=2&offset=2")
 	if second.Code != http.StatusOK {
@@ -389,11 +412,31 @@ func TestListSessionsUsesOffsetPagination(t *testing.T) {
 		len(secondBody.Pager.Data) != 1 || secondBody.Pager.HasNext {
 		t.Fatalf("second page = %+v", secondBody)
 	}
+
+	asc := serveListSessions(t, srv, "/v1/agents/agt-msg/sessions?limit=3&sort_field=id&sort_order=asc")
+	if asc.Code != http.StatusOK {
+		t.Fatalf("asc status = %d, body = %s", asc.Code, asc.Body.String())
+	}
+	var ascBody struct {
+		Pager struct {
+			SortOption sortOption        `json:"sort_option"`
+			Data       []sessionResponse `json:"data"`
+		} `json:"pager"`
+	}
+	if err := json.Unmarshal(asc.Body.Bytes(), &ascBody); err != nil {
+		t.Fatalf("decode asc: %v", err)
+	}
+	if ascBody.Pager.SortOption.Field != "id" || ascBody.Pager.SortOption.Order != "asc" {
+		t.Fatalf("sort option = %+v", ascBody.Pager.SortOption)
+	}
+	if len(ascBody.Pager.Data) != 3 || ascBody.Pager.Data[0].ID != "sess-a" || ascBody.Pager.Data[2].ID != "sess-c" {
+		t.Fatalf("asc order = %+v", ascBody.Pager.Data)
+	}
 }
 
 type listMessagesBody struct {
 	Items      []map[string]any `json:"items"`
-	NextCursor string           `json:"next_cursor"`
+	NextCursor *int64           `json:"next_cursor"`
 }
 
 func openTestDB(t *testing.T) *store.DBStore {
