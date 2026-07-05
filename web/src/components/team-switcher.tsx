@@ -129,12 +129,12 @@ export function AgentSwitcher({
     return (
       <SidebarMenu>
         <SidebarMenuItem>
-          <SidebarMenuButton size="lg" className="cursor-default">
-            <AgentAvatar agentId={active?.id} size={32} />
+          <SidebarMenuButton size="lg" className="h-14 cursor-default">
+            <AgentAvatar agentId={active?.id} size={40} />
             <div className="grid flex-1 text-left leading-tight">
               <span className={cn(
                 "truncate",
-                !active ? "font-extrabold text-lg font-heading tracking-wide" : "font-medium text-base font-bold"
+                !active ? "font-extrabold text-xl font-heading tracking-wide" : "font-bold text-lg"
               )}>{headerLabel}</span>
             </div>
           </SidebarMenuButton>
@@ -151,18 +151,20 @@ export function AgentSwitcher({
             render={
               <SidebarMenuButton
                 size="lg"
-                className="data-open:bg-sidebar-accent data-open:text-sidebar-accent-foreground"
+                className="group/agent-switch h-14 data-open:bg-sidebar-accent data-open:text-sidebar-accent-foreground"
               />
             }
           >
-            <AgentAvatar agentId={active?.id} size={32} />
+            <AgentAvatar agentId={active?.id} size={40} />
             <div className="grid flex-1 text-left leading-tight">
               <span className={cn(
                 "truncate",
-                !active ? "font-extrabold text-lg font-heading tracking-wide" : "font-medium text-base font-bold"
+                !active ? "font-extrabold text-xl font-heading tracking-wide" : "font-bold text-lg"
               )}>{headerLabel}</span>
             </div>
-            <ChevronsUpDownIcon className="ml-auto" />
+            {/* Hover-reveal switcher affordance: hidden at rest for a clean
+                header, fades in on hover/focus or while the menu is open. */}
+            <ChevronsUpDownIcon className="ml-auto size-4 text-muted-foreground/70 opacity-0 transition-opacity duration-150 group-hover/agent-switch:opacity-100 group-focus-visible/agent-switch:opacity-100 group-data-open/agent-switch:opacity-100" />
           </DropdownMenuTrigger>
           <DropdownMenuContent
             className="min-w-56 rounded-lg"
