@@ -34,12 +34,7 @@ func (a *Agent) WebChatHistory(sessionId string) []map[string]any {
 	}
 	resolved := a.sessions.ResolveSessionKey(sessionId)
 	sess := a.sessions.GetByKey(resolved)
-	if err := sess.LoadError(); err != nil {
-		return []map[string]any{{
-			"role":    "assistant",
-			"content": "session archive restore failed: " + err.Error(),
-		}}
-	}
+	loadErr := sess.LoadError()
 	msgs := sess.ArchivedMessages()
 	var history []map[string]any
 	for _, m := range msgs {
@@ -155,6 +150,16 @@ func (a *Agent) WebChatHistory(sessionId string) []map[string]any {
 			}
 			history = append(history, entry)
 		}
+	}
+	if loadErr != nil {
+		errEntry := map[string]any{
+			"role":    "assistant",
+			"content": "session archive restore failed: " + loadErr.Error(),
+		}
+		if len(history) == 0 {
+			return []map[string]any{errEntry}
+		}
+		history = append(history, errEntry)
 	}
 	return history
 }
