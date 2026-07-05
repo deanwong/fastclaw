@@ -67,6 +67,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux, wrap func(http.HandlerFunc) 
 	mux.HandleFunc("PUT /v1/agents/{agent_id}/markdown/{name}", wrap(s.handlePutMarkdown))
 	mux.HandleFunc("DELETE /v1/agents/{agent_id}/markdown/{name}", wrap(s.handleDeleteMarkdown))
 	mux.HandleFunc("GET /v1/agents/{agent_id}/workspace/files", wrap(s.withSubject(s.handleListWorkspaceFiles)))
+	mux.HandleFunc("POST /v1/agents/{agent_id}/workspace/files/upload", wrap(s.withSubject(s.handleUploadWorkspaceFile)))
 	mux.HandleFunc("GET /v1/agents/{agent_id}/workspace/files/content", wrap(s.withSubject(s.handleGetWorkspaceFileContent)))
 	mux.HandleFunc("GET /v1/agents/{agent_id}/workspace/files/download", wrap(s.withSubject(s.handleDownloadWorkspaceFile)))
 }

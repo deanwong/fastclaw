@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -102,6 +103,7 @@ func (a *Agent) WriteSessionAttachments(ctx context.Context, sessionID, projectI
 	}
 	items := make([]materializedAttachment, 0, len(atts))
 	paths := make([]string, 0, len(atts))
+	var decodeErrs []error
 	// Short, base36-ish token derived from the millisecond timestamp.
 	// Long enough to avoid collision in any realistic chat cadence (a
 	// human would have to upload twice within the same millisecond);
@@ -123,6 +125,7 @@ func (a *Agent) WriteSessionAttachments(ctx context.Context, sessionID, projectI
 		data, ext, err := decodeAttachment(ctx, att.URL)
 		if err != nil {
 			slog.Warn("attachment decode failed", "agent", a.name, "session", sessionID, "index", i, "error", err)
+			decodeErrs = append(decodeErrs, err)
 			continue
 		}
 		name := buildAttachmentName(att.Name, token, i, ext, used)
@@ -140,6 +143,9 @@ func (a *Agent) WriteSessionAttachments(ctx context.Context, sessionID, projectI
 		}
 		items = append(items, materializedAttachment{name: name, data: data})
 		paths = append(paths, name)
+	}
+	if len(paths) == 0 && len(decodeErrs) > 0 {
+		return nil, fmt.Errorf("materialize attachments: %w", errors.Join(decodeErrs...))
 	}
 
 	for _, item := range items {

@@ -37,8 +37,10 @@ x-subject-workcode: W001
 - `GET/PUT/DELETE /v1/agents/{agent_id}/markdown/USER.md`
 - `GET/PUT/DELETE /v1/agents/{agent_id}/markdown/MEMORY.md`
 - `GET /v1/agents/{agent_id}/workspace/files`
+- `POST /v1/agents/{agent_id}/workspace/files/upload`
 - `GET /v1/agents/{agent_id}/workspace/files/content`
 - `GET /v1/agents/{agent_id}/workspace/files/download`
+
 `SOUL.md` 等 agent 级 markdown 文件不需要目标用户头。
 
 ### 1.4 错误格式
@@ -89,8 +91,9 @@ Content-Type: application/json
   "stream": false,
   "user": "external-user-123",
   "params": {},
-  "images": [],
-  "attachments": []
+  "attachments": [
+    { "path": "uploads/photo.png" }
+  ]
 }
 ```
 
@@ -102,8 +105,9 @@ Content-Type: application/json
 - `agent_id` 可放在 body，也可用请求头 `x-agent-id`，body 优先。
 - `x-session-key` 可选；不传则服务端生成 `api-<timestamp>`。
 - `x-end-user` 可选；API Key 调用时用于绑定下游 app-user。若 body 中同时传 `user`，以 body 为准。
-- `images` / `imageUrls` 用于视觉模型内联图片。
-- `attachments` 会写入 workspace，并在 prompt 中以 `/workspace/...` 引用。
+- `attachments[].path` 用于引用已经通过 workspace upload 接口上传的文件，服务端会在 prompt 中以 `/workspace/...` 形式关联。
+- 使用 `attachments[].path` 时，`x-session-key` 必填，让 chat 与上传文件落在同一会话 workspace。
+- `images` / `imageUrls` / `attachments[].url` 在 v1 中不支持；如需传文件或图片，请先调用 `POST /v1/agents/{agent_id}/workspace/files/upload` 上传，再通过 `attachments[].path` 引用。
 - `tools` / `tool_choice` 在协议层接收；工具执行由目标 agent 的工具配置决定。
 
 非流式响应示例：
@@ -641,6 +645,46 @@ x-subject-workcode: W001
 - 文本预览大小上限为 1 MiB，超出返回 `413 file_too_large`。
 - 非文本或不支持预览的文件返回 `415 unsupported_file_preview`。
 - HTML 等文本文件以 JSON 字符串返回，不由浏览器直接渲染。
+
+### POST /v1/agents/{agent_id}/workspace/files/upload
+
+上传文件到 workspace。接口使用 `multipart/form-data`，文件字段名固定为 `file`。
+
+```http
+POST /v1/agents/agt_xxx/workspace/files/upload?scope=session&session_id=session_abc&path=uploads/photo.png
+Authorization: Bearer <admin-key>
+x-subject-workcode: W001
+Content-Type: multipart/form-data
+```
+
+查询参数：
+
+- `scope`：`session` 或 `project`；不传时有 `session_id` 默认为 `session`，否则默认为 `project`。
+- `session_id`：session 级文件必填。
+- `project_id`：project 级文件必填。
+- `path`：可选，workspace 相对文件路径；不传时使用上传文件名。
+
+响应：
+
+```json
+{
+  "agent_id": "agt_xxx",
+  "project_id": "proj_xxx",
+  "session_id": "session_abc",
+  "scope": "session",
+  "path": "uploads/photo.png",
+  "name": "photo.png",
+  "size": 12345,
+  "content_type": "image/png"
+}
+```
+
+说明：
+
+- `path` 必须是 workspace 内的相对路径，不能包含 `../`。
+- 单文件大小上限为 100 MiB。
+- 上传成功后，可在 `POST /v1/chat/completions` 的 `attachments[].path` 中引用响应里的 `path`。
+- 图片文件如需作为视觉输入，chat 中同时传 `inline=true`。
 
 ### GET /v1/agents/{agent_id}/workspace/files/download
 

@@ -130,11 +130,25 @@ func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := validateChatAttachmentTransport(req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": map[string]string{"message": err.Error(), "type": "invalid_request_error", "code": "unsupported_chat_attachment_transport"},
+		})
+		return
+	}
+
 	// Build session key from header
 	sessionKey := headerValue(r, sessionKeyHeader, legacySessionKeyHeader)
+	if sessionKey == "" && len(req.workspaceAttachments()) > 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": map[string]string{"message": "x-session-key is required when using attachments[].path", "type": "invalid_request_error", "code": "session_required"},
+		})
+		return
+	}
 	if sessionKey == "" {
 		sessionKey = "api-" + fmt.Sprintf("%d", time.Now().UnixNano())
 	}
+	projectID := s.resolveChatSessionProject(r, ag.Name(), sessionKey, ident.EffectiveUserID())
 
 	// Extract the last user message
 	var userText string
@@ -151,28 +165,16 @@ func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Materialize attached images into the agent's session workspace and
-	// prepend the same `[Attached: /workspace/<file>]` breadcrumb the web
-	// UI uses (web/src/app/agents/[id]/chat/page.tsx:639-645) so the wire
-	// shape is identical across web and API entry points. Verbose "do not
-	// probe" notes here actively backfire — models reflexively run
-	// which/ls/file to "verify" the path when the prompt foregrounds it.
-	// PhotoURLs is preserved so vision LLMs still see the image inline.
-	// API clients can't address a project today — chat completions only
-	// know session_key — so attachments always land in the loose-chat
-	// scope. When/if we expose project addressing here, look up the
-	// session row and pass its project_id instead of "".
-	atts := req.allAttachments()
-	attachmentPaths, err := ag.WriteSessionAttachments(r.Context(), sessionKey, "", atts)
+	workspacePaths, err := workspaceAttachmentPaths(req.workspaceAttachments())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{
-			"error": map[string]string{"message": err.Error(), "type": "server_error"},
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": map[string]string{"message": err.Error(), "type": "invalid_request_error", "code": "invalid_workspace_path"},
 		})
 		return
 	}
-	if len(attachmentPaths) > 0 {
+	if len(workspacePaths) > 0 {
 		var b strings.Builder
-		for _, p := range attachmentPaths {
+		for _, p := range workspacePaths {
 			b.WriteString("[Attached: /workspace/")
 			b.WriteString(p)
 			b.WriteString("]\n")
@@ -193,10 +195,10 @@ func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		Channel:   channel,
 		ChatID:    sessionKey,
 		UserID:    ident.EffectiveUserID(),
+		ProjectID: projectID,
 		Text:      userText,
 		PeerKind:  "dm",
 		Params:    req.Params,
-		PhotoURLs: req.inlineImageURLs(),
 	}
 
 	logx.Info(r.Context(), "chat completion request",

@@ -200,6 +200,24 @@ func TestWriteSessionAttachmentsFailsBeforeCacheWhenStorePutFails(t *testing.T) 
 	}
 }
 
+func TestWriteSessionAttachmentsFailsWhenEveryAttachmentDecodeFails(t *testing.T) {
+	agent := &Agent{
+		name:          "agent-1",
+		agentID:       "agent-1",
+		workspacePath: t.TempDir(),
+	}
+
+	paths, err := agent.WriteSessionAttachments(context.Background(), "session-1", "", []Attachment{
+		{URL: "file:///tmp/not-allowed.png", Name: "bad.png"},
+	})
+	if err == nil {
+		t.Fatal("WriteSessionAttachments succeeded with only failed attachments")
+	}
+	if len(paths) != 0 {
+		t.Fatalf("paths = %v, want none", paths)
+	}
+}
+
 func TestWriteSessionAttachmentsRollsBackPreviousStoreWrites(t *testing.T) {
 	store := &attachmentFailingStore{
 		err:         errors.New("second put failed"),

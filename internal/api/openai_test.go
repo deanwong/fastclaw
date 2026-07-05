@@ -1,14 +1,10 @@
 package api
 
 import (
-	"bytes"
 	"context"
-	"io"
 	"net/http"
 	"net/http/httptest"
-	"path"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -19,7 +15,6 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 	"github.com/fastclaw-ai/fastclaw/internal/users"
-	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
 type fakeUserResolver struct {
@@ -234,11 +229,7 @@ func TestChatCompletionsUsesNeutralHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new manager: %v", err)
 	}
-	if err := mgr.AddAgent(rc, &delayedCloseStreamProvider{
-		release:     closedTestChannel(),
-		doneSent:    make(chan struct{}),
-		ctxCanceled: make(chan struct{}),
-	}, nil); err != nil {
+	if err := mgr.AddAgent(rc, staticChatProvider{}, nil); err != nil {
 		t.Fatalf("AddAgent: %v", err)
 	}
 	resolver := &fakeUserResolver{space: &UserSpaceView{UserID: "app-user", Agents: mgr}}
@@ -265,30 +256,76 @@ func TestChatCompletionsUsesNeutralHeaders(t *testing.T) {
 	}
 }
 
-func TestChatCompletionsMaterializesImagesAndAttachmentsToWorkspace(t *testing.T) {
-	ws := newAPIChatMemoryWorkspaceStore()
+func TestChatCompletionsRejectsChatTimeAttachmentTransport(t *testing.T) {
 	rc := testResolvedAgent(t, "agent-a")
-	mgr, err := agent.NewManager(nil, nil, nil, agent.WithUserID("app-user"), agent.WithWorkspaceStore(ws))
+	mgr, err := agent.NewManager(nil, nil, nil, agent.WithUserID("app-user"))
 	if err != nil {
 		t.Fatalf("new manager: %v", err)
 	}
-	if err := mgr.AddAgent(rc, &delayedCloseStreamProvider{
-		release:     closedTestChannel(),
-		doneSent:    make(chan struct{}),
-		ctxCanceled: make(chan struct{}),
-	}, nil); err != nil {
+	if err := mgr.AddAgent(rc, staticChatProvider{}, nil); err != nil {
 		t.Fatalf("AddAgent: %v", err)
 	}
 	resolver := &fakeUserResolver{space: &UserSpaceView{UserID: "app-user", Agents: mgr}}
 	srv := &Server{resolver: resolver}
-	body := `{
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{
 		"messages": [{"role": "user", "content": "请分析这个文件和图片"}],
-		"images": ["data:image/png;base64,aW1hZ2UtYnl0ZXM="],
-		"attachments": [{"url": "data:application/pdf;base64,cGRmLWJ5dGVz", "name": "report.pdf"}]
+		"images": ["data:image/png;base64,aW1hZ2U="]
+	}`))
+	req.Header.Set(agentIDHeader, "agent-a")
+	req.Header.Set(sessionKeyHeader, "session-workspace")
+	req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{
+		UserID:       "app-user",
+		AuthMethod:   "apikey",
+		APIKeyID:     "key-1",
+		APIKeyType:   users.APIKeyTypeAgent,
+		APIKeyAgents: []string{"agent-a"},
+	}))
+
+	rr := httptest.NewRecorder()
+	srv.HandleChatCompletions(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400; body=%s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "workspace/files/upload") {
+		t.Fatalf("body = %s, want upload guidance", rr.Body.String())
+	}
+}
+
+func TestChatCompletionsAcceptsWorkspaceAttachmentPaths(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.NewDBStore("sqlite", "file::memory:?cache=shared")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("migrate store: %v", err)
+	}
+	if err := db.SaveSession(ctx, "app-user", "agent-a", "project-session", &store.SessionRecord{
+		ProjectID: "project-1",
+	}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	rc := testResolvedAgent(t, "agent-a")
+	mgr, err := agent.NewManager(nil, nil, nil, agent.WithUserID("app-user"))
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	if err := mgr.AddAgent(rc, staticChatProvider{}, nil); err != nil {
+		t.Fatalf("AddAgent: %v", err)
+	}
+	resolver := &fakeUserResolver{space: &UserSpaceView{UserID: "app-user", Agents: mgr}}
+	srv := &Server{resolver: resolver}
+	srv.SetStore(db)
+	body := `{
+		"messages": [{"role": "user", "content": "请结合附件处理"}],
+		"attachments": [{"path": "uploads/report.pdf"}]
 	}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
 	req.Header.Set(agentIDHeader, "agent-a")
-	req.Header.Set(sessionKeyHeader, "session-workspace")
+	req.Header.Set(sessionKeyHeader, "project-session")
 	req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{
 		UserID:       "app-user",
 		AuthMethod:   "apikey",
@@ -303,123 +340,50 @@ func TestChatCompletionsMaterializesImagesAndAttachmentsToWorkspace(t *testing.T
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
 	}
-	files, err := ws.List(context.Background(), "agent-a", "", "session-workspace")
+}
+
+func TestResolveChatSessionProjectUsesStoredProject(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.NewDBStore("sqlite", "file::memory:?cache=shared")
 	if err != nil {
-		t.Fatalf("List workspace: %v", err)
+		t.Fatalf("open store: %v", err)
 	}
-	if !workspaceListHasExt(files, ".png") {
-		t.Fatalf("workspace files = %+v, want uploaded image", files)
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("migrate store: %v", err)
 	}
-	if !workspaceListHasPath(files, "report.pdf") {
-		t.Fatalf("workspace files = %+v, want report.pdf", files)
+	if err := db.SaveSession(ctx, "app-user", "agent-a", "project-session", &store.SessionRecord{
+		ProjectID: "project-1",
+	}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
 	}
-}
-
-func workspaceListHasExt(files []workspace.ObjectInfo, ext string) bool {
-	for _, file := range files {
-		if path.Ext(file.Path) == ext {
-			return true
-		}
+	srv := &Server{}
+	srv.SetStore(db)
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	if got := srv.resolveChatSessionProject(req, "agent-a", "project-session", "app-user"); got != "project-1" {
+		t.Fatalf("projectID = %q, want project-1", got)
 	}
-	return false
-}
-
-func workspaceListHasPath(files []workspace.ObjectInfo, p string) bool {
-	for _, file := range files {
-		if file.Path == p {
-			return true
-		}
-	}
-	return false
-}
-
-type apiChatMemoryWorkspaceStore struct {
-	mu      sync.Mutex
-	objects map[string][]byte
-	types   map[string]string
-}
-
-func newAPIChatMemoryWorkspaceStore() *apiChatMemoryWorkspaceStore {
-	return &apiChatMemoryWorkspaceStore{
-		objects: make(map[string][]byte),
-		types:   make(map[string]string),
-	}
-}
-
-func (s *apiChatMemoryWorkspaceStore) Put(ctx context.Context, agentID, projectID, sessionID, p string, r io.Reader, size int64, contentType string) error {
-	data, err := io.ReadAll(r)
-	if err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	k := s.key(agentID, projectID, sessionID, p)
-	s.objects[k] = data
-	s.types[k] = contentType
-	return nil
-}
-
-func (s *apiChatMemoryWorkspaceStore) Get(ctx context.Context, agentID, projectID, sessionID, p string) (io.ReadCloser, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	data, ok := s.objects[s.key(agentID, projectID, sessionID, p)]
-	if !ok {
-		return nil, workspace.ErrNotFound
-	}
-	return io.NopCloser(bytes.NewReader(data)), nil
-}
-
-func (s *apiChatMemoryWorkspaceStore) Stat(ctx context.Context, agentID, projectID, sessionID, p string) (*workspace.ObjectInfo, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	k := s.key(agentID, projectID, sessionID, p)
-	data, ok := s.objects[k]
-	if !ok {
-		return nil, workspace.ErrNotFound
-	}
-	return &workspace.ObjectInfo{Path: p, Size: int64(len(data)), ContentType: s.types[k]}, nil
-}
-
-func (s *apiChatMemoryWorkspaceStore) List(ctx context.Context, agentID, projectID, sessionID string) ([]workspace.ObjectInfo, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	prefix := s.key(agentID, projectID, sessionID, "")
-	out := make([]workspace.ObjectInfo, 0)
-	for k, data := range s.objects {
-		if !strings.HasPrefix(k, prefix) {
-			continue
-		}
-		p := strings.TrimPrefix(k, prefix)
-		out = append(out, workspace.ObjectInfo{Path: p, Size: int64(len(data)), ContentType: s.types[k]})
-	}
-	return out, nil
-}
-
-func (s *apiChatMemoryWorkspaceStore) Delete(ctx context.Context, agentID, projectID, sessionID, p string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	k := s.key(agentID, projectID, sessionID, p)
-	delete(s.objects, k)
-	delete(s.types, k)
-	return nil
-}
-
-func (s *apiChatMemoryWorkspaceStore) Move(ctx context.Context, agentID, fromProjectID, fromSessionID, toProjectID, toSessionID string) error {
-	return nil
-}
-
-func (s *apiChatMemoryWorkspaceStore) SignedURL(ctx context.Context, agentID, projectID, sessionID, p string, ttl time.Duration) (string, error) {
-	return "", nil
-}
-
-func (s *apiChatMemoryWorkspaceStore) key(agentID, projectID, sessionID, p string) string {
-	return agentID + "/" + projectID + "/" + sessionID + "/" + p
 }
 
 type delayedCloseStreamProvider struct {
 	release     chan struct{}
 	doneSent    chan struct{}
 	ctxCanceled chan struct{}
+}
+
+type staticChatProvider struct{}
+
+func (staticChatProvider) Chat(context.Context, []provider.Message, []provider.Tool, string, int, float64) (*provider.Response, error) {
+	return &provider.Response{Content: "ok"}, nil
+}
+
+func (staticChatProvider) ChatStream(context.Context, []provider.Message, []provider.Tool, string, int, float64) (*provider.StreamReader, error) {
+	ch := make(chan provider.StreamChunk, 1)
+	go func() {
+		ch <- provider.StreamChunk{Content: "ok", Done: true}
+		close(ch)
+	}()
+	return provider.NewStreamReader(ch), nil
 }
 
 func closedTestChannel() chan struct{} {

@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -14,6 +15,49 @@ import (
 )
 
 const maxWorkspaceTextPreviewBytes int64 = 1 << 20
+const maxWorkspaceUploadBytes int64 = 100 << 20
+
+func (s *Server) handleUploadWorkspaceFile(w http.ResponseWriter, r *http.Request) {
+	b := bindRequest(r)
+	target, ok := s.workspaceTarget(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxWorkspaceUploadBytes)
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid multipart form", "invalid_request_error", "invalid_multipart")
+		return
+	}
+	src, header, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "file is required", "invalid_request_error", "file_required")
+		return
+	}
+	defer src.Close()
+	if header.Size > maxWorkspaceUploadBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "file is too large", "invalid_request_error", "file_too_large")
+		return
+	}
+	filePath, ok := cleanWorkspaceUploadPath(w, b.QueryString("path", ""), header.Filename)
+	if !ok {
+		return
+	}
+	contentType := workspaceFileContentType(filePath, header.Header.Get("Content-Type"))
+	if err := s.workspace.Put(r.Context(), target.agentID, target.projectID, target.sessionID, filePath, src, header.Size, contentType); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error(), "server_error", "workspace_upload_failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"agent_id":     target.agentID,
+		"project_id":   target.projectID,
+		"session_id":   target.sessionID,
+		"scope":        target.scope,
+		"path":         filePath,
+		"name":         path.Base(filePath),
+		"size":         header.Size,
+		"content_type": contentType,
+	})
+}
 
 func (s *Server) handleGetWorkspaceFileContent(w http.ResponseWriter, r *http.Request) {
 	b := bindRequest(r)
@@ -175,6 +219,23 @@ func cleanWorkspaceFilePath(w http.ResponseWriter, raw string) (string, bool) {
 		return "", false
 	}
 	if p == "" {
+		writeError(w, http.StatusBadRequest, "path is required", "invalid_request_error", "path_required")
+		return "", false
+	}
+	return p, true
+}
+
+func cleanWorkspaceUploadPath(w http.ResponseWriter, raw, filename string) (string, bool) {
+	raw = strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	if raw == "" {
+		filename = strings.ReplaceAll(strings.TrimSpace(filename), "\\", "/")
+		raw = path.Base(filename)
+	}
+	p, ok := cleanWorkspaceFilePath(w, raw)
+	if !ok {
+		return "", false
+	}
+	if p == "." || p == "/" {
 		writeError(w, http.StatusBadRequest, "path is required", "invalid_request_error", "path_required")
 		return "", false
 	}

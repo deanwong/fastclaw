@@ -2,8 +2,6 @@ package api
 
 import (
 	"encoding/json"
-
-	"github.com/fastclaw-ai/fastclaw/internal/agent"
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
 )
 
@@ -27,11 +25,11 @@ type chatCompletionRequest struct {
 	// Params is a fastclaw extension: a freeform structured-parameter
 	// blob the calling app submits alongside the chat.
 	Params map[string]any `json:"params,omitempty"`
-	// Images is a fastclaw extension: image attachments for the current turn.
-	Images []string `json:"images,omitempty"`
-	// ImageURLs is an accepted alias for Images.
+	// Images and ImageURLs are retained only for request compatibility.
+	// OpenAPI v1 no longer accepts chat-time file/image transport.
+	Images    []string `json:"images,omitempty"`
 	ImageURLs []string `json:"imageUrls,omitempty"`
-	// Attachments is the typed, general-purpose attachment field.
+	// Attachments references files that already exist in workspace.
 	Attachments []attachmentRequest `json:"attachments,omitempty"`
 	// Tools and ToolChoice are accepted for OpenAI compatibility. The
 	// current agent runtime uses the agent's configured tools; these are
@@ -43,37 +41,22 @@ type chatCompletionRequest struct {
 
 // attachmentRequest is the wire form of a single attachment.
 type attachmentRequest struct {
-	URL  string `json:"url"`
+	URL  string `json:"url,omitempty"`
+	Path string `json:"path,omitempty"`
 	Name string `json:"name,omitempty"`
 }
 
-// allAttachments flattens the three input shapes into one ordered slice.
-func (r chatCompletionRequest) allAttachments() []agent.Attachment {
-	n := len(r.Images) + len(r.ImageURLs) + len(r.Attachments)
-	if n == 0 {
+func (r chatCompletionRequest) workspaceAttachments() []attachmentRequest {
+	if len(r.Attachments) == 0 {
 		return nil
 	}
-	out := make([]agent.Attachment, 0, n)
-	for _, u := range r.Images {
-		out = append(out, agent.Attachment{URL: u})
-	}
-	for _, u := range r.ImageURLs {
-		out = append(out, agent.Attachment{URL: u})
-	}
+	out := make([]attachmentRequest, 0, len(r.Attachments))
 	for _, a := range r.Attachments {
-		out = append(out, agent.Attachment{URL: a.URL, Name: a.Name})
+		if a.Path == "" {
+			continue
+		}
+		out = append(out, a)
 	}
-	return out
-}
-
-// inlineImageURLs returns just the URLs eligible for vision inline.
-func (r chatCompletionRequest) inlineImageURLs() []string {
-	if len(r.Images) == 0 && len(r.ImageURLs) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(r.Images)+len(r.ImageURLs))
-	out = append(out, r.Images...)
-	out = append(out, r.ImageURLs...)
 	return out
 }
 

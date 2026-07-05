@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/fastclaw-ai/fastclaw/internal/auth"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
@@ -129,12 +131,132 @@ func TestWorkspaceFileContentAndDownload(t *testing.T) {
 	}
 }
 
+func TestWorkspaceFileUpload(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	seedSubjectAgent(t, db)
+	if err := db.SaveSession(ctx, "u-subject", "agt-msg", "sess-msg", &store.SessionRecord{}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	ws := &v1MemoryWorkspaceStore{}
+	srv := New(db, ws, Options{})
+
+	req := uploadWorkspaceFileRequest(t, "/v1/agents/agt-msg/workspace/files/upload?scope=session&session_id=sess-msg&path=docs/report.txt", "ignored.txt", "hello")
+	req.SetPathValue("agent_id", "agt-msg")
+	req.Header.Set(subjectWorkcodeHeader, "W001")
+	rr := httptest.NewRecorder()
+	srv.withSubject(srv.handleUploadWorkspaceFile)(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("upload status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var body struct {
+		Path string `json:"path"`
+		Size int64  `json:"size"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode upload body: %v", err)
+	}
+	if body.Path != "docs/report.txt" || body.Size != 5 {
+		t.Fatalf("upload body = %+v", body)
+	}
+	rc, err := ws.Get(ctx, "agt-msg", "", "sess-msg", "docs/report.txt")
+	if err != nil {
+		t.Fatalf("Get uploaded file: %v", err)
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatalf("Read uploaded file: %v", err)
+	}
+	if string(data) != "hello" {
+		t.Fatalf("uploaded data = %q", string(data))
+	}
+}
+
+func TestWorkspaceFileUploadUsesFilenameWhenPathMissing(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	seedSubjectAgent(t, db)
+	if err := db.SaveSession(ctx, "u-subject", "agt-msg", "sess-msg", &store.SessionRecord{}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	ws := &v1MemoryWorkspaceStore{}
+	srv := New(db, ws, Options{})
+
+	req := uploadWorkspaceFileRequest(t, "/v1/agents/agt-msg/workspace/files/upload?session_id=sess-msg", "../photo.png", "png")
+	req.SetPathValue("agent_id", "agt-msg")
+	req.Header.Set(subjectWorkcodeHeader, "W001")
+	rr := httptest.NewRecorder()
+	srv.withSubject(srv.handleUploadWorkspaceFile)(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("upload status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	if _, err := ws.Stat(ctx, "agt-msg", "", "sess-msg", "photo.png"); err != nil {
+		t.Fatalf("Stat uploaded file: %v", err)
+	}
+}
+
+func TestWorkspaceFileUploadRejectsTraversalPath(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	seedSubjectAgent(t, db)
+	if err := db.SaveSession(ctx, "u-subject", "agt-msg", "sess-msg", &store.SessionRecord{}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	srv := New(db, &v1MemoryWorkspaceStore{}, Options{})
+
+	req := uploadWorkspaceFileRequest(t, "/v1/agents/agt-msg/workspace/files/upload?session_id=sess-msg&path=../secret.txt", "file.txt", "secret")
+	req.SetPathValue("agent_id", "agt-msg")
+	req.Header.Set(subjectWorkcodeHeader, "W001")
+	rr := httptest.NewRecorder()
+	srv.withSubject(srv.handleUploadWorkspaceFile)(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("upload status = %d, want 400; body = %s", rr.Code, rr.Body.String())
+	}
+}
+
 type v1MemoryWorkspaceStore struct {
 	objects map[string]workspace.ObjectInfo
 	data    map[string][]byte
 }
 
-func (m *v1MemoryWorkspaceStore) Put(context.Context, string, string, string, string, io.Reader, int64, string) error {
+func uploadWorkspaceFileRequest(t *testing.T, target, filename, content string) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, err := mw.CreateFormFile("file", filename)
+	if err != nil {
+		t.Fatalf("CreateFormFile: %v", err)
+	}
+	if _, err := fw.Write([]byte(content)); err != nil {
+		t.Fatalf("write form file: %v", err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatalf("close multipart: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, target, &body)
+	req = req.WithContext(auth.WithIdentity(req.Context(), adminIdentity()))
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	return req
+}
+
+func (m *v1MemoryWorkspaceStore) Put(_ context.Context, agentID, projectID, sessionID, p string, r io.Reader, size int64, contentType string) error {
+	if m.objects == nil {
+		m.objects = make(map[string]workspace.ObjectInfo)
+	}
+	if m.data == nil {
+		m.data = make(map[string][]byte)
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	key := m.key(agentID, projectID, sessionID, p)
+	m.objects[key] = workspace.ObjectInfo{Path: p, Size: int64(len(data)), ContentType: contentType, ModTime: time.Now()}
+	m.data[key] = data
 	return nil
 }
 
