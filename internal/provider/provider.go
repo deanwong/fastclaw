@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -56,6 +57,48 @@ func (e *APIError) Error() string {
 		return fmt.Sprintf("API error %d: %s", e.StatusCode, e.Message)
 	}
 	return fmt.Sprintf("API error %d: %s", e.StatusCode, e.Body)
+}
+
+// contextOverflowMarkers are substrings providers use to signal the request
+// exceeded the model's context window. Matched case-insensitively against an
+// APIError's message + body. Covers the common OpenAI / Anthropic / vLLM /
+// DeepSeek phrasings — the set is a heuristic, not exhaustive.
+var contextOverflowMarkers = []string{
+	"context_length_exceeded",
+	"context length",
+	"maximum context",
+	"maximum context length",
+	"context window",
+	"too many tokens",
+	"reduce the length",
+	"prompt is too long",
+	"input is too long",
+	"exceeds the maximum",
+}
+
+// IsContextOverflow reports whether err is an APIError signalling the request
+// overflowed the model's context window. Used by the agent loop to decide
+// whether a compact-and-retry is worth attempting (vs. surfacing the error).
+// Only 4xx errors qualify — a 5xx is a server fault, not an over-length
+// prompt. Returns false for any non-APIError.
+func IsContextOverflow(err error) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr == nil {
+		return false
+	}
+	if apiErr.StatusCode < 400 || apiErr.StatusCode >= 500 {
+		return false
+	}
+	hay := strings.ToLower(apiErr.Message + " " + apiErr.Body)
+	for _, m := range contextOverflowMarkers {
+		if strings.Contains(hay, m) {
+			return true
+		}
+	}
+	return false
 }
 
 // Origin tags a Message that was produced by the runtime rather than a

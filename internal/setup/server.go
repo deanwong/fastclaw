@@ -38,6 +38,10 @@ type AgentHandle interface {
 	// normal send).
 	SteerWeb(sessionId, projectIDHint, text string) bool
 	WebChatHistory(sessionId string) []map[string]any
+	// WebChatContextBudget returns the current context-window budget for a
+	// session so a page reload can seed the context meter (the live
+	// context_status SSE event is not persisted).
+	WebChatContextBudget(sessionId string) agent.ContextBudget
 	WebChatSessions() []session.WebSession
 	DeleteWebChatSession(sessionId string) error
 	RenameWebChatSession(sessionId, title string) error

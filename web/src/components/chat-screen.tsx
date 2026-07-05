@@ -34,6 +34,7 @@ import { SlashMenu, BUILTIN_COMMANDS, type SlashItem } from "@/components/chat/S
 import { FileMentionMenu, type FileMentionItem } from "@/components/chat/FileMentionMenu";
 import { TodoPanel } from "@/components/chat/TodoPanel";
 import { ChatHeaderTitle } from "@/components/chat/ChatHeaderTitle";
+import { ContextBar } from "@/components/chat/ContextBar";
 import { ChatMessageList } from "@/components/chat/ChatMessageList";
 import {
   SkillComposerMenu,
@@ -190,6 +191,7 @@ export function ChatScreen() {
     todoItems,
     todoVisible,
     subagentProgress,
+    contextStatus,
     streamingMsgId,
     handleRenameTitle,
     applySteerEvent,
@@ -581,6 +583,18 @@ export function ChatScreen() {
     router.push(appPath(href));
   }, [closeFileMention, closeSkillMenu, router, selectedAgent]);
 
+  // handleSend is declared further down (useCallback); the header's
+  // "Compact now" action needs to reach it without adding it to the memo
+  // deps (which would recreate the header every render). Ref indirection
+  // keeps handleCompactNow stable and avoids the TDZ from referencing
+  // handleSend before its declaration.
+  const handleSendRef = useRef<
+    ((overrideText?: string, force?: boolean) => void) | null
+  >(null);
+  const handleCompactNow = useCallback(() => {
+    handleSendRef.current?.("/compact", true);
+  }, []);
+
   const headerSlot = useMemo(
     () => (
       <div className="flex flex-1 items-center justify-between gap-2 min-w-0">
@@ -589,23 +603,31 @@ export function ChatScreen() {
           fallback={`Chat with ${agentName || selectedAgent}`}
           onSave={handleRenameTitle}
         />
-        <button
-          type="button"
-          onClick={() => setFilesSheetOpen((v) => !v)}
-          className="shrink-0 inline-flex h-8 w-8 items-center justify-center rounded-md transition-colors text-muted-foreground hover:bg-muted/50 hover:text-foreground"
-          title={filesSheetOpen ? "Hide workspace" : "Show workspace"}
-          aria-pressed={filesSheetOpen}
-        >
-          {filesSheetOpen ? (
-            <X className="h-4 w-4" />
-          ) : (
-            <FolderOpen className="h-4 w-4" />
-          )}
-          <span className="sr-only">Toggle workspace</span>
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setFilesSheetOpen((v) => !v)}
+            className="shrink-0 inline-flex h-8 w-8 items-center justify-center rounded-md transition-colors text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+            title={filesSheetOpen ? "Hide workspace" : "Show workspace"}
+            aria-pressed={filesSheetOpen}
+          >
+            {filesSheetOpen ? (
+              <X className="h-4 w-4" />
+            ) : (
+              <FolderOpen className="h-4 w-4" />
+            )}
+            <span className="sr-only">Toggle workspace</span>
+          </button>
+        </div>
       </div>
     ),
-    [sessionTitle, agentName, selectedAgent, handleRenameTitle, filesSheetOpen],
+    [
+      sessionTitle,
+      agentName,
+      selectedAgent,
+      handleRenameTitle,
+      filesSheetOpen,
+    ],
   );
   usePageHeader(headerSlot, [headerSlot]);
 
@@ -1328,6 +1350,10 @@ export function ChatScreen() {
     }
   }, [input, attachments, selectedAgent, sessionId, sending, pathname, urlProjectId, applySteerEvent, selectedSkills, isReadOnlyView, isHydratingExistingSession, historyError, closeFileMention, closeSkillMenu]);
 
+  // Keep the ref current so the header's Compact-now action always calls
+  // the latest handleSend closure.
+  handleSendRef.current = handleSend;
+
   const handleStop = useCallback(() => {
     if (!selectedAgent || !sessionId || stopInFlightRef.current.has(sessionId)) return;
     stopInFlightRef.current.add(sessionId);
@@ -1669,6 +1695,13 @@ export function ChatScreen() {
             <Paperclip className="h-10 w-10 text-primary" />
             <p className="text-sm font-medium text-primary">松开以添加附件</p>
           </div>
+        )}
+        {/* Context window meter — compact segmented pill floating over the top
+            of the chat column (centered, non-intrusive). Hidden in the empty
+            state and self-hides until the first budget lands. Seeded from the
+            persisted budget on load so it survives a refresh. */}
+        {!isEmpty && (
+          <ContextBar status={contextStatus} onCompact={handleCompactNow} t={t} />
         )}
         {/* Messages — react-virtuoso virtual list */}
         <div className={"min-h-0 overflow-hidden " + (isEmpty ? "shrink-0" : "flex-1")}>

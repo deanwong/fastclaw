@@ -47,6 +47,16 @@ export type SubagentProgressState = {
   tools?: string[];
 };
 
+/** Current context-window budget for a session, fed by context_status
+ *  events. Drives the header context meter ring. Null until the first
+ *  event lands (fresh session / no response yet). */
+export type ContextStatusState = {
+  used: number;
+  window: number;
+  percent: number;
+  threshold: number;
+};
+
 /** The slice of per-session state that drives React rendering. */
 export interface SessionRenderState {
   messages: ChatMessage[];
@@ -63,6 +73,10 @@ export interface SessionRenderState {
   todoItems: TodoItem[];
   todoVisible: boolean;
   subagentProgress: SubagentProgressState | null;
+  /** Current context-window budget, updated by context_status events and
+   *  seeded from the persisted budget on history load. Null until known.
+   *  Read by the top-of-column ContextBar. */
+  contextStatus: ContextStatusState | null;
   /**
    * Mirrors SessionInternalState.streamingMsgId into the render slice so
    * chat bubbles can detect whether they are the live streaming target and
@@ -100,6 +114,7 @@ function makeDefaultRender(): SessionRenderState {
     todoItems: [],
     todoVisible: false,
     subagentProgress: null,
+    contextStatus: null,
     streamingMsgId: null,
   };
 }

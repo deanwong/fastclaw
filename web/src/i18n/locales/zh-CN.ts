@@ -830,6 +830,13 @@ export const zhCN: Messages = {
   chat: {
     historyHint: "按 ↑ 或 ↓ 键浏览历史消息",
     heroTitle: "想法，即刻激活 ~",
+    contextMeter: {
+      title: "上下文用量",
+      usage: "已用 {used} / {window} tokens",
+      noData: "暂无用量 — 发送消息后开始统计。",
+      compactNow: "立即压缩",
+      compactedNote: "已压缩上下文（{before} → {after} 条消息）。",
+    },
     files: "文件",
     yourFiles: "你的文件",
     showMoreFiles: "展开剩余 {count} 个文件",

@@ -270,15 +270,31 @@ func (a *Agent) slashCompact(msg bus.InboundMessage) slashResult {
 		return slashResult{handled: true, reply: "No messages to compact."}
 	}
 
-	result, err := CompactMessages(sessionMsgs, a.homePath, a.provider, a.model)
+	// A manual /compact always forces at least a prune pass, even when the
+	// session is under threshold — the user explicitly asked to reclaim
+	// context. budget.Used/Threshold still drive the "did it help" report.
+	budget := a.budgetForSession(sess, sessionMsgs)
+	result, err := CompactMessages(sessionMsgs, budget.Used, budget.Threshold, a.homePath, a.provider, a.model, true)
 	if err != nil {
 		return slashResult{handled: true, reply: fmt.Sprintf("Compaction error: %v", err)}
 	}
-	if result != nil && result.Pruned {
+	if result != nil && result.Pruned && len(result.Messages) < len(sessionMsgs) {
 		sess.ReplaceMessages(result.Messages)
-		return slashResult{handled: true, reply: fmt.Sprintf("✅ Compacted: %d → %d messages.", len(sessionMsgs), len(result.Messages))}
+		after := a.budgetForSession(sess, result.Messages)
+		return slashResult{handled: true, reply: fmt.Sprintf(
+			"✅ Compacted: %d → %d messages (~%d%% → ~%d%% of context).",
+			len(sessionMsgs), len(result.Messages),
+			int(budget.Percent*100), int(after.Percent*100),
+		)}
 	}
-	return slashResult{handled: true, reply: "Session is within limits, no compaction needed."}
+	if result != nil && result.Pruned {
+		// Pruned in place (same message count, tool results stripped).
+		sess.ReplaceMessages(result.Messages)
+	}
+	return slashResult{handled: true, reply: fmt.Sprintf(
+		"Nothing to compact — session is small (~%d%% of context).",
+		int(budget.Percent*100),
+	)}
 }
 
 func (a *Agent) slashStatus(msg bus.InboundMessage) slashResult {

@@ -142,16 +142,23 @@ func (a *Agent) finishPrepareTurn(ctx context.Context, req TurnRequest, prep pre
 	prep.sess.Append(buildUserMessage(msg))
 
 	sessionMsgs := prep.sess.GetMessages()
-	compactResult, err := CompactMessages(sessionMsgs, a.homePath, a.provider, a.model)
+	budget := a.budgetForSession(prep.sess, sessionMsgs)
+	compactResult, err := CompactMessages(sessionMsgs, budget.Used, budget.Threshold, a.homePath, a.provider, a.model, false)
 	if err != nil {
 		logx.Warn(ctx, "compaction error", "agent", a.name, "error", err)
 	}
 	if compactResult != nil && compactResult.Pruned {
+		before := len(sessionMsgs)
 		prep.sess.ReplaceMessages(compactResult.Messages)
 		sessionMsgs = compactResult.Messages
 		if logCompaction {
 			logx.Info(ctx, "context compacted", "agent", a.name, "log_file", compactResult.LogFile)
 		}
+		// Notify the UI that an auto-compaction happened this turn. Recompute
+		// the budget over the reduced set so the ring drops immediately
+		// rather than waiting for the next response's real InputTokens.
+		after := a.budgetForSession(prep.sess, sessionMsgs)
+		emitContextStatus(ctx, after, true, before, len(sessionMsgs))
 	}
 
 	return preparedTurn{
@@ -549,9 +556,61 @@ func (r turnRunner) callModel(ctx context.Context, msg bus.InboundMessage, turnS
 	dumpLLMRequest(a.name, a.model, llmMessages, callTools)
 	resp, err := r.modelCaller.Complete(ctx, ModelCallRequest{Messages: llmMessages, Tools: callTools})
 
+	// Context-overflow recovery: if the request exceeded the model's window,
+	// force-compact the conversation tail (leaving the leading system block
+	// intact) and retry ONCE. Estimator undercounts can let a turn slip past
+	// the pre-send budget check and only fail here — this turns a hard error
+	// into a degraded-but-working turn. One retry only; a second overflow
+	// falls through to the caller's termination path.
+	if provider.IsContextOverflow(err) {
+		if retried, ok := r.compactAndRetryOnOverflow(ctx, msg, turnState, state, llmMessages, callTools); ok {
+			resp, err = retried, nil
+		}
+	}
+
 	hcAfter := &HookContext{AgentName: a.name, Point: AfterModelCall, Messages: messages, Response: resp, Error: err, StartTime: hcBefore.StartTime, Channel: msg.Channel, AccountID: msg.AccountID, ChatID: msg.ChatID, UserID: a.ownerUserID, GoalSessionKey: turnState.GoalSessionKey}
 	a.hooks.Run(ctx, hcAfter)
 	return resp, err
+}
+
+// compactAndRetryOnOverflow force-compacts the conversation tail of llmMessages
+// (preserving the leading system block) and re-issues the model call once.
+// Returns (response, true) on a successful retry, (nil, false) if compaction
+// couldn't shrink the payload or the retry also failed — the caller then
+// surfaces the original overflow error.
+func (r turnRunner) compactAndRetryOnOverflow(ctx context.Context, msg bus.InboundMessage, turnState *tools.TurnState, state *turnRunState, llmMessages []provider.Message, callTools []provider.Tool) (*provider.Response, bool) {
+	a := r.agent
+	// Split off the leading system messages — buildTurnMessages front-loads
+	// them and CompactMessages assumes a conversation list, not a system
+	// preamble.
+	head := 0
+	for head < len(llmMessages) && llmMessages[head].Role == "system" {
+		head++
+	}
+	tail := llmMessages[head:]
+	if len(tail) == 0 {
+		return nil, false // nothing but system prompt — can't shrink here
+	}
+	// force=true, threshold from the model window. Used is irrelevant under
+	// force but pass the estimate for the log line.
+	result, cErr := CompactMessages(tail, EstimateTokens(tail), a.effectiveContextWindow(), a.homePath, a.provider, a.model, true)
+	if cErr != nil || result == nil || !result.Pruned || len(result.Messages) >= len(tail) {
+		return nil, false
+	}
+	logx.Warn(ctx, "context overflow: compacted and retrying",
+		"agent", a.name, "messages_before", len(tail), "messages_after", len(result.Messages))
+
+	retryMessages := make([]provider.Message, 0, head+len(result.Messages))
+	retryMessages = append(retryMessages, llmMessages[:head]...)
+	retryMessages = append(retryMessages, result.Messages...)
+
+	dumpLLMRequest(a.name, a.model, retryMessages, callTools)
+	resp, err := r.modelCaller.Complete(ctx, ModelCallRequest{Messages: retryMessages, Tools: callTools})
+	if err != nil {
+		logx.Error(ctx, "context overflow: retry after compaction still failed", "agent", a.name, "error", err)
+		return nil, false
+	}
+	return resp, true
 }
 
 // dumpLLMRequest appends the full LLM-bound payload to a dedicated file
@@ -667,7 +726,7 @@ func (r turnRunner) runIteration(
 		iterSpan.End(err)
 		return true, TurnResult{Reply: terminationContent, TerminationReason: reason, ToolCallCount: state.totalToolCalls, IterationCount: i + 1}
 	}
-	a.meterTokens(ctx, sess.Key(), resp.Usage)
+	a.meterTokens(ctx, sess, resp.Usage)
 	a.maybeRecoverToolCalls(resp)
 
 	if !resp.HasToolCalls() {
@@ -811,7 +870,7 @@ func (r turnRunner) forceFinalDelivery(ctx context.Context, msg bus.InboundMessa
 	}
 	if finalErr == nil {
 		finalContent = finalResp.Content
-		a.meterTokens(ctx, sess.Key(), finalResp.Usage)
+		a.meterTokens(ctx, sess, finalResp.Usage)
 	}
 	if finalContent == "" {
 		finalContent = forcedFinalDeliveryFallback(state.terminationReason, a.maxToolIterations)
@@ -938,7 +997,7 @@ func (r turnRunner) streamFinalResponse(ctx context.Context, inboundMsg bus.Inbo
 			endErr = err
 			return
 		}
-		a.meterTokens(ctx, sess.Key(), streamUsage)
+		a.meterTokens(ctx, sess, streamUsage)
 		resp := &provider.Response{
 			Content:      full.String(),
 			Thinking:     thinking,
@@ -1250,7 +1309,7 @@ func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.
 			endErr = err
 			return
 		}
-		a.meterTokens(ctx, sess.Key(), streamUsage)
+		a.meterTokens(ctx, sess, streamUsage)
 		resp := &provider.Response{
 			Content:      full.String(),
 			Thinking:     thinking,

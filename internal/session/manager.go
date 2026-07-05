@@ -68,6 +68,14 @@ type Session struct {
 	turnDepth int
 	steerBuf  []provider.Message
 	loadErr   error
+
+	// lastInputTokens is the provider-reported InputTokens from the most
+	// recent Chat response on this session. It's the ground-truth size of
+	// the full context (system + history + tools) that was actually sent
+	// to the model — far more accurate than a chars/4 estimate. Zero until
+	// the first response lands; context-budget code falls back to an
+	// estimate in that window. Guarded by mu.
+	lastInputTokens int
 }
 
 type turnState int
@@ -88,6 +96,27 @@ func (s *Session) LoadError() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.loadErr
+}
+
+// SetLastInputTokens records the provider-reported input-token count from
+// the most recent Chat response. Called from the agent's metering path.
+// Zero is ignored so a provider that didn't report usage doesn't wipe a
+// previously-good value.
+func (s *Session) SetLastInputTokens(n int) {
+	if n <= 0 {
+		return
+	}
+	s.mu.Lock()
+	s.lastInputTokens = n
+	s.mu.Unlock()
+}
+
+// LastInputTokens returns the most recent provider-reported input-token
+// count, or 0 if no response has reported usage yet.
+func (s *Session) LastInputTokens() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastInputTokens
 }
 
 type sessionContextSnapshot struct {

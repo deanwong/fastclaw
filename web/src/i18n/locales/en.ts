@@ -866,6 +866,13 @@ export const en = {
   chat: {
     historyHint: "Press ↑ or ↓ to navigate message history",
     heroTitle: "Let's Spin Ideas into Action ～",
+    contextMeter: {
+      title: "Context usage",
+      usage: "{used} / {window} tokens used",
+      noData: "No usage yet — send a message to start tracking.",
+      compactNow: "Compact now",
+      compactedNote: "Compacted context ({before} → {after} messages).",
+    },
     files: "Files",
     yourFiles: "Your files",
     showMoreFiles: "Show {count} more files",

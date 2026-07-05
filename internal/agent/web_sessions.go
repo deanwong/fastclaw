@@ -159,6 +159,21 @@ func (a *Agent) WebChatHistory(sessionId string) []map[string]any {
 	return history
 }
 
+// WebChatContextBudget returns the current context-window budget for a web
+// session so a page reload can seed the context meter without waiting for the
+// next turn's live context_status event (which is not persisted/replayed).
+// Uses the session's cached provider-reported input tokens when present, else
+// a chars/4 estimate over the working set. Returns the zero budget with a
+// valid Window when the session is empty.
+func (a *Agent) WebChatContextBudget(sessionId string) ContextBudget {
+	if sessionId == "" {
+		sessionId = "web-ui"
+	}
+	resolved := a.sessions.ResolveSessionKey(sessionId)
+	sess := a.sessions.GetByKey(resolved)
+	return a.budgetForSession(sess, sess.GetMessages())
+}
+
 // WebChatSessions returns a list of web chat sessions with metadata.
 func (a *Agent) WebChatSessions() []session.WebSession {
 	return a.sessions.ListWebSessions()

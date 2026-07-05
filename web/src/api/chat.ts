@@ -44,9 +44,17 @@ export interface ChatSessionEntry {
   updatedAt?: number;
 }
 
+export interface ContextBudget {
+  used: number;
+  window: number;
+  percent: number;
+  threshold: number;
+}
+
 export interface ChatHistoryResult {
   history: ChatHistoryMessage[];
   latestEventSeq: number;
+  contextBudget: ContextBudget | null;
 }
 
 export type ProjectWorkspaceMode = "isolated_sessions" | "shared";
@@ -151,7 +159,7 @@ export async function getChatHistoryWithCursor(
   const res = await apiFetch(
     `/api/chat/history?agentId=${encodeURIComponent(agentId)}&sessionId=${encodeURIComponent(sessionId)}`,
   );
-  if (!res.ok) return { history: [], latestEventSeq: -1 };
+  if (!res.ok) return { history: [], latestEventSeq: -1, contextBudget: null };
   const data = await res.json();
   const history: ChatHistoryMessage[] = Array.isArray(data?.history)
     ? data.history
@@ -160,7 +168,17 @@ export async function getChatHistoryWithCursor(
       : [];
   const seqRaw = data?.latestEventSeq;
   const latestEventSeq = typeof seqRaw === "number" ? seqRaw : -1;
-  return { history, latestEventSeq };
+  const cb = data?.contextBudget;
+  const contextBudget: ContextBudget | null =
+    cb && typeof cb.window === "number"
+      ? {
+          used: typeof cb.used === "number" ? cb.used : 0,
+          window: cb.window,
+          percent: typeof cb.percent === "number" ? cb.percent : 0,
+          threshold: typeof cb.threshold === "number" ? cb.threshold : 0,
+        }
+      : null;
+  return { history, latestEventSeq, contextBudget };
 }
 
 export async function getChatSessions(

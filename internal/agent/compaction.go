@@ -20,11 +20,31 @@ const (
 	truncatedPlaceholder = "[Result truncated - see memory logs]"
 )
 
-// EstimateTokens provides a rough token estimate: chars/4.
+// estimateOverheadTokens is a flat allowance (in tokens) added to the
+// chars/4 estimate to account for the system prompt + tool definitions
+// that EstimateTokens can't see (it only gets the conversation messages).
+// Rough but bounded — only used on the first turn before the provider
+// reports a real InputTokens count, after which contextUsedTokens prefers
+// the accurate value.
+const estimateOverheadTokens = 2000
+
+// EstimateTokens provides a rough token estimate (chars/4) over a message
+// list, plus a flat overhead for the system prompt + tool schemas the
+// caller doesn't pass in. Counts every field that ships to the model:
+// Content, multimodal ContentParts text, extended-thinking blocks, and
+// tool-call name/arguments. Image parts are not counted (their token cost
+// depends on resolution and can't be derived from the URL) — the real
+// InputTokens from the provider covers that once the first response lands.
 func EstimateTokens(messages []provider.Message) int {
-	total := 0
+	total := estimateOverheadTokens
 	for _, m := range messages {
 		total += len(m.Content) / 4
+		total += len(m.Thinking) / 4
+		for _, p := range m.ContentParts {
+			if p.Type == "text" {
+				total += len(p.Text) / 4
+			}
+		}
 		for _, tc := range m.ToolCalls {
 			total += len(tc.Function.Arguments) / 4
 			total += len(tc.Function.Name) / 4
@@ -40,31 +60,54 @@ type CompactResult struct {
 	LogFile  string
 }
 
-// CompactMessages prunes and optionally compresses the message history when it exceeds the token threshold.
-// Step 1 (Pruning): For messages older than PruneTurnAge, strip tool result content.
-// Step 2 (Compression): If still over threshold after pruning, summarize older messages
-// using the LLM and write full history to a log file.
-func CompactMessages(messages []provider.Message, workspace string, prov provider.Provider, model string) (*CompactResult, error) {
-	tokens := EstimateTokens(messages)
-	if tokens < DefaultTokenThreshold {
+// CompactMessages prunes and optionally compresses the message history when
+// the context reaches the given threshold.
+//
+// usedTokens is the caller's best estimate of the CURRENT context size
+// (provider-reported InputTokens when available, else a chars/4 estimate —
+// see contextUsedTokens). threshold is the model-aware trigger point
+// (ContextBudget.Threshold = window * ratio). Passing these in lets the
+// decision be model-aware instead of pinned to a global 80K constant.
+//
+// Because usedTokens reflects the full context (system + tools + history)
+// but the prune/compress steps only mutate the message list, we track
+// reductions as estimate DELTAS applied to the real baseline rather than
+// re-estimating absolute values (which would silently drop the system +
+// tool-schema cost and under-count).
+//
+// Step 1 (Pruning): strip tool-result content from messages older than
+// PruneTurnAge. Step 2 (Compression): if still over threshold, summarize
+// older messages via the LLM. Full history is logged before any mutation.
+//
+// force=true skips the threshold gate and always prunes (used by an
+// explicit /compact) — it still no-ops when there's nothing to prune.
+func CompactMessages(messages []provider.Message, usedTokens, threshold int, workspace string, prov provider.Provider, model string, force bool) (*CompactResult, error) {
+	if threshold <= 0 {
+		threshold = DefaultTokenThreshold
+	}
+	if !force && usedTokens < threshold {
 		return &CompactResult{Messages: messages}, nil
 	}
 
-	slog.Info("context compaction triggered", "tokens", tokens, "threshold", DefaultTokenThreshold, "message_count", len(messages))
+	slog.Info("context compaction triggered", "used_tokens", usedTokens, "threshold", threshold, "message_count", len(messages), "force", force)
 
-	// Write full history to log file before any modifications
+	// Write full history to log file before any modifications.
 	logFile, err := writeHistoryLog(messages, workspace)
 	if err != nil {
 		slog.Warn("failed to write history log", "error", err)
 	}
 
-	// Step 1: Pruning - strip tool results from older messages
+	// Baseline estimate over the untouched list; used only to measure the
+	// delta each step removes, which we subtract from the real usedTokens.
+	baseEst := EstimateTokens(messages)
+
+	// Step 1: Pruning - strip tool results from older messages.
 	pruned := pruneOldToolResults(messages)
-	prunedTokens := EstimateTokens(pruned)
+	prunedUsed := usedTokens - (baseEst - EstimateTokens(pruned))
 
-	slog.Info("after pruning", "tokens_before", tokens, "tokens_after", prunedTokens)
+	slog.Info("after pruning", "used_before", usedTokens, "used_after", prunedUsed)
 
-	if prunedTokens < DefaultTokenThreshold {
+	if prunedUsed < threshold {
 		return &CompactResult{
 			Messages: pruned,
 			Pruned:   true,
@@ -72,7 +115,8 @@ func CompactMessages(messages []provider.Message, workspace string, prov provide
 		}, nil
 	}
 
-	// Step 2: Compression - summarize older messages
+	// Step 2: Compression - summarize older messages.
+	prunedEst := EstimateTokens(pruned)
 	compressed, err := compressOlderMessages(pruned, prov, model)
 	if err != nil {
 		slog.Warn("compression failed, using pruned messages", "error", err)
@@ -83,7 +127,8 @@ func CompactMessages(messages []provider.Message, workspace string, prov provide
 		}, nil
 	}
 
-	slog.Info("after compression", "tokens_before", prunedTokens, "tokens_after", EstimateTokens(compressed))
+	compressedUsed := prunedUsed - (prunedEst - EstimateTokens(compressed))
+	slog.Info("after compression", "used_before", prunedUsed, "used_after", compressedUsed)
 
 	return &CompactResult{
 		Messages: compressed,

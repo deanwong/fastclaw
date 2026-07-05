@@ -21,7 +21,8 @@ export interface ChatStreamEvent {
     | "steer"
     | "error"
     | "done"
-    | "subagent_progress";
+    | "subagent_progress"
+    | "context_status";
   // Per-session monotonic sequence assigned by chat_events. Lets the
   // chat page dedupe events arriving on both the active POST stream
   // and the parallel /api/chat/subscribe SSE connection. -1 means
@@ -55,6 +56,16 @@ export interface ChatStreamEvent {
     max?: number;
     phase?: "thinking" | "running" | "final-delivery" | "done";
     tools?: string[];
+    // context_status payload — current context-window budget. Drives the
+    // header context meter ring. compacted=true marks the event emitted
+    // right after an auto-compaction (with messagesBefore/After counts).
+    used?: number;
+    window?: number;
+    percent?: number;
+    threshold?: number;
+    compacted?: boolean;
+    messagesBefore?: number;
+    messagesAfter?: number;
   };
 }
 

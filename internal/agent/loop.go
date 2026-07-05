@@ -45,6 +45,7 @@ type Agent struct {
 	hooks                *HookRegistry
 	model                string
 	maxTokens            int
+	contextWindow        int // model's total context size; 0 → DefaultContextWindow
 	temperature          float64
 	maxToolIterations    int
 	maxParallelToolCalls int // 0 = unlimited
@@ -511,6 +512,7 @@ func NewAgentWithSkillsCfg(rc config.ResolvedAgent, prov provider.Provider, mb *
 		hooks:                hooks,
 		model:                rc.Model,
 		maxTokens:            rc.MaxTokens,
+		contextWindow:        rc.ContextWindow,
 		temperature:          rc.Temperature,
 		maxToolIterations:    maxToolIterations,
 		maxParallelToolCalls: rc.MaxParallelToolCalls,
@@ -703,18 +705,49 @@ func (a *Agent) runtimeTracerOrNoop() observability.RuntimeTracer {
 	return a.runtimeTracer
 }
 
+// effectiveContextWindow returns the model's context window, falling back
+// to config.DefaultContextWindow when the model wasn't catalogued (0).
+func (a *Agent) effectiveContextWindow() int {
+	if a.contextWindow > 0 {
+		return a.contextWindow
+	}
+	return config.DefaultContextWindow
+}
+
 // meterTokens records one Chat call's token counts. Safe to call with
 // zero usage (still bumps request_count). Errors are logged but never
 // propagated — metering must not break the chat path. The agent's
 // configured model string carries the provider prefix when a per-agent
 // override is set; we split it so the meter stores provider and model
 // in their own columns rather than mashing them together.
-func (a *Agent) meterTokens(ctx context.Context, sessionKey string, u provider.Usage) {
+func (a *Agent) meterTokens(ctx context.Context, sess *session.Session, u provider.Usage) {
+	// Cache the real input-token count on the session regardless of whether
+	// admin metering is wired — the context-budget UI reads it as the
+	// ground-truth current context size. Ignores zero (provider didn't
+	// report usage) so a good value isn't wiped.
+	if sess != nil {
+		// True prompt size = uncached input + cached-read + cache-creation.
+		// Providers that cache (OpenAI-compat, DeepSeek, …) report only the
+		// UNCACHED remainder in InputTokens and move the reused history into
+		// CacheReadTokens; feeding InputTokens alone would make the context
+		// ring collapse to just this turn's new tokens on every cached turn.
+		// Anthropic (no cache_control) leaves the cache fields at 0, so the
+		// sum equals InputTokens there. See openaiUsageToProvider.
+		promptTokens := u.InputTokens + u.CacheReadTokens + u.CacheCreationTokens
+		sess.SetLastInputTokens(promptTokens)
+		// Push the fresh budget to the UI ring. This is the exact context
+		// size the model just saw, so it's the most accurate update point.
+		// Zero-usage responses skip (SetLastInputTokens ignored them, so the
+		// budget would be stale/estimated anyway).
+		if promptTokens > 0 {
+			emitContextStatus(ctx, ComputeBudget(promptTokens, a.effectiveContextWindow()), false, 0, 0)
+		}
+	}
 	if a.meter == nil {
 		return
 	}
 	prov, mdl := provider.SplitProviderModel(a.model)
-	err := a.meter.RecordTokens(ctx, a.ownerUserID, a.agentID, sessionKey, prov, mdl,
+	err := a.meter.RecordTokens(ctx, a.ownerUserID, a.agentID, sess.Key(), prov, mdl,
 		usage.Tokens{
 			Input:         u.InputTokens,
 			Output:        u.OutputTokens,
@@ -1411,7 +1444,7 @@ func (a *Agent) handlePlanMode(ctx context.Context, msg bus.InboundMessage) stri
 		content := "Sorry, I couldn't draft the plan — the LLM call failed."
 		return content
 	}
-	a.meterTokens(ctx, sess.Key(), resp.Usage)
+	a.meterTokens(ctx, sess, resp.Usage)
 
 	planMeta := map[string]any{"planMode": true}
 	sess.Append(provider.Message{

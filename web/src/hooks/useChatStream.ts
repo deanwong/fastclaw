@@ -62,6 +62,7 @@ export function useChatStream({
     todoItems,
     todoVisible,
     subagentProgress,
+    contextStatus,
     streamingMsgId,
   } = useSyncExternalStore(subscribeActiveSession, getActiveSnapshot);
 
@@ -162,12 +163,32 @@ export function useChatStream({
       .catch(() => {});
 
     getChatHistoryWithCursor(selectedAgent, sid)
-      .then(async ({ history, latestEventSeq }) => {
+      .then(async ({ history, latestEventSeq, contextBudget }) => {
         // Superseded by a newer fetch for the same session.
         if (chatSessionStore.getInternal(sid).historyGen !== gen) return;
         const internal2 = chatSessionStore.getInternal(sid);
         if (latestEventSeq > internal2.maxSeq) internal2.maxSeq = latestEventSeq;
         internal2.subscribeSince = latestEventSeq;
+
+        // Seed the context meter from the persisted budget so it survives a
+        // refresh. Skip while a live stream owns this session — meterTokens
+        // will push a fresher context_status. Only seed when the server
+        // actually reported usage (used>0); a zero-usage fresh session keeps
+        // the meter empty rather than showing a misleading 0%.
+        if (
+          contextBudget &&
+          contextBudget.used > 0 &&
+          !chatSessionStore.getSession(sid).sending
+        ) {
+          chatSessionStore.patchSession(sid, {
+            contextStatus: {
+              used: contextBudget.used,
+              window: contextBudget.window,
+              percent: contextBudget.percent,
+              threshold: contextBudget.threshold,
+            },
+          });
+        }
 
         // CRITICAL: if the session is actively streaming, do NOT replace
         // the messages array with stale DB history. The handleSend callback
@@ -262,6 +283,14 @@ export function useChatStream({
           max?: number;
           phase?: "thinking" | "running" | "final-delivery" | "done";
           tools?: string[];
+          // context_status fields
+          used?: number;
+          window?: number;
+          percent?: number;
+          threshold?: number;
+          compacted?: boolean;
+          messagesBefore?: number;
+          messagesAfter?: number;
         };
       };
       try {
@@ -431,6 +460,31 @@ export function useChatStream({
             }
             break;
           }
+          case "context_status": {
+            claim();
+            if (typeof data.data?.window === "number") {
+              chatSessionStore.patchSession(sid, {
+                contextStatus: {
+                  used: data.data?.used ?? 0,
+                  window: data.data.window,
+                  percent: data.data?.percent ?? 0,
+                  threshold: data.data?.threshold ?? 0,
+                },
+              });
+            }
+            if (data.data?.compacted && typeof window !== "undefined") {
+              window.dispatchEvent(
+                new CustomEvent("fastclaw:context-compacted", {
+                  detail: {
+                    sessionId: sid,
+                    before: data.data?.messagesBefore,
+                    after: data.data?.messagesAfter,
+                  },
+                }),
+              );
+            }
+            break;
+          }
           case "steer": {
             claim();
             applySteerEvent(sid, data.data?.content || "");
@@ -589,6 +643,7 @@ export function useChatStream({
     todoItems,
     todoVisible,
     subagentProgress,
+    contextStatus,
     streamingMsgId,
     handleRenameTitle,
     applySteerEvent,

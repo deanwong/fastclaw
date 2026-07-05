@@ -137,6 +137,7 @@ func (a *Agent) chatterLocation(chatterUID string) *time.Location {
 func (a *Agent) UpdateConfig(rc config.ResolvedAgent) {
 	a.model = rc.Model
 	a.maxTokens = rc.MaxTokens
+	a.contextWindow = rc.ContextWindow
 	a.temperature = rc.Temperature
 	a.maxToolIterations = resolvedMaxToolIterations(rc.MaxToolIterations)
 	a.maxParallelToolCalls = rc.MaxParallelToolCalls

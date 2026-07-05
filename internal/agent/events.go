@@ -12,8 +12,32 @@ import (
 
 // ChatEvent represents a real-time event emitted during the agent ReAct loop.
 type ChatEvent struct {
-	Type string         `json:"type"` // "content", "content_delta", "tool_call", "tool_result", "steer", "error", "done", "turn_pending", "subagent_progress"
+	Type string         `json:"type"` // "content", "content_delta", "tool_call", "tool_result", "steer", "error", "done", "turn_pending", "subagent_progress", "context_status"
 	Data map[string]any `json:"data,omitempty"`
+}
+
+// emitContextStatus fans out a live-only context_status event carrying the
+// current context budget. Consumed by the frontend context meter (the
+// header ring). compacted flags the event that follows an auto-compaction
+// so the UI can show a one-time "compacted" note; before/after are message
+// counts for that note (ignored when compacted is false).
+//
+// Live-only (not persisted): see emitEvent's context_status skip. On
+// reconnect the ring just waits for the next turn's update — the value is
+// ephemeral by nature.
+func emitContextStatus(ctx context.Context, b ContextBudget, compacted bool, before, after int) {
+	data := map[string]any{
+		"used":      b.Used,
+		"window":    b.Window,
+		"percent":   b.Percent,
+		"threshold": b.Threshold,
+	}
+	if compacted {
+		data["compacted"] = true
+		data["messagesBefore"] = before
+		data["messagesAfter"] = after
+	}
+	emitEvent(ctx, ChatEvent{Type: "context_status", Data: data})
 }
 
 type TurnTerminationReason string
@@ -133,7 +157,7 @@ func emitEvent(ctx context.Context, evt ChatEvent) {
 	// no replay value: the trailing `content` event carries the full
 	// final text, so a refresh in the middle of a turn just rejoins
 	// the live hub and gets the final on completion.
-	persist := evt.Type != "content_delta"
+	persist := evt.Type != "content_delta" && evt.Type != "context_status"
 
 	if persist && stream != nil && stream.sink != nil && stream.userID != "" && stream.sessionKey != "" {
 		blob, _ := json.Marshal(evt.Data)

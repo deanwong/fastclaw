@@ -1817,7 +1817,13 @@ func (s *Server) handleChatHistory(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusNotFound, map[string]any{"error": "agent not found"})
 		return
 	}
-	resp := map[string]any{"history": ag.WebChatHistory(sessionID)}
+	resp := map[string]any{
+		"history": ag.WebChatHistory(sessionID),
+		// contextBudget seeds the frontend context meter on page load so it
+		// survives a refresh (the live context_status SSE event is not
+		// persisted/replayed).
+		"contextBudget": ag.WebChatContextBudget(sessionID),
+	}
 	// latestEventSeq is the resume cursor for /api/chat/subscribe — the
 	// client opens that endpoint with `since=<latestEventSeq>` so a
 	// fresh page load picks up only deltas it hasn't already rendered.

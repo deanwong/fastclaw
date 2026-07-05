@@ -684,6 +684,11 @@ type ResolvedAgent struct {
 	Workspace            string
 	Model                string
 	MaxTokens            int
+	// ContextWindow is the model's total context size in tokens, resolved
+	// from the matching ModelEntry in Providers[*].Models. Zero when the
+	// model isn't found in any provider catalog — callers fall back to
+	// DefaultContextWindow. Drives context-budget / compaction thresholds.
+	ContextWindow        int
 	Temperature          float64
 	MaxToolIterations    int
 	MaxParallelToolCalls int
@@ -970,7 +975,68 @@ func (cfg *Config) MergedAgentConfig(entry AgentEntry) ResolvedAgent {
 		}
 	}
 
+	// Resolve context window from the model catalog. Done last so it sees
+	// the final resolved.Model (after entry + fileCfg overrides). Stays 0
+	// when the model isn't catalogued — the agent falls back to
+	// DefaultContextWindow at runtime.
+	resolved.ContextWindow = contextWindowForModel(resolved.Model, resolved.Providers)
+
 	return resolved
+}
+
+// DefaultContextWindow is the fallback context size (tokens) used when a
+// model has no catalogued ContextWindow. 200K matches the frontend model
+// form default and the common Claude/GPT-class window; conservative
+// enough that budget math never divides by zero.
+const DefaultContextWindow = 200000
+
+// contextWindowForModel looks up the ContextWindow for a "<provider>/<model>"
+// (or bare "<model>") string in the resolved provider catalog. Returns 0
+// when no matching ModelEntry carries a positive ContextWindow, letting
+// callers apply DefaultContextWindow. When the model string has a provider
+// prefix we search that provider first, then fall back to scanning all
+// providers (per-agent overrides may store the model under the shared
+// provider key).
+func contextWindowForModel(model string, providers map[string]ProviderConfig) int {
+	if model == "" || len(providers) == 0 {
+		return 0
+	}
+	prov, modelID := splitProviderModel(model)
+	if prov != "" {
+		if pc, ok := providers[prov]; ok {
+			if cw := modelContextWindow(pc.Models, modelID); cw > 0 {
+				return cw
+			}
+		}
+	}
+	// No prefix, or prefixed lookup missed — scan every provider for the
+	// bare model id.
+	for _, pc := range providers {
+		if cw := modelContextWindow(pc.Models, modelID); cw > 0 {
+			return cw
+		}
+	}
+	return 0
+}
+
+func modelContextWindow(models []ModelEntry, modelID string) int {
+	for _, m := range models {
+		if m.ID == modelID && m.ContextWindow > 0 {
+			return m.ContextWindow
+		}
+	}
+	return 0
+}
+
+// splitProviderModel splits "<providerKey>/<modelId>" into its two parts.
+// No slash → provider is "" and the whole string is the model. Kept local
+// to avoid a config→provider import cycle (provider already imports config);
+// mirrors provider.SplitProviderModel.
+func splitProviderModel(s string) (provider, model string) {
+	if idx := strings.Index(s, "/"); idx >= 0 {
+		return s[:idx], s[idx+1:]
+	}
+	return "", s
 }
 
 // ResolveAgents builds resolved agent configs from a list of entries.
