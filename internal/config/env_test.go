@@ -284,6 +284,25 @@ func TestLoadEnvAppliesWorkspaceStoreConfig(t *testing.T) {
 	}
 }
 
+func TestLoadEnvAppliesSessionArchiveConfig(t *testing.T) {
+	t.Setenv("FASTCLAW_SESSION_ARCHIVE_ENABLED", "true")
+	t.Setenv("FASTCLAW_SESSION_ARCHIVE_AUTOSCAN_ENABLED", "true")
+	t.Setenv("FASTCLAW_SESSION_ARCHIVE_IDLE_DAYS", "3")
+
+	cfg := &Config{}
+	LoadEnv().ApplyToConfig(cfg)
+
+	if !cfg.SessionArchive.Enabled {
+		t.Fatal("session archive enabled = false")
+	}
+	if !cfg.SessionArchive.AutoScan {
+		t.Fatal("session archive autoScan = false")
+	}
+	if got := cfg.SessionArchive.IdleDays; got != 3 {
+		t.Fatalf("session archive idleDays = %d", got)
+	}
+}
+
 func TestPluginsDirReadsEnv(t *testing.T) {
 	t.Setenv("FASTCLAW_PLUGINS_DIR", "/tmp/crew-custom/plugins")
 

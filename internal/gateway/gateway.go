@@ -175,6 +175,7 @@ type Gateway struct {
 	accounts              *users.Accounts
 	holderID              string
 	workspace             *workspace.WorkspaceRuntime
+	archiveCfg            config.SessionArchiveCfg
 	usageScanner          *workspace.DirectFSUsageScanner
 	sandboxPool           sandbox.ExecutorPool
 	turnLifecycleRegistry turnlifecycle.Registry
@@ -261,6 +262,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 	osCfg := readObjectStoreCfg(st, env)
 	wsCfg := readWorkspaceStoreCfg(st, env)
 	archiveCfg := readSessionArchiveCfg(st, env)
+	workspaceStoreRoot := effectiveWorkspaceStoreRoot(wsCfg, workspaceRoot)
 	logx.Info(context.Background(), "workspace blob backend", "type", defaultStr(osCfg.Type, "local"))
 
 	// LLM token metering: SQLMeter UPSERTs into token_usage_daily on the
@@ -282,16 +284,16 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 			wsRuntime.Backend = backend
 		}
 	}
-	logWorkspaceRuntimeCapabilities(context.Background(), wsRuntime, wsCfg, workspaceRoot, archiveCfg.Enabled)
+	logWorkspaceRuntimeCapabilities(context.Background(), wsRuntime, wsCfg, workspaceStoreRoot, archiveCfg.Enabled)
 	if archiveCfg.Enabled {
 		archiveBlobs, err := workspace.NewConfiguredBlobStore(osCfg, filepath.Join(workspaceRoot, "session-archives"))
 		if err != nil {
 			return nil, fmt.Errorf("open session archive object store: %w", err)
 		}
-		if err := wsRuntime.ConfigureSessionArchive(archiveCfg, wsCfg.Root, st, archiveBlobs, osCfg.S3.Bucket); err != nil {
+		if err := wsRuntime.ConfigureSessionArchive(archiveCfg, workspaceStoreRoot, st, archiveBlobs, osCfg.S3.Bucket); err != nil {
 			return nil, fmt.Errorf("configure session archive: %w", err)
 		}
-		logx.Info(context.Background(), "session archive enabled", "idleDays", archiveCfg.IdleDays)
+		logx.Info(context.Background(), "session archive enabled", "idleDays", archiveCfg.IdleDays, "autoScan", archiveCfg.AutoScan)
 	}
 	var usageScanner *workspace.DirectFSUsageScanner
 	if wsRuntime.Backend != nil && wsRuntime.Backend.BackendName() == "directfs" {
@@ -415,6 +417,7 @@ func New(env *config.EnvConfig) (*Gateway, error) {
 		accounts:     accts,
 		holderID:     holderID,
 		workspace:    wsRuntime,
+		archiveCfg:   archiveCfg,
 		usageScanner: usageScanner,
 		usage:        meter,
 		sandboxPool:  systemSandboxPool,
@@ -617,7 +620,7 @@ func (g *Gateway) Run(ctx context.Context) error {
 	go func() { defer wg.Done(); g.users.startEvictor(runCtx) }()
 	wg.Add(1)
 	go func() { defer wg.Done(); g.cleanupDedup(runCtx) }()
-	if g.workspace != nil && g.workspace.Archive != nil && g.workspace.Archive.Enabled() {
+	if g.workspace != nil && g.workspace.Archive != nil && g.workspace.Archive.Enabled() && g.archiveCfg.AutoScan {
 		wg.Add(1)
 		go func() { defer wg.Done(); g.runSessionArchiveManager(runCtx) }()
 	}
@@ -756,14 +759,22 @@ func defaultStr(v, fallback string) string {
 	return v
 }
 
-func logWorkspaceRuntimeCapabilities(ctx context.Context, rt *workspace.WorkspaceRuntime, cfg config.WorkspaceStoreCfg, workspaceRoot string, archiveRequested bool) {
+func effectiveWorkspaceStoreRoot(cfg config.WorkspaceStoreCfg, workspaceRoot string) string {
+	root := strings.TrimSpace(cfg.Root)
+	if root != "" {
+		return root
+	}
+	return filepath.Join(workspaceRoot, "workspace-store")
+}
+
+func logWorkspaceRuntimeCapabilities(ctx context.Context, rt *workspace.WorkspaceRuntime, cfg config.WorkspaceStoreCfg, workspaceStoreRoot string, archiveRequested bool) {
 	backend := defaultStr(strings.TrimSpace(cfg.Type), "directfs")
 	if rt != nil && rt.Backend != nil && rt.Backend.BackendName() != "" {
 		backend = rt.Backend.BackendName()
 	}
 	root := strings.TrimSpace(cfg.Root)
-	if root == "" && backend == "directfs" {
-		root = filepath.Join(workspaceRoot, "workspace-store")
+	if backend == "directfs" {
+		root = workspaceStoreRoot
 	}
 	switch backend {
 	case "directfs":

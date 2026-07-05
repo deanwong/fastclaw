@@ -60,6 +60,7 @@ type EnvStorage struct {
 
 type EnvSessionArchive struct {
 	Enabled  bool // FASTCLAW_SESSION_ARCHIVE_ENABLED — default false
+	AutoScan bool // FASTCLAW_SESSION_ARCHIVE_AUTOSCAN_ENABLED — default false
 	IdleDays int  // FASTCLAW_SESSION_ARCHIVE_IDLE_DAYS — default 7
 }
 
@@ -178,6 +179,9 @@ func LoadEnv() *EnvConfig {
 	}
 	if v := os.Getenv("FASTCLAW_SESSION_ARCHIVE_ENABLED"); v != "" {
 		cfg.SessionArchive.Enabled = v == "true" || v == "1"
+	}
+	if v := os.Getenv("FASTCLAW_SESSION_ARCHIVE_AUTOSCAN_ENABLED"); v != "" {
+		cfg.SessionArchive.AutoScan = v == "true" || v == "1"
 	}
 	if v := os.Getenv("FASTCLAW_SESSION_ARCHIVE_IDLE_DAYS"); v != "" {
 		if days, err := strconv.Atoi(v); err == nil {
@@ -536,6 +540,9 @@ func (e *EnvConfig) ApplyToConfig(cfg *Config) {
 	}
 	if e.SessionArchive.Enabled {
 		cfg.SessionArchive.Enabled = true
+	}
+	if e.SessionArchive.AutoScan {
+		cfg.SessionArchive.AutoScan = true
 	}
 	if e.SessionArchive.IdleDays > 0 {
 		cfg.SessionArchive.IdleDays = e.SessionArchive.IdleDays

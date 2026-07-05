@@ -89,6 +89,7 @@ type StorageCfg struct {
 
 type SessionArchiveCfg struct {
 	Enabled  bool `json:"enabled,omitempty"`
+	AutoScan bool `json:"autoScan,omitempty"`
 	IdleDays int  `json:"idleDays,omitempty"`
 }
 
