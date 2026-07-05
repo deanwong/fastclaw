@@ -225,11 +225,17 @@ func TestSessionArchiveScannerContinuesAfterCandidateFailure(t *testing.T) {
 	}
 }
 
-func TestArchiveObjectKeyUsesLogicalPrefixForAbsoluteWorkspaceRoot(t *testing.T) {
-	got := ArchiveObjectKey("/home/dean/.fastclaw/workspace-store", "u-1", "agt", "s-1")
-	want := "workspace-store/u-1/agt/sessions/s-1.tar.gz"
-	if got != want {
-		t.Fatalf("ArchiveObjectKey(abs root) = %q, want %q", got, want)
+func TestArchiveObjectKeyUsesLogicalPrefixForWorkspaceRoot(t *testing.T) {
+	for _, root := range []string{
+		"/home/dean/.fastclaw/workspace-store",
+		"home/dean/.fastclaw/workspace-store",
+		"directfs/workspaces",
+	} {
+		got := ArchiveObjectKey(root, "u-1", "agt", "s-1")
+		want := filepath.Base(filepath.Clean(strings.Trim(root, "/"))) + "/u-1/agt/sessions/s-1.tar.gz"
+		if got != want {
+			t.Fatalf("ArchiveObjectKey(%q) = %q, want %q", root, got, want)
+		}
 	}
 }
 

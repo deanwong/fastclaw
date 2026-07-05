@@ -434,14 +434,11 @@ func ArchiveObjectKey(workspaceRoot, userID, agentID, sessionID string) string {
 }
 
 func archiveObjectPrefix(workspaceRoot string) string {
-	root := strings.TrimSpace(workspaceRoot)
+	root := strings.Trim(strings.TrimSpace(workspaceRoot), "/")
 	if root == "" {
 		return ""
 	}
-	if filepath.IsAbs(root) {
-		return filepath.Base(filepath.Clean(root))
-	}
-	return strings.Trim(root, "/")
+	return filepath.Base(filepath.Clean(root))
 }
 
 func validateArchiveConfig(cfg config.SessionArchiveCfg, wsRoot string, blobs BlobStore, scoper SessionScoper) error {
