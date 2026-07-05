@@ -1696,13 +1696,6 @@ export function ChatScreen() {
             <p className="text-sm font-medium text-primary">松开以添加附件</p>
           </div>
         )}
-        {/* Context window meter — compact segmented pill floating over the top
-            of the chat column (centered, non-intrusive). Hidden in the empty
-            state and self-hides until the first budget lands. Seeded from the
-            persisted budget on load so it survives a refresh. */}
-        {!isEmpty && (
-          <ContextBar status={contextStatus} onCompact={handleCompactNow} t={t} />
-        )}
         {/* Messages — react-virtuoso virtual list */}
         <div className={"min-h-0 overflow-hidden " + (isEmpty ? "shrink-0" : "flex-1")}>
           <ChatMessageList
@@ -1842,12 +1835,34 @@ export function ChatScreen() {
                 {t("chat.historyHint") || "Press ↑ or ↓ to navigate your message history"}
               </span>
             </div>
+            {/* Context window meter — a vertical "water level" pill floating
+                just to the right of the composer (absolute so it never shifts
+                the centered max-w-4xl box). Fills bottom→top and shades
+                green→red as the window fills. Hidden in the empty state and
+                self-hides until the first budget lands; seeded from the
+                persisted budget on load so it survives a refresh. */}
             <div
               className={
-                "border border-[#dadce0] bg-background shadow-[0_2px_12px_rgba(60,64,67,0.14)] focus-within:border-[#c7d2fe] focus-within:shadow-[0_3px_18px_rgba(60,64,67,0.18)] transition-[border-color,box-shadow] dark:border-border dark:bg-card " +
+                "relative border border-[#dadce0] bg-background shadow-[0_2px_12px_rgba(60,64,67,0.14)] focus-within:border-[#c7d2fe] focus-within:shadow-[0_3px_18px_rgba(60,64,67,0.18)] transition-[border-color,box-shadow] dark:border-border dark:bg-card " +
                 (isEmpty ? "rounded-[28px] px-5 pt-4 pb-3" : "rounded-[28px] px-4 py-3")
               }
             >
+              {/* Context window meter — a vertical "water level" pill pinned to
+                  the right of the input box, exactly matching its height
+                  (inset-y-0) and rounding. Fills bottom→top and shades
+                  green→red as the window fills. Hidden in the empty state and
+                  self-hides until the first budget lands; seeded from the
+                  persisted budget on load so it survives a refresh. */}
+              {!isEmpty && (
+                <div className="pointer-events-none absolute inset-y-0 left-full z-10 hidden pl-2 lg:block">
+                  <ContextBar
+                    className="pointer-events-auto"
+                    status={contextStatus}
+                    onCompact={handleCompactNow}
+                    t={t}
+                  />
+                </div>
+              )}
               {attachments.length > 0 && (
                 <div className="mb-2 border-b border-border/60 pb-2">
                   <div className="flex flex-wrap gap-2">

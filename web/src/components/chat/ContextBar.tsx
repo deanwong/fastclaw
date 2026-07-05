@@ -19,7 +19,7 @@ export interface ContextBarProps {
 }
 
 // Number of discrete cells in the segmented meter.
-const SEGMENTS = 14;
+const SEGMENTS = 12;
 
 // segmentColor maps a cell's position along the meter to a soft
 // green→amber→red hue, so the bar reads as a gradient without a single loud
@@ -43,13 +43,31 @@ function formatTokens(n: number): string {
   return String(n);
 }
 
+// formatPercent renders the fill as an integer percent, but never collapses a
+// live-but-small session to "0%": a few thousand tokens against a 1M window is
+// ~0.3%, which Math.round would floor to 0 and read as "empty". Show "<1%" in
+// that band so a small conversation is still visibly non-zero.
+function formatPercent(rawPct: number): string {
+  const pct = Math.max(rawPct, 0);
+  if (pct > 0 && pct < 0.01) return "<1%";
+  return `${Math.round(pct * 100)}%`;
+}
+
+// compactPercent is the tight variant for the narrow vertical trigger, where
+// a trailing "%" won't fit — the popover shows the full "<1%"/"12%" label.
+function compactPercent(rawPct: number): string {
+  const pct = Math.max(rawPct, 0);
+  if (pct > 0 && pct < 0.01) return "<1";
+  return String(Math.round(pct * 100));
+}
+
 /**
- * ContextBar is a compact, floating segmented meter that hovers over the top
- * of the chat column (centered, not full-width) so it hints at context usage
- * without interrupting reading. Cells fill left→right and shade from a calm
- * green to red as the window fills. Clicking opens a popover with exact
- * numbers, a "Compact now" action, and — briefly after an auto-compaction — a
- * note. Seeded from the persisted budget on load so it survives a refresh.
+ * ContextBar is a compact, vertical segmented meter that sits beside the
+ * composer (to its right) and reads like a water level: cells fill bottom→top
+ * and shade from a calm green to red as the context window fills. Clicking
+ * opens a popover with exact numbers, a "Compact now" action, and — briefly
+ * after an auto-compaction — a note. Seeded from the persisted budget on load
+ * so it survives a refresh.
  */
 export function ContextBar({ status, onCompact, t, className }: ContextBarProps) {
   const [compactedNote, setCompactedNote] = useState<string | null>(null);
@@ -82,7 +100,8 @@ export function ContextBar({ status, onCompact, t, className }: ContextBarProps)
 
   const rawPct = status.percent;
   const pct = Math.min(Math.max(rawPct, 0), 1);
-  const pctLabel = Math.round(rawPct * 100);
+  const pctLabel = formatPercent(rawPct);
+  const compactLabel = compactPercent(rawPct);
   const readout = readoutColor(rawPct);
   // How many cells are lit. Guarantee at least one lit cell once there's any
   // usage so the meter never reads as fully empty mid-conversation.
@@ -92,85 +111,84 @@ export function ContextBar({ status, onCompact, t, className }: ContextBarProps)
   );
 
   return (
-    <div
-      className={cn(
-        "pointer-events-none absolute left-1/2 top-2 z-20 -translate-x-1/2",
-        className,
-      )}
-    >
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          className="pointer-events-auto flex items-center gap-2 rounded-full border border-border/50 bg-background/70 px-3 py-1 shadow-sm backdrop-blur-md transition-colors hover:bg-background/90"
-          title={t("chat.contextMeter.title")}
-          aria-label={t("chat.contextMeter.title")}
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        className={cn(
+          "flex h-full w-6 shrink-0 flex-col items-center justify-between gap-1 rounded-full border border-border/50 bg-background/70 px-1 py-2 shadow-sm backdrop-blur-md transition-colors hover:bg-background/90",
+          className,
+        )}
+        title={t("chat.contextMeter.title")}
+        aria-label={t("chat.contextMeter.title")}
+      >
+        {/* col-reverse so the first lit cell sits at the bottom (water level
+            rises upward). flex-1 cells share the fixed pill height evenly so
+            the meter stays crisp regardless of SEGMENTS. */}
+        <span
+          className="flex w-full flex-1 flex-col-reverse items-stretch gap-[2px]"
+          aria-hidden
         >
-          <span className="flex items-center gap-[3px]" aria-hidden>
-            {Array.from({ length: SEGMENTS }).map((_, i) => (
-              <span
-                key={i}
-                className="h-3 w-[3px] rounded-[1px] transition-colors duration-300"
-                style={
-                  i < filled
-                    ? { backgroundColor: segmentColor(i) }
-                    : { backgroundColor: "var(--muted-foreground)", opacity: 0.15 }
-                }
-              />
-            ))}
+          {Array.from({ length: SEGMENTS }).map((_, i) => (
+            <span
+              key={i}
+              className="w-full flex-1 rounded-[1px] transition-colors duration-300"
+              style={
+                i < filled
+                  ? { backgroundColor: segmentColor(i) }
+                  : { backgroundColor: "var(--muted-foreground)", opacity: 0.15 }
+              }
+            />
+          ))}
+        </span>
+        <span
+          className="text-[9px] font-medium tabular-nums leading-none"
+          style={{ color: readout }}
+        >
+          {compactLabel}
+        </span>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" side="right" className="w-64 p-3">
+        <div className="mb-2 flex items-center justify-between">
+          <span className="text-sm font-medium">
+            {t("chat.contextMeter.title")}
           </span>
-          <span
-            className="text-[11px] font-medium tabular-nums leading-none"
-            style={{ color: readout }}
+          <span className="text-sm tabular-nums" style={{ color: readout }}>
+            {pctLabel}
+          </span>
+        </div>
+        <div className="mb-2 flex items-center gap-[3px]">
+          {Array.from({ length: SEGMENTS }).map((_, i) => (
+            <span
+              key={i}
+              className="h-2 flex-1 rounded-[1px]"
+              style={
+                i < filled
+                  ? { backgroundColor: segmentColor(i) }
+                  : { backgroundColor: "var(--muted-foreground)", opacity: 0.15 }
+              }
+            />
+          ))}
+        </div>
+        <div className="mb-2 text-xs text-muted-foreground tabular-nums">
+          {t("chat.contextMeter.usage", {
+            used: formatTokens(status.used),
+            window: formatTokens(status.window),
+          })}
+        </div>
+        {compactedNote && (
+          <div className="mb-2 rounded-md bg-amber-500/10 px-2 py-1.5 text-xs text-amber-700 dark:text-amber-300">
+            {compactedNote}
+          </div>
+        )}
+        {onCompact && (
+          <button
+            type="button"
+            onClick={onCompact}
+            className="w-full rounded-md border border-border px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-muted/60"
           >
-            {pctLabel}%
-          </span>
-          {compactedNote && (
-            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-          )}
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="center" className="w-64 p-3">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-sm font-medium">
-              {t("chat.contextMeter.title")}
-            </span>
-            <span className="text-sm tabular-nums" style={{ color: readout }}>
-              {pctLabel}%
-            </span>
-          </div>
-          <div className="mb-2 flex items-center gap-[3px]">
-            {Array.from({ length: SEGMENTS }).map((_, i) => (
-              <span
-                key={i}
-                className="h-2 flex-1 rounded-[1px]"
-                style={
-                  i < filled
-                    ? { backgroundColor: segmentColor(i) }
-                    : { backgroundColor: "var(--muted-foreground)", opacity: 0.15 }
-                }
-              />
-            ))}
-          </div>
-          <div className="mb-2 text-xs text-muted-foreground tabular-nums">
-            {t("chat.contextMeter.usage", {
-              used: formatTokens(status.used),
-              window: formatTokens(status.window),
-            })}
-          </div>
-          {compactedNote && (
-            <div className="mb-2 rounded-md bg-amber-500/10 px-2 py-1.5 text-xs text-amber-700 dark:text-amber-300">
-              {compactedNote}
-            </div>
-          )}
-          {onCompact && (
-            <button
-              type="button"
-              onClick={onCompact}
-              className="w-full rounded-md border border-border px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-muted/60"
-            >
-              {t("chat.contextMeter.compactNow")}
-            </button>
-          )}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
+            {t("chat.contextMeter.compactNow")}
+          </button>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
