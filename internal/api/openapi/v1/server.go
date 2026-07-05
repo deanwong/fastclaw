@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -68,6 +67,8 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux, wrap func(http.HandlerFunc) 
 	mux.HandleFunc("PUT /v1/agents/{agent_id}/markdown/{name}", wrap(s.handlePutMarkdown))
 	mux.HandleFunc("DELETE /v1/agents/{agent_id}/markdown/{name}", wrap(s.handleDeleteMarkdown))
 	mux.HandleFunc("GET /v1/agents/{agent_id}/workspace/files", wrap(s.withSubject(s.handleListWorkspaceFiles)))
+	mux.HandleFunc("GET /v1/agents/{agent_id}/workspace/files/content", wrap(s.withSubject(s.handleGetWorkspaceFileContent)))
+	mux.HandleFunc("GET /v1/agents/{agent_id}/workspace/files/download", wrap(s.withSubject(s.handleDownloadWorkspaceFile)))
 }
 
 type subjectKey struct{}
@@ -180,25 +181,6 @@ func writeError(w http.ResponseWriter, status int, message, typ, code string) {
 		"type":    typ,
 		"code":    code,
 	}})
-}
-
-func parseLimit(r *http.Request) int {
-	n, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	if n <= 0 {
-		return 50
-	}
-	if n > 200 {
-		return 200
-	}
-	return n
-}
-
-func parseOffset(r *http.Request) int {
-	n, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-	if n < 0 {
-		return 0
-	}
-	return n
 }
 
 type sortOption struct {

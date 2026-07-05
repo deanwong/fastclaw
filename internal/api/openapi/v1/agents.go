@@ -25,6 +25,7 @@ type agentResponse struct {
 }
 
 func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
+	b := bindRequest(r)
 	if !s.requireStore(w) {
 		return
 	}
@@ -40,14 +41,25 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error(), "server_error", "list_agents_failed")
 		return
 	}
+	sortOpt, ok := parseAgentSort(w, r)
+	if !ok {
+		return
+	}
 	sort.SliceStable(agents, func(i, j int) bool {
-		if agents[i].CreatedAt.Equal(agents[j].CreatedAt) {
-			return agents[i].ID > agents[j].ID
+		cmp := compareAgents(agents[i], agents[j], sortOpt.Field)
+		if cmp == 0 {
+			cmp = strings.Compare(agents[i].ID, agents[j].ID)
 		}
-		return agents[i].CreatedAt.After(agents[j].CreatedAt)
+		if sortOpt.Order == "asc" {
+			return cmp < 0
+		}
+		return cmp > 0
 	})
-	offset := parseOffset(r)
-	limit := parseLimit(r)
+	page, err := b.Page()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error", "invalid_query")
+		return
+	}
 	filtered := make([]agentResponse, 0, len(agents))
 	for _, ag := range agents {
 		if !s.subjectCanAccessAgent(r, subj, &ag) {
@@ -56,22 +68,65 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 		filtered = append(filtered, s.agentDTO(ag))
 	}
 	total := len(filtered)
+	offset := page.Offset
 	if offset > total {
 		offset = total
 	}
-	end := offset + limit
+	end := offset + page.Limit
 	if end > total {
 		end = total
 	}
-	pageNo := offset/limit + 1
 	writeJSON(w, http.StatusOK, map[string]any{"pager": pagerResponse{
 		Total:      total,
-		PageNo:     pageNo,
-		PageSize:   limit,
+		PageNo:     page.PageNo,
+		PageSize:   page.PageSize,
 		HasNext:    end < total,
-		SortOption: sortOption{Field: "created_at", Order: "desc"},
+		SortOption: sortOpt,
 		Data:       filtered[offset:end],
 	}})
+}
+
+func parseAgentSort(w http.ResponseWriter, r *http.Request) (sortOption, bool) {
+	b := bindRequest(r)
+	field := b.QueryString("sort_field", "created_at")
+	switch field {
+	case "created_at", "updated_at", "id", "name":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid sort_field", "invalid_request_error", "invalid_sort_field")
+		return sortOption{}, false
+	}
+	order := strings.ToLower(b.QueryString("sort_order", "desc"))
+	switch order {
+	case "asc", "desc":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid sort_order", "invalid_request_error", "invalid_sort_order")
+		return sortOption{}, false
+	}
+	return sortOption{Field: field, Order: order}, true
+}
+
+func compareAgents(a, b store.AgentRecord, field string) int {
+	switch field {
+	case "id":
+		return strings.Compare(a.ID, b.ID)
+	case "name":
+		return strings.Compare(a.Name, b.Name)
+	case "updated_at":
+		if a.UpdatedAt.Before(b.UpdatedAt) {
+			return -1
+		}
+		if a.UpdatedAt.After(b.UpdatedAt) {
+			return 1
+		}
+	case "created_at":
+		if a.CreatedAt.Before(b.CreatedAt) {
+			return -1
+		}
+		if a.CreatedAt.After(b.CreatedAt) {
+			return 1
+		}
+	}
+	return 0
 }
 
 func (s *Server) subjectCanAccessAgent(r *http.Request, subj Subject, rec *store.AgentRecord) bool {
@@ -236,7 +291,7 @@ func (s *Server) getAgentForV1(w http.ResponseWriter, r *http.Request) (*store.A
 	if !ok {
 		return nil, false
 	}
-	id := r.PathValue("agent_id")
+	id := bindRequest(r).Path("agent_id")
 	rec, err := s.store.GetAgent(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {

@@ -280,7 +280,7 @@ func TestListMessagesUsesSeqCursor(t *testing.T) {
 	}
 }
 
-func TestListAgentsUsesOffsetPagination(t *testing.T) {
+func TestListAgentsUsesPageNoPagination(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
 	srv := New(db, nil, Options{})
@@ -292,7 +292,7 @@ func TestListAgentsUsesOffsetPagination(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 
-	firstReq := requestWithIdentity(t, http.MethodGet, "/v1/agents?limit=2", nil, adminIdentity())
+	firstReq := requestWithIdentity(t, http.MethodGet, "/v1/agents?pagesize=2", nil, adminIdentity())
 	firstReq.Header.Set(subjectWorkcodeHeader, "W001")
 	first := httptest.NewRecorder()
 	srv.handleListAgents(first, firstReq)
@@ -301,11 +301,12 @@ func TestListAgentsUsesOffsetPagination(t *testing.T) {
 	}
 	var firstBody struct {
 		Pager struct {
-			Total    int             `json:"total"`
-			PageNo   int             `json:"pageno"`
-			PageSize int             `json:"pagesize"`
-			HasNext  bool            `json:"hasnext"`
-			Data     []agentResponse `json:"data"`
+			Total      int             `json:"total"`
+			PageNo     int             `json:"pageno"`
+			PageSize   int             `json:"pagesize"`
+			HasNext    bool            `json:"hasnext"`
+			SortOption sortOption      `json:"sort_option"`
+			Data       []agentResponse `json:"data"`
 		} `json:"pager"`
 	}
 	if err := json.Unmarshal(first.Body.Bytes(), &firstBody); err != nil {
@@ -315,8 +316,11 @@ func TestListAgentsUsesOffsetPagination(t *testing.T) {
 		len(firstBody.Pager.Data) != 2 || !firstBody.Pager.HasNext {
 		t.Fatalf("first page = %+v", firstBody)
 	}
+	if firstBody.Pager.SortOption.Field != "created_at" || firstBody.Pager.SortOption.Order != "desc" {
+		t.Fatalf("sort option = %+v", firstBody.Pager.SortOption)
+	}
 
-	secondReq := requestWithIdentity(t, http.MethodGet, "/v1/agents?limit=2&offset=2", nil, adminIdentity())
+	secondReq := requestWithIdentity(t, http.MethodGet, "/v1/agents?pageno=2&pagesize=2", nil, adminIdentity())
 	secondReq.Header.Set(subjectWorkcodeHeader, "W001")
 	second := httptest.NewRecorder()
 	srv.handleListAgents(second, secondReq)
@@ -339,9 +343,32 @@ func TestListAgentsUsesOffsetPagination(t *testing.T) {
 		len(secondBody.Pager.Data) != 2 || secondBody.Pager.HasNext {
 		t.Fatalf("second page = %+v", secondBody)
 	}
+
+	ascReq := requestWithIdentity(t, http.MethodGet, "/v1/agents?pagesize=4&sort_field=id&sort_order=asc", nil, adminIdentity())
+	ascReq.Header.Set(subjectWorkcodeHeader, "W001")
+	asc := httptest.NewRecorder()
+	srv.handleListAgents(asc, ascReq)
+	if asc.Code != http.StatusOK {
+		t.Fatalf("asc status = %d, body = %s", asc.Code, asc.Body.String())
+	}
+	var ascBody struct {
+		Pager struct {
+			SortOption sortOption      `json:"sort_option"`
+			Data       []agentResponse `json:"data"`
+		} `json:"pager"`
+	}
+	if err := json.Unmarshal(asc.Body.Bytes(), &ascBody); err != nil {
+		t.Fatalf("decode asc: %v", err)
+	}
+	if ascBody.Pager.SortOption.Field != "id" || ascBody.Pager.SortOption.Order != "asc" {
+		t.Fatalf("sort option = %+v", ascBody.Pager.SortOption)
+	}
+	if len(ascBody.Pager.Data) != 4 || ascBody.Pager.Data[0].ID != "agt-a" || ascBody.Pager.Data[3].ID != "agt-msg" {
+		t.Fatalf("asc order = %+v", ascBody.Pager.Data)
+	}
 }
 
-func TestListSessionsUsesOffsetPagination(t *testing.T) {
+func TestListSessionsUsesPageNoPagination(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
 	srv := New(db, nil, Options{})
@@ -353,7 +380,7 @@ func TestListSessionsUsesOffsetPagination(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 
-	first := serveListSessions(t, srv, "/v1/agents/agt-msg/sessions?limit=2")
+	first := serveListSessions(t, srv, "/v1/agents/agt-msg/sessions?pagesize=2")
 	if first.Code != http.StatusOK {
 		t.Fatalf("first status = %d, body = %s", first.Code, first.Body.String())
 	}
@@ -393,7 +420,7 @@ func TestListSessionsUsesOffsetPagination(t *testing.T) {
 		t.Fatalf("session title field = (%v,%v), want present empty string; body=%s", title, ok, first.Body.String())
 	}
 
-	second := serveListSessions(t, srv, "/v1/agents/agt-msg/sessions?limit=2&offset=2")
+	second := serveListSessions(t, srv, "/v1/agents/agt-msg/sessions?pageno=2&pagesize=2")
 	if second.Code != http.StatusOK {
 		t.Fatalf("second status = %d, body = %s", second.Code, second.Body.String())
 	}
@@ -413,7 +440,7 @@ func TestListSessionsUsesOffsetPagination(t *testing.T) {
 		t.Fatalf("second page = %+v", secondBody)
 	}
 
-	asc := serveListSessions(t, srv, "/v1/agents/agt-msg/sessions?limit=3&sort_field=id&sort_order=asc")
+	asc := serveListSessions(t, srv, "/v1/agents/agt-msg/sessions?pagesize=3&sort_field=id&sort_order=asc")
 	if asc.Code != http.StatusOK {
 		t.Fatalf("asc status = %d, body = %s", asc.Code, asc.Body.String())
 	}

@@ -1,7 +1,6 @@
 package v1
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"sort"
@@ -25,6 +24,7 @@ type sessionResponse struct {
 }
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
+	b := bindRequest(r)
 	if !s.requireStore(w) {
 		return
 	}
@@ -32,7 +32,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	subj, _ := subjectFromContext(r.Context())
-	agentID := r.PathValue("agent_id")
+	agentID := b.Path("agent_id")
 	if _, ok := s.requireSubjectAgentReadable(w, r, subj, agentID); !ok {
 		return
 	}
@@ -55,8 +55,11 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		}
 		return cmp > 0
 	})
-	offset := parseOffset(r)
-	limit := parseLimit(r)
+	page, err := b.Page()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error", "invalid_query")
+		return
+	}
 	items := make([]sessionResponse, 0, len(sessions))
 	for _, meta := range sessions {
 		items = append(items, sessionResponse{
@@ -73,18 +76,18 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	total := len(items)
+	offset := page.Offset
 	if offset > total {
 		offset = total
 	}
-	end := offset + limit
+	end := offset + page.Limit
 	if end > total {
 		end = total
 	}
-	pageNo := offset/limit + 1
 	writeJSON(w, http.StatusOK, map[string]any{"pager": pagerResponse{
 		Total:      total,
-		PageNo:     pageNo,
-		PageSize:   limit,
+		PageNo:     page.PageNo,
+		PageSize:   page.PageSize,
 		HasNext:    end < total,
 		SortOption: sortOpt,
 		Data:       items[offset:end],
@@ -92,6 +95,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
+	b := bindRequest(r)
 	if !s.requireStore(w) {
 		return
 	}
@@ -99,14 +103,14 @@ func (s *Server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	subj, _ := subjectFromContext(r.Context())
-	agentID, sessionID := r.PathValue("agent_id"), r.PathValue("session_id")
+	agentID, sessionID := b.Path("agent_id"), b.Path("session_id")
 	if _, ok := s.requireSubjectAgentReadable(w, r, subj, agentID); !ok {
 		return
 	}
 	var req struct {
 		Title string `json:"title"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := b.JSON(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body", "invalid_request_error", "invalid_json")
 		return
 	}
@@ -122,6 +126,7 @@ func (s *Server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
+	b := bindRequest(r)
 	if !s.requireStore(w) {
 		return
 	}
@@ -129,7 +134,7 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	subj, _ := subjectFromContext(r.Context())
-	agentID, sessionID := r.PathValue("agent_id"), r.PathValue("session_id")
+	agentID, sessionID := b.Path("agent_id"), b.Path("session_id")
 	if _, ok := s.requireSubjectAgentReadable(w, r, subj, agentID); !ok {
 		return
 	}
@@ -149,6 +154,7 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
+	b := bindRequest(r)
 	if !s.requireStore(w) {
 		return
 	}
@@ -156,12 +162,17 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	subj, _ := subjectFromContext(r.Context())
-	agentID, sessionID := r.PathValue("agent_id"), r.PathValue("session_id")
+	agentID, sessionID := b.Path("agent_id"), b.Path("session_id")
 	if _, ok := s.requireSubjectAgentReadable(w, r, subj, agentID); !ok {
 		return
 	}
-	desc := r.URL.Query().Get("order") != "created_asc"
-	cursorSeq, err := decodeSeqCursor(r.URL.Query().Get("cursor"))
+	cursor, err := b.CursorPage("created_desc")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error", "invalid_query")
+		return
+	}
+	desc := cursor.Order != "created_asc"
+	cursorSeq, err := decodeSeqCursor(cursor.Cursor)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid cursor", "invalid_request_error", "invalid_cursor")
 		return
@@ -172,17 +183,16 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		SessionKey:      sessionID,
 		AfterSeq:        cursorSeq,
 		Desc:            desc,
-		Limit:           parseLimit(r) + 1,
-		IncludeInternal: r.URL.Query().Get("include_internal") == "true",
+		Limit:           cursor.Limit + 1,
+		IncludeInternal: cursor.IncludeInternal,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error(), "server_error", "list_messages_failed")
 		return
 	}
-	limit := parseLimit(r)
 	items := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
-		if len(items) >= limit {
+		if len(items) >= cursor.Limit {
 			break
 		}
 		items = append(items, map[string]any{
@@ -202,7 +212,7 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	var next any
-	if len(rows) > limit && len(items) > 0 {
+	if len(rows) > cursor.Limit && len(items) > 0 {
 		next = items[len(items)-1]["cursor"]
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next_cursor": next})
@@ -226,20 +236,15 @@ func (s *Server) ensureAgentExists(w http.ResponseWriter, r *http.Request, agent
 }
 
 func parseSessionSort(w http.ResponseWriter, r *http.Request) (sortOption, bool) {
-	field := strings.TrimSpace(r.URL.Query().Get("sort_field"))
-	if field == "" {
-		field = "updated_at"
-	}
+	b := bindRequest(r)
+	field := b.QueryString("sort_field", "updated_at")
 	switch field {
 	case "updated_at", "id", "message_count":
 	default:
 		writeError(w, http.StatusBadRequest, "invalid sort_field", "invalid_request_error", "invalid_sort_field")
 		return sortOption{}, false
 	}
-	order := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sort_order")))
-	if order == "" {
-		order = "desc"
-	}
+	order := strings.ToLower(b.QueryString("sort_order", "desc"))
 	switch order {
 	case "asc", "desc":
 	default:

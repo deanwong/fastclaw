@@ -30,7 +30,7 @@ func TestListAgentsUsesSubjectAccess(t *testing.T) {
 		t.Fatalf("SaveAgent public: %v", err)
 	}
 
-	rr := serveListAgentsForSubject(t, srv, "/v1/agents?limit=20", "W001")
+	rr := serveListAgentsForSubject(t, srv, "/v1/agents?pagesize=20", "W001")
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
 	}
@@ -70,7 +70,7 @@ func TestListSessionsAllowsSubjectOwnedNaturalAgent(t *testing.T) {
 		t.Fatalf("SaveSession natural: %v", err)
 	}
 
-	req := requestWithIdentity(t, http.MethodGet, "/v1/agents/agt-natural/sessions?limit=10", nil, adminIdentity())
+	req := requestWithIdentity(t, http.MethodGet, "/v1/agents/agt-natural/sessions?pagesize=10", nil, adminIdentity())
 	req.SetPathValue("agent_id", "agt-natural")
 	req.Header.Set(subjectWorkcodeHeader, "W001")
 	rr := httptest.NewRecorder()
@@ -92,6 +92,44 @@ func TestListSessionsAllowsSubjectOwnedNaturalAgent(t *testing.T) {
 	}
 	if body.Pager.Data[0].UserID != "u-subject" {
 		t.Fatalf("user_id = %q, want u-subject", body.Pager.Data[0].UserID)
+	}
+}
+
+func TestSubjectMarkdownAllowsSubjectReadableNaturalAgent(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	srv := New(db, nil, Options{})
+	seedSubjectAgent(t, db)
+	if err := db.SaveAgent(ctx, &store.AgentRecord{ID: "agt-natural", UserID: "u-subject", Name: "Natural"}); err != nil {
+		t.Fatalf("SaveAgent natural: %v", err)
+	}
+
+	req := requestWithIdentity(t, http.MethodGet, "/v1/agents/agt-natural/markdown/USER.md", nil, adminIdentity())
+	req.SetPathValue("agent_id", "agt-natural")
+	req.SetPathValue("name", "USER.md")
+	req.Header.Set(subjectWorkcodeHeader, "W001")
+	rr := httptest.NewRecorder()
+	srv.handleGetMarkdown(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var body struct {
+		Scope   string `json:"scope"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if body.Scope != "user" || body.Content != "" {
+		t.Fatalf("body = %+v", body)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("decode raw body: %v", err)
+	}
+	if _, ok := raw["source"]; ok {
+		t.Fatalf("markdown response leaked source: %s", rr.Body.String())
 	}
 }
 

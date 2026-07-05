@@ -36,6 +36,9 @@ x-subject-workcode: W001
 - `GET /v1/agents/{agent_id}/sessions/{session_id}/messages`
 - `GET/PUT/DELETE /v1/agents/{agent_id}/markdown/USER.md`
 - `GET/PUT/DELETE /v1/agents/{agent_id}/markdown/MEMORY.md`
+- `GET /v1/agents/{agent_id}/workspace/files`
+- `GET /v1/agents/{agent_id}/workspace/files/content`
+- `GET /v1/agents/{agent_id}/workspace/files/download`
 `SOUL.md` 等 agent 级 markdown 文件不需要目标用户头。
 
 ### 1.4 错误格式
@@ -168,7 +171,7 @@ Agent 管理接口要求 admin API Key。通过 `/v1` 创建的 agent 归属于�
 列出目标 subject 可用的 agent，同时包含当前 API Key 通过 `/v1` 创建的 agent。
 
 ```http
-GET /v1/agents?offset=0&limit=50
+GET /v1/agents?pageno=1&pagesize=50&sort_field=created_at&sort_order=desc
 Authorization: Bearer <admin-key>
 x-subject-workcode: W001
 ```
@@ -204,8 +207,10 @@ x-subject-workcode: W001
 
 说明：
 
-- `offset` 默认 0，从 0 开始。
-- `limit` 默认 50，最大 200。
+- `pageno` 默认 1，从 1 开始。
+- `pagesize` 默认 50，最大 200。
+- `sort_field` 默认 `created_at`；支持 `created_at`、`updated_at`、`id`、`name`。
+- `sort_order` 默认 `desc`；支持 `asc`、`desc`。
 - 默认按 `created_at DESC, id DESC` 排序。
 - 返回当前 API Key 创建的 agent，以及目标 subject 自己拥有、公开或 ACL 授权可访问的 agent。
 
@@ -312,7 +317,7 @@ Session 不提供单独创建接口。会话由 `POST /v1/chat/completions` 在�
 列出某个目标用户在某个 agent 下的会话。
 
 ```http
-GET /v1/agents/agt_xxx/sessions?offset=0&limit=50&sort_field=updated_at&sort_order=desc
+GET /v1/agents/agt_xxx/sessions?pageno=1&pagesize=50&sort_field=updated_at&sort_order=desc
 Authorization: Bearer <admin-key>
 x-subject-workcode: W001
 ```
@@ -350,8 +355,8 @@ x-subject-workcode: W001
 
 说明：
 
-- `offset` 默认 0，从 0 开始。
-- `limit` 默认 50，最大 200。
+- `pageno` 默认 1，从 1 开始。
+- `pagesize` 默认 50，最大 200。
 - `sort_field` 默认 `updated_at`；支持 `updated_at`、`id`、`message_count`。
 - `sort_order` 默认 `desc`；支持 `asc`、`desc`。
 - 默认按 `updated_at DESC, id DESC` 排序。
@@ -499,8 +504,7 @@ x-subject-workcode: W001
   "agent_id": "agt_xxx",
   "name": "USER.md",
   "scope": "user",
-  "content": "# User\n...",
-  "source": "db"
+  "content": "# User\n..."
 }
 ```
 
@@ -508,8 +512,10 @@ x-subject-workcode: W001
 
 ```json
 {
-  "content": "",
-  "source": "default"
+  "agent_id": "agt_xxx",
+  "name": "USER.md",
+  "scope": "user",
+  "content": ""
 }
 ```
 
@@ -594,3 +600,73 @@ x-subject-workcode: W001
   ]
 }
 ```
+
+### GET /v1/agents/{agent_id}/workspace/files/content
+
+读取 workspace 文件的文本内容。该接口只用于 markdown、txt、代码、JSON/YAML/XML 等文本预览场景，非文本文件请使用下载接口。
+
+```http
+GET /v1/agents/agt_xxx/workspace/files/content?scope=session&session_id=session_abc&path=reports/q1.md
+Authorization: Bearer <admin-key>
+x-subject-workcode: W001
+```
+
+查询参数：
+
+- `scope`：`session` 或 `project`；不传时有 `session_id` 默认为 `session`，否则默认为 `project`。
+- `session_id`：session 级文件必填。
+- `project_id`：project 级文件必填。
+- `path`：必填，相对文件路径。
+
+响应：
+
+```json
+{
+  "agent_id": "agt_xxx",
+  "project_id": "proj_xxx",
+  "session_id": "session_abc",
+  "scope": "session",
+  "path": "reports/q1.md",
+  "content": "# Q1\n",
+  "encoding": "utf-8",
+  "size": 5,
+  "content_type": "text/markdown",
+  "download_only": false
+}
+```
+
+说明：
+
+- 文本预览大小上限为 1 MiB，超出返回 `413 file_too_large`。
+- 非文本或不支持预览的文件返回 `415 unsupported_file_preview`。
+- HTML 等文本文件以 JSON 字符串返回，不由浏览器直接渲染。
+
+### GET /v1/agents/{agent_id}/workspace/files/download
+
+下载 workspace 文件。该接口支持任意文件类型，响应体为文件二进制内容。
+
+```http
+GET /v1/agents/agt_xxx/workspace/files/download?scope=session&session_id=session_abc&path=reports/assets/chart.png
+Authorization: Bearer <admin-key>
+x-subject-workcode: W001
+```
+
+查询参数：
+
+- `scope`：`session` 或 `project`；不传时有 `session_id` 默认为 `session`，否则默认为 `project`。
+- `session_id`：session 级文件必填。
+- `project_id`：project 级文件必填。
+- `path`：必填，相对文件路径。
+
+响应头：
+
+```http
+Content-Type: image/png
+Content-Disposition: attachment; filename="chart.png"; filename*=UTF-8''chart.png
+X-Content-Type-Options: nosniff
+```
+
+说明：
+
+- 下载接口总是以附件形式返回，不在响应体中包装 JSON。
+- 文件不存在返回 `404 workspace_file_not_found`。
