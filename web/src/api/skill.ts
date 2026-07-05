@@ -92,7 +92,26 @@ export interface SkillPermission {
   grantedByName?: string;
 }
 
-export type SkillInstallScope = "agent" | "user" | "global";
+export type SkillInstallScope = "agent" | "user" | "global" | "pack";
+
+export interface SkillPackInfo {
+  id: string;
+  title: string;
+  description: string;
+  skillCount: number;
+  reserved: boolean;
+}
+
+export interface AgentSkillPacksResponse {
+  ok: boolean;
+  available: SkillPackInfo[];
+  // selected lists only the EXTRA packs the agent chose. The reserved
+  // "global" pack always loads and is never included here — it appears in
+  // `available` with reserved=true so the UI can render it as a locked,
+  // always-on row.
+  selected: string[];
+  error?: string;
+}
 
 export interface InstalledSkillsPermissions {
   canInstallAgent: boolean;
@@ -118,6 +137,7 @@ export interface InstallSkillRequest {
   repo?: string;
   scope?: SkillInstallScope;
   agent?: string; // required for agent scope; omitted for user/global
+  pack?: string; // required for pack scope; the target pack id
 }
 
 export interface InstallSkillResponse {
@@ -281,6 +301,7 @@ export async function uploadSkill(
   agentId?: string,
   name?: string,
   scope?: SkillInstallScope,
+  pack?: string,
 ): Promise<InstallSkillResponse> {
   const fd = new FormData();
   fd.append("file", file, file.name);
@@ -288,10 +309,128 @@ export async function uploadSkill(
   const params = new URLSearchParams();
   if (agentId) params.set("agent", agentId);
   if (scope) params.set("scope", scope);
+  if (pack) params.set("pack", pack);
   const qs = params.toString() ? `?${params.toString()}` : "";
   const res = await apiFetch(`/api/skills/upload${qs}`, {
     method: "POST",
     body: fd,
   });
   return res.json();
+}
+
+// ── Skill Packs ─────────────────────────────────────────────────────────
+// Packs are named, agent-selectable, agent-read-only skill collections.
+// The reserved "global" pack is the default set every agent loads unless
+// its selection says otherwise. Pack creation/curation is admin-only;
+// agent owners only select packs (see getAgentSkillPacks/setAgentSkillPacks).
+
+export async function getSkillPacks(): Promise<SkillPackInfo[]> {
+  const res = await apiFetch("/api/skillpacks");
+  const data = await res.json();
+  return (data.packs || []) as SkillPackInfo[];
+}
+
+export async function createSkillPack(
+  id: string,
+  title: string,
+  description: string,
+): Promise<{ ok: boolean; id?: string; error?: string }> {
+  const res = await apiFetch("/api/skillpacks", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, title, description }),
+  });
+  return res.json();
+}
+
+export async function updateSkillPack(
+  id: string,
+  title: string,
+  description: string,
+): Promise<{ ok: boolean; id?: string; error?: string }> {
+  const res = await apiFetch(`/api/skillpacks/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title, description }),
+  });
+  return res.json();
+}
+
+export async function deleteSkillPack(
+  id: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const res = await apiFetch(`/api/skillpacks/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  return res.json();
+}
+
+export async function getSkillPackSkills(id: string): Promise<SkillInfo[]> {
+  const res = await apiFetch(
+    `/api/skillpacks/${encodeURIComponent(id)}/skills`,
+  );
+  const data = await res.json();
+  return (data.skills || []) as SkillInfo[];
+}
+
+export async function deleteSkillPackSkill(id: string, name: string) {
+  const res = await apiFetch(
+    `/api/skillpacks/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}`,
+    { method: "DELETE" },
+  );
+  return res.json();
+}
+
+export function skillPackSkillDownloadUrl(id: string, name: string): string {
+  const params = new URLSearchParams();
+  if (typeof window !== "undefined") {
+    const actAs = new URLSearchParams(window.location.search).get("actAs");
+    if (actAs) params.set("actAs", actAs);
+  }
+  const qs = params.toString();
+  return apiURL(
+    `/api/skillpacks/${encodeURIComponent(id)}/skills/${encodeURIComponent(name)}/download${qs ? `?${qs}` : ""}`,
+  );
+}
+
+export async function getAgentSkillPacks(
+  agentId: string,
+): Promise<AgentSkillPacksResponse> {
+  const res = await apiFetch(
+    `/api/agents/${encodeURIComponent(agentId)}/skillpacks`,
+  );
+  return res.json();
+}
+
+export async function setAgentSkillPacks(
+  agentId: string,
+  packs: string[],
+): Promise<{ ok: boolean; selected?: string[]; error?: string }> {
+  const res = await apiFetch(
+    `/api/agents/${encodeURIComponent(agentId)}/skillpacks`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ packs }),
+    },
+  );
+  return res.json();
+}
+
+export interface SkillPackAgentRef {
+  id: string;
+  name: string;
+  userId: string;
+}
+
+// getSkillPackAgents returns the agents that currently select a pack
+// (admin-only). Used to gauge delete impact before removing a pack.
+export async function getSkillPackAgents(
+  id: string,
+): Promise<SkillPackAgentRef[]> {
+  const res = await apiFetch(
+    `/api/skillpacks/${encodeURIComponent(id)}/agents`,
+  );
+  const data = await res.json();
+  return (data.agents || []) as SkillPackAgentRef[];
 }

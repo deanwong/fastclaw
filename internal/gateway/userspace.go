@@ -722,6 +722,16 @@ func loadUserSpace(ctx context.Context, userID string, mb *bus.MessageBus, st st
 				rc.AutoPersist = &v
 			}
 		}
+		// Per-agent EXTRA skill-pack selection lives in its own relation
+		// table (agent_skill_packs), fully decoupled from agents.config.
+		// The reserved "global" pack is never stored — the loader always
+		// loads it as a base layer — so an empty result means "global
+		// only". Order is preserved (drives later-wins precedence).
+		if packs, err := st.ListAgentSkillPacks(ctx, rc.ID); err == nil {
+			rc.ExtraSkillPacks = packs
+		} else {
+			logx.Error(ctx, "list agent skill packs failed", "agent", rc.ID, "error", err)
+		}
 		// Same story for providers: assembleConfig was called with
 		// agentID="" so cfg.Providers (now in rc.Providers) only
 		// carries system+user rows. Without this, a per-agent

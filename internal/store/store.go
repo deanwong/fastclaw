@@ -74,6 +74,15 @@ type Store interface {
 	ReplaceAgentACL(ctx context.Context, agentID string, entries []AgentACLRecord) error
 	UserCanAccessAgentACL(ctx context.Context, agentID, userID string) (bool, error)
 
+	// --- Agent skill packs (M:N; extra packs an agent selects) ---
+	// The reserved "global" pack is never stored here — it loads
+	// unconditionally, so an empty result means "global only". Order is
+	// significant: ListAgentSkillPacks returns ids in selection order
+	// (position ascending), which drives later-wins precedence at load.
+	ListAgentSkillPacks(ctx context.Context, agentID string) ([]string, error)
+	ReplaceAgentSkillPacks(ctx context.Context, agentID string, packIDs []string) error
+	AgentsUsingSkillPack(ctx context.Context, packID string) ([]string, error)
+
 	// --- Agents (atomic; agents.id is globally unique) ---
 	ListAgents(ctx context.Context, ownerUserID string) ([]AgentRecord, error)
 	ListPublicSharedAgents(ctx context.Context, query SharedAgentsQuery) ([]AgentRecord, bool, error)

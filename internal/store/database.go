@@ -178,6 +178,9 @@ func (d *DBStore) Migrate(ctx context.Context) error {
 	if err := d.migrateWorkspaceFSQuotaHardLimit(ctx); err != nil {
 		return fmt.Errorf("migrate workspace_fs_quota_user hard limit: %w", err)
 	}
+	if err := d.migrateSkillPacksToRelationTable(ctx); err != nil {
+		return fmt.Errorf("migrate skill packs → agent_skill_packs: %w", err)
+	}
 	return nil
 }
 
@@ -1485,6 +1488,82 @@ func quoteSQLIdent(s string) string {
 	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
 }
 
+// migrateSkillPacksToRelationTable moves per-agent skill-pack selections
+// out of the generic configs table (kind='setting', agent-scope,
+// name='skills.packs') into the dedicated agent_skill_packs relation
+// table, dropping the reserved "global" id along the way (global now
+// loads unconditionally). System/user-scope 'skills.packs' rows are the
+// pack REGISTRY metadata (title/description) and are left untouched — this
+// only claims rows with a non-empty agent_id. Idempotent: after the config
+// rows are deleted, a re-run finds nothing to move.
+func (d *DBStore) migrateSkillPacksToRelationTable(ctx context.Context) error {
+	// configs uses (user_id, agent_id) columns post scope-refactor. If the
+	// table predates that (still has scope_id), the older migrations in
+	// Migrate() run first and rewrite it, so by here it's the new shape.
+	rows, err := d.db.QueryContext(ctx,
+		fmt.Sprintf(`SELECT id, agent_id, data FROM configs
+			WHERE kind = %s AND name = %s AND agent_id <> %s`,
+			d.ph(1), d.ph(2), d.ph(3)),
+		KindSetting, "skills.packs", "")
+	if err != nil {
+		return err
+	}
+	type legacyRow struct {
+		id      string
+		agentID string
+		data    string
+	}
+	var legacy []legacyRow
+	for rows.Next() {
+		var lr legacyRow
+		if err := rows.Scan(&lr.id, &lr.agentID, &lr.data); err != nil {
+			rows.Close()
+			return err
+		}
+		legacy = append(legacy, lr)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(legacy) == 0 {
+		return nil
+	}
+
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, lr := range legacy {
+		var sel struct {
+			Packs []string `json:"packs"`
+		}
+		_ = json.Unmarshal([]byte(lr.data), &sel)
+		pos := 0
+		for _, pid := range sel.Packs {
+			pid = strings.TrimSpace(pid)
+			if pid == "" || pid == "global" {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx,
+				fmt.Sprintf(`INSERT INTO agent_skill_packs (agent_id, pack_id, position) VALUES (%s, %s, %s)`,
+					d.ph(1), d.ph(2), d.ph(3)),
+				lr.agentID, pid, pos); err != nil {
+				return err
+			}
+			pos++
+		}
+		// Drop the migrated config row so a re-run is a no-op and the
+		// selection has exactly one source of truth (the relation table).
+		if _, err := tx.ExecContext(ctx,
+			fmt.Sprintf(`DELETE FROM configs WHERE id = %s`, d.ph(1)), lr.id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (d *DBStore) migrationSQL() []string {
 	return []string{
 		// users holds first-party humans (role=super_admin/user) AND
@@ -1586,6 +1665,21 @@ func (d *DBStore) migrationSQL() []string {
 			PRIMARY KEY (agent_id, principal_type, principal_id, permission)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_agent_acl_principal ON agent_acl (principal_type, principal_id, permission, agent_id)`,
+		// agent_skill_packs is the M:N relation between an agent and the
+		// extra skill packs it selects. The reserved "global" pack is NOT
+		// stored here — it is loaded unconditionally by the skills loader,
+		// so an empty row set means "global only" (the default every agent
+		// had before packs existed). position preserves selection order,
+		// which drives later-wins precedence at load time. Decoupled from
+		// agents.config on purpose: pack selection is a relation, not an
+		// agent attribute. See docs/skillhub/skill-pack-design.md.
+		`CREATE TABLE IF NOT EXISTS agent_skill_packs (
+			agent_id TEXT NOT NULL,
+			pack_id TEXT NOT NULL,
+			position INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (agent_id, pack_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_agent_skill_packs_pack ON agent_skill_packs (pack_id)`,
 		// is_public flips the "anyone with the link can chat" gate.
 		// Default 0 (private — owner-only). When 1, a non-owner who hits
 		// the agent's chat URL gets the agent lazy-attached into their
@@ -2420,6 +2514,10 @@ func (d *DBStore) DeleteUser(ctx context.Context, id string) error {
 			fmt.Sprintf("DELETE FROM agent_acl WHERE agent_id = %s", d.ph(1)), aid); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx,
+			fmt.Sprintf("DELETE FROM agent_skill_packs WHERE agent_id = %s", d.ph(1)), aid); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx,
 		fmt.Sprintf("DELETE FROM agents WHERE user_id = %s", d.ph(1)), id); err != nil {
@@ -3005,6 +3103,80 @@ func (d *DBStore) UserCanAccessAgentACL(ctx context.Context, agentID, userID str
 	return viaGroup > 0, nil
 }
 
+// --- Agent skill packs ---
+
+// ListAgentSkillPacks returns the extra pack ids an agent selected, in
+// selection order (position ascending). The reserved "global" pack is
+// never stored, so an empty slice means "global only".
+func (d *DBStore) ListAgentSkillPacks(ctx context.Context, agentID string) ([]string, error) {
+	rows, err := d.db.QueryContext(ctx,
+		fmt.Sprintf(`SELECT pack_id FROM agent_skill_packs WHERE agent_id = %s ORDER BY position, pack_id`, d.ph(1)),
+		agentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var pid string
+		if err := rows.Scan(&pid); err != nil {
+			return nil, err
+		}
+		out = append(out, pid)
+	}
+	return out, rows.Err()
+}
+
+// ReplaceAgentSkillPacks sets an agent's extra pack selection atomically.
+// packIDs is authoritative and ordered; passing an empty slice clears the
+// selection (agent falls back to global only). Callers must strip the
+// reserved "global" id before calling — it is never persisted here.
+func (d *DBStore) ReplaceAgentSkillPacks(ctx context.Context, agentID string, packIDs []string) error {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx,
+		fmt.Sprintf(`DELETE FROM agent_skill_packs WHERE agent_id = %s`, d.ph(1)), agentID); err != nil {
+		return err
+	}
+	for i, pid := range packIDs {
+		pid = strings.TrimSpace(pid)
+		if pid == "" || pid == "global" {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx,
+			fmt.Sprintf(`INSERT INTO agent_skill_packs (agent_id, pack_id, position) VALUES (%s, %s, %s)`,
+				d.ph(1), d.ph(2), d.ph(3)),
+			agentID, pid, i); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// AgentsUsingSkillPack returns the ids of agents whose selection includes
+// packID. Powers the admin delete-impact check before removing a pack.
+func (d *DBStore) AgentsUsingSkillPack(ctx context.Context, packID string) ([]string, error) {
+	rows, err := d.db.QueryContext(ctx,
+		fmt.Sprintf(`SELECT agent_id FROM agent_skill_packs WHERE pack_id = %s ORDER BY agent_id`, d.ph(1)),
+		packID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var aid string
+		if err := rows.Scan(&aid); err != nil {
+			return nil, err
+		}
+		out = append(out, aid)
+	}
+	return out, rows.Err()
+}
+
 // --- Agents ---
 
 const agentSelectCols = `id, user_id, name, config, visibility, is_public, source_type, source_id, created_at, updated_at`
@@ -3169,6 +3341,10 @@ func (d *DBStore) DeleteAgent(ctx context.Context, agentID string) error {
 	}
 	if _, err := tx.ExecContext(ctx,
 		fmt.Sprintf(`DELETE FROM agent_acl WHERE agent_id = %s`, d.ph(1)), agentID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		fmt.Sprintf(`DELETE FROM agent_skill_packs WHERE agent_id = %s`, d.ph(1)), agentID); err != nil {
 		return err
 	}
 	// Drop every config row pointing at this agent — owner's official

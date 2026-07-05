@@ -47,6 +47,28 @@ func UserSkillOwner(userID string) string {
 	return userSkillOwnerPrefix + userID
 }
 
+// packSkillOwnerPrefix is the leading marker for skill-pack pseudo owner
+// keys (`_pack_<id>`). Same leading-underscore convention as
+// GlobalSkillOwner / userSkillOwnerPrefix so it can never collide with a
+// real agent ID (validated lower-alnum + hyphens).
+const packSkillOwnerPrefix = "_pack_"
+
+// PackSkillOwner returns the workspace.Store owner key for a skill pack.
+// The pack id "global" is the reserved default pack: it maps to the
+// existing GlobalSkillOwner (`_global`) so the pack system layers on top
+// of today's global skills with zero data migration. Every other id gets
+// its own `_pack_<id>` namespace. Empty id returns "" so callers can
+// short-circuit.
+func PackSkillOwner(id string) string {
+	if id == "" {
+		return ""
+	}
+	if id == "global" {
+		return GlobalSkillOwner
+	}
+	return packSkillOwnerPrefix + id
+}
+
 // SyncSkillUp publishes <rootDir>/<skillName>/ as one archive bundle plus one
 // generated manifest. The name is kept for compatibility with older callers.
 func SyncSkillUp(ctx context.Context, ws workspace.Store, owner, skillName, rootDir string) error {

@@ -187,6 +187,13 @@ var settingNamespaces = []settingNamespace{
 	{namespace: "skills.entries",
 		dst:     func(c *config.Config) interface{} { return &c.Skills.Entries },
 		collect: func(c *config.Config) map[string]interface{} { return wrapKeyed(c.Skills.Entries) }},
+	// Skill-pack registry metadata (title/description keyed by pack id).
+	// API/UI-only: the skill loader derives pack skills from on-disk dirs
+	// and agent selection, so this row never has to reach the agent
+	// runtime. See docs/project/skill-pack-design.md.
+	{namespace: "skills.packs",
+		dst:     func(c *config.Config) interface{} { return &c.Skills.Packs },
+		collect: func(c *config.Config) map[string]interface{} { return wrapKeyed(c.Skills.Packs) }},
 	// Per-agent skill env/key overrides have been split off this table
 	// into one row per agent at scope=agent, name=skills.entries — see
 	// loadAgentSkillEntriesForUser / saveAgentSkillEntries below. Lumping

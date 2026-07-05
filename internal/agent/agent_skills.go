@@ -32,7 +32,8 @@ func (a *Agent) refreshSkillsFromStoreWithContext(ctx context.Context, userID, r
 	}
 	loader := NewSkillsLoaderWithGlobal(a.homeDir, a.homePath, "", a.skillsCfg, a.globalSkillsCfg).
 		WithWorkspaceStore(a.workspaceStore, a.agentID).
-		WithUserID(userID)
+		WithUserID(userID).
+		WithExtraPacks(a.extraSkillPacks)
 	skills := loader.LoadSkillsContext(ctx)
 	summary := loader.BuildSkillsSummary(skills)
 	skillDirs := loader.AllSkillDirs()
@@ -75,7 +76,8 @@ func (a *Agent) ReloadWorkspaceFiles() {
 	// from the workspace store so skills uploaded on another replica (or
 	// post-boot on this one) become visible.
 	loader := NewSkillsLoaderWithGlobal(a.homeDir, a.homePath, "", a.skillsCfg, a.globalSkillsCfg).
-		WithUserID(a.ownerUserID)
+		WithUserID(a.ownerUserID).
+		WithExtraPacks(a.extraSkillPacks)
 	loader.agentID = a.agentID
 	if a.workspaceStore != nil {
 		loader.WithWorkspaceStore(a.workspaceStore, a.agentID)

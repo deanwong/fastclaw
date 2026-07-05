@@ -10,6 +10,7 @@ import {
   FileUp,
   Info,
   Loader2,
+  Package,
   Puzzle,
   Search,
   Settings,
@@ -49,7 +50,9 @@ import {
   type SkillSearchResult,
 } from "@/lib/api";
 import { ConfigureSkillDialog, type SkillEntryView } from "@/components/configure-skill-dialog";
-import { getConfig } from "@/api/config";
+import { AgentSkillPackTab } from "@/components/skills/AgentSkillPackTab";
+import { SkillPackManagerTab } from "@/components/skills/SkillPackManagerTab";
+import { getConfig, getStatus } from "@/api/config";
 import { useLocale } from "@/i18n";
 import { cn } from "@/lib/utils";
 
@@ -78,11 +81,19 @@ const EMPTY_INSTALLED: InstalledSkillsResponse = {
   },
 };
 
+type SkillsTab = "installed" | "skillhub" | "packs";
+
 export function UnifiedSkillsPage({ context }: { context: SkillsContext }) {
   const { t } = useLocale();
   const searchParams = useSearchParams();
-  const initialTab = searchParams?.get("tab") === "skillhub" ? "skillhub" : "installed";
-  const [tab, setTab] = useState<"skillhub" | "installed">(initialTab);
+  const initialTab: SkillsTab =
+    searchParams?.get("tab") === "skillhub"
+      ? "skillhub"
+      : searchParams?.get("tab") === "packs"
+        ? "packs"
+        : "installed";
+  const [tab, setTab] = useState<SkillsTab>(initialTab);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [installed, setInstalled] = useState<InstalledSkillsResponse>(EMPTY_INSTALLED);
   const [loadingInstalled, setLoadingInstalled] = useState(true);
   const [installedError, setInstalledError] = useState<string | null>(null);
@@ -140,6 +151,22 @@ export function UnifiedSkillsPage({ context }: { context: SkillsContext }) {
     refreshConfig();
   }, [refreshInstalled, refreshConfig]);
 
+  useEffect(() => {
+    // The admin-only pack management tab only appears on the top-level
+    // (user-context) skills page, so gate the isAdmin lookup on that.
+    if (context.kind !== "user") return;
+    getStatus()
+      .then((status) => setIsAdmin(!!status?.isAdmin))
+      .catch(() => setIsAdmin(false));
+  }, [context.kind]);
+
+  const showAgentPacks = context.kind === "agent";
+  const showManagePacks = context.kind === "user" && isAdmin;
+  const packsAvailable = showAgentPacks || showManagePacks;
+  // Guard deep-links: ?tab=packs on a surface without a packs tab (e.g. a
+  // regular user on /skills) would otherwise select an empty tab.
+  const effectiveTab: SkillsTab = tab === "packs" && !packsAvailable ? "installed" : tab;
+
   const title = t("nav.skills");
   const subtitle =
     context.kind === "agent"
@@ -153,10 +180,15 @@ export function UnifiedSkillsPage({ context }: { context: SkillsContext }) {
           <h2 className="text-2xl font-semibold tracking-tight">{title}</h2>
           <p className="mt-1 text-sm text-muted-foreground">{subtitle}</p>
         </div>
-        <Button onClick={() => setUploadOpen(true)} disabled={installed.targets.length === 0}>
-          <Upload className="mr-2 h-4 w-4" />
-          {t("skillHub.uploadSkill")}
-        </Button>
+        {/* Upload lives on the Installed tab only — Skill Hub installs from
+            search results and Packs is admin-curated / agent-select, so the
+            top-right upload action is irrelevant (and confusing) there. */}
+        {effectiveTab === "installed" && (
+          <Button onClick={() => setUploadOpen(true)} disabled={installed.targets.length === 0}>
+            <Upload className="mr-2 h-4 w-4" />
+            {t("skillHub.uploadSkill")}
+          </Button>
+        )}
       </div>
 
       {installedError && (
@@ -165,7 +197,7 @@ export function UnifiedSkillsPage({ context }: { context: SkillsContext }) {
         </div>
       )}
 
-      <Tabs value={tab} onValueChange={(value) => value && setTab(value as "skillhub" | "installed")}>
+      <Tabs value={effectiveTab} onValueChange={(value) => value && setTab(value as SkillsTab)}>
         <TabsList>
           <TabsTrigger value="installed">
             <Puzzle className="h-4 w-4" />
@@ -175,6 +207,14 @@ export function UnifiedSkillsPage({ context }: { context: SkillsContext }) {
             <Sparkles className="h-4 w-4" />
             {t("skillHub.title")}
           </TabsTrigger>
+          {(showAgentPacks || showManagePacks) && (
+            <TabsTrigger value="packs">
+              <Package className="h-4 w-4" />
+              {showManagePacks
+                ? t("skillPacks.manageTab")
+                : t("skillPacks.selectTab")}
+            </TabsTrigger>
+          )}
         </TabsList>
         <TabsContent value="installed" className="mt-3">
           <InstalledSkillsTab
@@ -202,6 +242,15 @@ export function UnifiedSkillsPage({ context }: { context: SkillsContext }) {
             }}
           />
         </TabsContent>
+        {(showAgentPacks || showManagePacks) && (
+          <TabsContent value="packs" className="mt-3">
+            {showManagePacks ? (
+              <SkillPackManagerTab />
+            ) : showAgentPacks ? (
+              <AgentSkillPackTab agentId={context.agentId} />
+            ) : null}
+          </TabsContent>
+        )}
       </Tabs>
 
       <SkillUploadDialog

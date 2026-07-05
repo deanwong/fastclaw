@@ -72,7 +72,7 @@ func TestAuthorizeSkillInstallTargetRequiresAdminForGlobalInstalls(t *testing.T)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rr := httptest.NewRecorder()
-			target, ok := s.resolveSkillInstallTarget(rr, skillInstallRequest(tt.ident), "global", "")
+			target, ok := s.resolveSkillInstallTarget(rr, skillInstallRequest(tt.ident), "global", "", "")
 			if ok != tt.wantOK {
 				t.Fatalf("ok = %v, want %v", ok, tt.wantOK)
 			}
@@ -141,7 +141,7 @@ func TestAuthorizeSkillInstallTargetKeepsAgentInstallsOwnerScoped(t *testing.T) 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rr := httptest.NewRecorder()
-			target, ok := s.resolveSkillInstallTarget(rr, skillInstallRequest(tt.ident), "agent", "agt_owner")
+			target, ok := s.resolveSkillInstallTarget(rr, skillInstallRequest(tt.ident), "agent", "agt_owner", "")
 			if ok != tt.wantOK {
 				t.Fatalf("ok = %v, want %v", ok, tt.wantOK)
 			}
@@ -166,7 +166,7 @@ func TestResolveSkillInstallTargetAllowsCurrentUserScope(t *testing.T) {
 	})
 	rr := httptest.NewRecorder()
 
-	target, ok := s.resolveSkillInstallTarget(rr, req, "user", "")
+	target, ok := s.resolveSkillInstallTarget(rr, req, "user", "", "")
 	if !ok {
 		t.Fatalf("resolveSkillInstallTarget rejected user scope: status=%d body=%s", rr.Code, rr.Body.String())
 	}
@@ -201,7 +201,7 @@ func TestNormalizeSkillInstallScopeKeepsLegacyDefaults(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := normalizeSkillInstallScope(tt.scope, tt.agentID)
+			got, err := normalizeSkillInstallScope(tt.scope, tt.agentID, "")
 			if tt.wantErr {
 				if err == nil {
 					t.Fatal("normalizeSkillInstallScope succeeded, want error")

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
@@ -57,6 +58,7 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 		Repo    string `json:"repo"`
 		Scope   string `json:"scope"`
 		Agent   string `json:"agent"`
+		Pack    string `json:"pack"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid request"})
@@ -70,7 +72,7 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	target, ok := s.resolveSkillInstallTarget(w, r, req.Scope, req.Agent)
+	target, ok := s.resolveSkillInstallTarget(w, r, req.Scope, req.Agent, req.Pack)
 	if !ok {
 		return
 	}
@@ -147,6 +149,7 @@ const (
 	skillInstallScopeAgent  = "agent"
 	skillInstallScopeUser   = "user"
 	skillInstallScopeGlobal = "global"
+	skillInstallScopePack   = "pack"
 )
 
 type setupSkillInstallTarget struct {
@@ -155,17 +158,18 @@ type setupSkillInstallTarget struct {
 	owner   string
 	agentID string
 	userID  string
+	packID  string
 }
 
 // resolveSkillInstallTarget enforces the mutation and target-scope rules
 // shared by registry installs and zip uploads, then returns the local disk
 // directory and workspace-store owner namespace for the requested scope.
-func (s *Server) resolveSkillInstallTarget(w http.ResponseWriter, r *http.Request, requestedScope, agentID string) (setupSkillInstallTarget, bool) {
+func (s *Server) resolveSkillInstallTarget(w http.ResponseWriter, r *http.Request, requestedScope, agentID, packID string) (setupSkillInstallTarget, bool) {
 	if !s.requireWritable(w, r) {
 		return setupSkillInstallTarget{}, false
 	}
 
-	scope, err := normalizeSkillInstallScope(requestedScope, agentID)
+	scope, err := normalizeSkillInstallScope(requestedScope, agentID, packID)
 	if err != nil {
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return setupSkillInstallTarget{}, false
@@ -236,13 +240,37 @@ func (s *Server) resolveSkillInstallTarget(w http.ResponseWriter, r *http.Reques
 		}
 		return setupSkillInstallTarget{scope: scope, dir: dir, owner: skills.GlobalSkillOwner}, true
 
+	case skillInstallScopePack:
+		// Packs share global's authorization model: platform admin only
+		// (decision #3). The reserved id "global" resolves to the same
+		// dir/owner as global scope, so this branch also cleanly handles
+		// scope=pack&pack=global.
+		if !ident.CanAdminPlatform() {
+			jsonResponse(w, http.StatusForbidden, map[string]any{"ok": false, "error": "platform admin required"})
+			return setupSkillInstallTarget{}, false
+		}
+		if !validPackID(packID) {
+			jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid pack id"})
+			return setupSkillInstallTarget{}, false
+		}
+		dir, err := config.PackSkillsDir(packID)
+		if err != nil {
+			jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return setupSkillInstallTarget{}, false
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return setupSkillInstallTarget{}, false
+		}
+		return setupSkillInstallTarget{scope: scope, dir: dir, owner: skills.PackSkillOwner(packID), packID: packID}, true
+
 	default:
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid skill install scope"})
 		return setupSkillInstallTarget{}, false
 	}
 }
 
-func normalizeSkillInstallScope(requestedScope, agentID string) (string, error) {
+func normalizeSkillInstallScope(requestedScope, agentID, packID string) (string, error) {
 	scope := strings.TrimSpace(strings.ToLower(requestedScope))
 	if scope == "" {
 		if strings.TrimSpace(agentID) != "" {
@@ -256,11 +284,27 @@ func normalizeSkillInstallScope(requestedScope, agentID string) (string, error) 
 			return "", fmt.Errorf("agent scope requires agent")
 		}
 		return scope, nil
+	case skillInstallScopePack:
+		if strings.TrimSpace(packID) == "" {
+			return "", fmt.Errorf("pack scope requires pack")
+		}
+		return scope, nil
 	case skillInstallScopeUser, skillInstallScopeGlobal:
 		return scope, nil
 	default:
 		return "", fmt.Errorf("invalid skill install scope %q", requestedScope)
 	}
+}
+
+// packIDRE matches valid skill-pack ids: lowercase alphanumeric plus
+// hyphens, 1-64 chars, no leading/trailing hyphen. Mirrors the agent-name
+// rule so pack ids can never collide with the `_`-prefixed store owner
+// namespaces. "global" is a valid id (the reserved default pack).
+var packIDRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`)
+
+// validPackID reports whether id is a well-formed skill-pack id.
+func validPackID(id string) bool {
+	return packIDRE.MatchString(strings.TrimSpace(id))
 }
 
 // runInstall dispatches to the configured skill registry.
@@ -375,7 +419,8 @@ func (s *Server) handleUploadSkill(w http.ResponseWriter, r *http.Request) {
 	const maxUploadSize = 64 << 20 // 64 MiB
 	agentID := r.URL.Query().Get("agent")
 	scope := r.URL.Query().Get("scope")
-	target, ok := s.resolveSkillInstallTarget(w, r, scope, agentID)
+	packID := r.URL.Query().Get("pack")
+	target, ok := s.resolveSkillInstallTarget(w, r, scope, agentID, packID)
 	if !ok {
 		return
 	}

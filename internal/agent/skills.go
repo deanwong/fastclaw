@@ -147,6 +147,14 @@ type SkillsLoader struct {
 	// other agent they chat with. Empty disables this layer (legacy /
 	// single-user installs that pre-date per-user skills).
 	userID string
+	// extraPackIDs is the ordered set of EXTRA skill packs this agent
+	// selects, on top of the always-loaded reserved "global" pack.
+	// effectivePackIDs always prepends "global", so global loads
+	// unconditionally (lowest precedence) and these extras override its
+	// same-named skills in list order (later wins). Empty = global only.
+	// The reserved "global" id is never stored here. See
+	// docs/skillhub/skill-pack-design.md.
+	extraPackIDs []string
 }
 
 // NewSkillsLoader creates a new skills loader.
@@ -184,6 +192,52 @@ func (sl *SkillsLoader) WithUserID(userID string) *SkillsLoader {
 	return sl
 }
 
+// WithExtraPacks sets the ordered EXTRA skill-pack selection for this
+// loader (the packs an agent selects on top of the always-loaded reserved
+// "global" pack). Pass rc.ExtraSkillPacks directly. The reserved "global"
+// id, if present, is dropped by effectivePackIDs since global is prepended
+// unconditionally. Returns the loader for chaining.
+func (sl *SkillsLoader) WithExtraPacks(packIDs []string) *SkillsLoader {
+	sl.extraPackIDs = packIDs
+	return sl
+}
+
+// effectivePackIDs resolves the concrete ordered pack list the loader
+// walks. The reserved "global" pack is ALWAYS first (lowest precedence,
+// loaded unconditionally), followed by the agent's extra packs in
+// selection order (later wins). This makes global a non-optional base
+// layer that the frontend cannot disable — an empty extra selection still
+// yields ["global"]. Any stray "global" in the extras is dropped so it
+// never appears twice.
+func (sl *SkillsLoader) effectivePackIDs() []string {
+	out := make([]string, 0, len(sl.extraPackIDs)+1)
+	out = append(out, "global")
+	for _, id := range sl.extraPackIDs {
+		if id == "global" || id == "" {
+			continue
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
+// packSkillDirs returns the on-disk skills dir for each selected pack, in
+// override order. Skips ids that fail to resolve (should not happen for
+// valid ids; PackSkillsDir only errors when the workspace root can't be
+// determined).
+func (sl *SkillsLoader) packSkillDirs() []string {
+	ids := sl.effectivePackIDs()
+	dirs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		dir, err := config.PackSkillsDir(id)
+		if err != nil || dir == "" {
+			continue
+		}
+		dirs = append(dirs, dir)
+	}
+	return dirs
+}
+
 // LoadSkills discovers skills from all layers and returns them merged.
 // Precedence: agent workspace > user installed > managed > extra dirs.
 func (sl *SkillsLoader) LoadSkills() []Skill {
@@ -200,11 +254,23 @@ func (sl *SkillsLoader) LoadSkillsContext(ctx context.Context) []Skill {
 	// pod restart. Cheap idempotent hydrate; the store does "skip if size
 	// matches" per object.
 	if sl.workspaceStore != nil && !workspace.UsesSharedHomeSkills(sl.workspaceStore) {
-		managedDir := fastclawManagedDir()
-		if managedDir != "" {
-			keep := BundledSkillNames()
-			if err := skills.HydrateSkillsDown(ctx, sl.workspaceStore, skills.GlobalSkillOwner, managedDir, keep...); err != nil {
-				slog.Warn("global skill hydrate failed", "error", err)
+		// Hydrate each selected pack from its own store owner. Packs are
+		// hydrate-down-only (no MirrorSkillsUp) — they're an agent-read-only
+		// cache; the only writer is the admin HTTP path. The reserved
+		// "global" pack maps to owner _global + the managed dir and is the
+		// only pack that carries bundled skills (protected via keep-list);
+		// nil selection → ["global"] reproduces today's single-owner hydrate.
+		for _, pid := range sl.effectivePackIDs() {
+			dir, err := config.PackSkillsDir(pid)
+			if err != nil || dir == "" {
+				continue
+			}
+			var keep []string
+			if pid == "global" {
+				keep = BundledSkillNames()
+			}
+			if err := skills.HydrateSkillsDown(ctx, sl.workspaceStore, skills.PackSkillOwner(pid), dir, keep...); err != nil {
+				slog.Warn("pack skill hydrate failed", "pack", pid, "error", err)
 			}
 		}
 		if sl.agentID != "" && sl.agentDir != "" {
@@ -246,11 +312,21 @@ func (sl *SkillsLoader) LoadSkillsContext(ctx context.Context) []Skill {
 		}
 	}
 
-	// Layer 3: managed skills (~/.fastclaw/skills/)
-	managedDir := fastclawManagedDir()
-	for name, skill := range discoverSkillsEnhanced(managedDir, "managed") {
-		if !disabled[name] {
-			skillsMap[name] = skill
+	// Layer 3: skill packs (replaces the old single managed/global layer).
+	// Walk the agent's selected packs in override order — later packs win
+	// same-named skills from earlier ones. The reserved "global" pack
+	// resolves to the legacy managed dir (~/.fastclaw/skills/), so a nil
+	// selection (→ ["global"]) reproduces today's behavior exactly.
+	for _, pid := range sl.effectivePackIDs() {
+		dir, err := config.PackSkillsDir(pid)
+		if err != nil || dir == "" {
+			continue
+		}
+		layer := "pack:" + pid
+		for name, skill := range discoverSkillsEnhanced(dir, layer) {
+			if !disabled[name] {
+				skillsMap[name] = skill
+			}
 		}
 	}
 
@@ -551,7 +627,11 @@ func (sl *SkillsLoader) allSkillDirs() []string {
 		dirs = append(dirs, userDir)
 	}
 	dirs = append(dirs, filepath.Join(sl.homeDir, "skills"))
-	dirs = append(dirs, fastclawManagedDir())
+	// Each selected pack's dir (global resolves to the legacy managed
+	// dir). Replaces the single fastclawManagedDir() entry so load_skill
+	// and skill env injection can reach skills from every pack the agent
+	// uses, not just global.
+	dirs = append(dirs, sl.packSkillDirs()...)
 	dirs = append(dirs, sl.globalCfg.Load.ExtraDirs...)
 	return dirs
 }

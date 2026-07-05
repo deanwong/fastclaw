@@ -54,6 +54,22 @@ func SkillsDir() (string, error) {
 	return filepath.Join(root, "skills"), nil
 }
 
+// PackSkillsDir returns the on-disk skills directory for a skill pack.
+// The pack id "global" is the reserved default pack: it maps to the
+// existing SkillsDir() (~/.fastclaw/skills/) so today's global skills
+// become the default pack with zero migration. Every other id lives under
+// <root>/packs/<id>/skills.
+func PackSkillsDir(id string) (string, error) {
+	if id == "global" {
+		return SkillsDir()
+	}
+	root, err := WorkspaceRootDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, "packs", id, "skills"), nil
+}
+
 func UserSkillsDir(userID string) (string, error) {
 	root, err := WorkspaceRootDir()
 	if err != nil {

@@ -68,6 +68,12 @@ type Agent struct {
 	admins          map[string][]string
 	skillsCfg       config.SkillsConfig
 	globalSkillsCfg config.SkillsCfg
+	// extraSkillPacks is the agent's resolved EXTRA skill-pack selection
+	// (the reserved "global" pack always loads on top of it), kept so
+	// ReloadWorkspaceFiles / refreshSkillsFromStore can re-apply it when
+	// they rebuild the SkillsLoader. Populated from rc.ExtraSkillPacks;
+	// empty = global only.
+	extraSkillPacks []string
 	messageBus      *bus.MessageBus
 	subAgentSpawner tools.SubAgentSpawner
 	ftsStore        *store.FTSStore
@@ -419,7 +425,8 @@ func NewAgentWithFullCfg(rc config.ResolvedAgent, prov provider.Provider, mb *bu
 		if model == "" {
 			model = rc.Model
 		}
-		learnerLoader := NewSkillsLoaderWithGlobal(homeDir, rc.Home, "", rc.Skills, fullCfg.Skills)
+		learnerLoader := NewSkillsLoaderWithGlobal(homeDir, rc.Home, "", rc.Skills, fullCfg.Skills).
+			WithExtraPacks(rc.ExtraSkillPacks)
 		learnerLoader.agentID = rc.ID
 		ag.skillsLearner = NewSkillsLearner(rc.Home, prov, model, learnerLoader.AllSkillDirs()...)
 		if fullCfg.SkillsLearner.MinToolCalls > 0 {
@@ -469,7 +476,8 @@ func NewAgentWithSkillsCfg(rc config.ResolvedAgent, prov provider.Provider, mb *
 	// workspaceStore. The manager will call ReloadWorkspaceFiles after
 	// wiring to refresh the summary with OSS-hosted skills, and runOnce
 	// re-hydrates on every turn to pick up later uploads.
-	loader := NewSkillsLoaderWithGlobal(homeDir, rc.Home, "", rc.Skills, globalSkillsCfg)
+	loader := NewSkillsLoaderWithGlobal(homeDir, rc.Home, "", rc.Skills, globalSkillsCfg).
+		WithExtraPacks(rc.ExtraSkillPacks)
 	loader.agentID = rc.ID
 	skills := loader.LoadSkills()
 	skillsSummary := loader.BuildSkillsSummary(skills)
@@ -524,6 +532,7 @@ func NewAgentWithSkillsCfg(rc config.ResolvedAgent, prov provider.Provider, mb *
 		admins:               rc.Admins,
 		skillsCfg:            rc.Skills,
 		globalSkillsCfg:      globalSkillsCfg,
+		extraSkillPacks:      rc.ExtraSkillPacks,
 		messageBus:           mb,
 		engine:               eng,
 		costTracker:          eng.costTracker,

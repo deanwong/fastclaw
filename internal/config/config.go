@@ -656,6 +656,21 @@ type SkillsCfg struct {
 	AgentEntries map[string]map[string]SkillEntryCfg `json:"agentEntries,omitempty"`
 	Load         SkillsLoadCfg                       `json:"load,omitempty"`
 	AlwaysLoad   []string                            `json:"alwaysLoad,omitempty"`
+	// Packs is the platform-wide skill-pack registry, keyed by pack id.
+	// A pack is a named, agent-selectable, agent-read-only skill set; the
+	// reserved id "global" is the default pack and does not need to be
+	// listed here (it maps to the existing ~/.fastclaw/skills/). Only
+	// pack metadata lives here — a pack's skill *set* is discovered from
+	// its on-disk directory (PackSkillsDir), same as global today.
+	Packs map[string]SkillPackCfg `json:"packs,omitempty"`
+}
+
+// SkillPackCfg is the platform-level metadata for one skill pack. Content
+// (the skills themselves) is not listed here — it's whatever SKILL.md dirs
+// exist under PackSkillsDir(id). See docs/project/skill-pack-design.md.
+type SkillPackCfg struct {
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 type SkillsInstallCfg struct {
@@ -695,6 +710,14 @@ type ResolvedAgent struct {
 	MaxParallelToolCalls int
 	Thinking             string
 	Skills               SkillsConfig
+	// ExtraSkillPacks is the resolved ordered list of EXTRA skill-pack ids
+	// this agent selects, on top of the always-loaded reserved "global"
+	// pack. Runtime-only: it's populated in loadUserSpace from the
+	// agent_skill_packs relation table, never persisted through
+	// agents.config or the file config. Empty = global only. Order is
+	// significant (later packs override same-named skills from earlier
+	// packs). See docs/skillhub/skill-pack-design.md.
+	ExtraSkillPacks      []string
 	MCPServers           map[string]MCPServerConfig
 	Sandbox              SandboxCfg
 	PolicyPreset         string

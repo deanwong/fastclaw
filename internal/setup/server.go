@@ -445,6 +445,20 @@ func (s *Server) Run(ctx context.Context) error {
 	mux.HandleFunc("GET /api/agents/{id}/skills/{name}/download", auth(s.handleDownloadAgentInstalledSkill))
 	mux.HandleFunc("DELETE /api/agents/{id}/skills/{name}", auth(s.handleDeleteAgentSkill))
 
+	// Skill packs. Listing is readable by any authenticated user (agent
+	// owners need it to select packs); create/edit/delete + pack-skill
+	// mutation are platform-admin gated inside the handlers.
+	mux.HandleFunc("GET /api/skillpacks", auth(s.handleListSkillPacks))
+	mux.HandleFunc("POST /api/skillpacks", auth(s.handleCreateSkillPack))
+	mux.HandleFunc("PUT /api/skillpacks/{id}", auth(s.handleUpdateSkillPack))
+	mux.HandleFunc("DELETE /api/skillpacks/{id}", auth(s.handleDeleteSkillPack))
+	mux.HandleFunc("GET /api/skillpacks/{id}/skills", auth(s.handleListSkillPackSkills))
+	mux.HandleFunc("GET /api/skillpacks/{id}/skills/{name}/download", auth(s.handleDownloadSkillPackSkill))
+	mux.HandleFunc("DELETE /api/skillpacks/{id}/skills/{name}", auth(s.handleDeleteSkillPackSkill))
+	mux.HandleFunc("GET /api/skillpacks/{id}/agents", auth(s.handleListSkillPackAgents))
+	mux.HandleFunc("GET /api/agents/{id}/skillpacks", auth(s.handleGetAgentSkillPacks))
+	mux.HandleFunc("PUT /api/agents/{id}/skillpacks", auth(s.handleSetAgentSkillPacks))
+
 	// Plugins (super_admin only).
 	mux.HandleFunc("GET /api/plugins", admin(s.handleListPlugins))
 	mux.HandleFunc("PUT /api/plugins/{id}", admin(s.handleUpdatePlugin))
