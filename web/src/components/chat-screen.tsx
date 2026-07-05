@@ -1875,12 +1875,12 @@ export function ChatScreen() {
                   {urlProjectId &&
                     projectInfo?.workspaceMode === "isolated_sessions" && (
                       <div className="mt-2 flex items-center gap-2 text-xs">
-                        <span className="text-muted-foreground">Save to</span>
+                        <span className="text-muted-foreground">{t("chat.uploadTarget.label")}</span>
                         <div className="inline-flex overflow-hidden rounded-md border border-border">
                           {(
                             [
-                              ["session", "This chat"],
-                              ["shared", "Project shared"],
+                              ["session", t("chat.uploadTarget.session")],
+                              ["shared", t("chat.uploadTarget.shared")],
                             ] as const
                           ).map(([value, label]) => (
                             <button

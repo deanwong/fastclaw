@@ -47,7 +47,7 @@ import {
   ChevronRightIcon,
   FolderOpenIcon,
   FolderLockIcon,
-  UsersIcon,
+  FoldersIcon,
   MoreHorizontalIcon,
   PencilIcon,
   PlusIcon,
@@ -257,20 +257,11 @@ export function NavProjectsList({
     return null;
   }, [urlProjectId, urlSessionId, sessions]);
 
-  // Auto-expand the active project so the user always sees their
-  // current project's chats when they land on a project chat URL —
-  // without this, a fresh page load on `?project=<pid>` would show
-  // the project collapsed and require an extra click. Only adds; we
-  // never auto-collapse so a deliberate user collapse persists.
-  React.useEffect(() => {
-    if (!activeProjectId) return;
-    setExpanded((prev) => {
-      if (prev.has(activeProjectId)) return prev;
-      const next = new Set(prev);
-      next.add(activeProjectId);
-      return next;
-    });
-  }, [activeProjectId]);
+  // Expand/collapse is driven *solely* by the chevron (toggleExpand).
+  // We intentionally do NOT auto-expand the active project: clicking a
+  // project title navigates (opens a fresh chat in that project scope)
+  // and must never expand or collapse the row — otherwise switching
+  // between two project titles would silently pop their chat lists open.
 
   // Track the URL we last asked the router to navigate to but haven't
   // yet observed in `pathname`. Rapid double/triple clicks on the same
@@ -317,18 +308,11 @@ export function NavProjectsList({
     });
   };
 
-  // onProjectClick: clicking a project header always navigates to
-  // the project's empty new-chat URL (/project/<pid>/) — even from
-  // a session that belongs to the same project, so the click is a
-  // reliable "give me a fresh chat in this project" affordance.
-  // The toggle behavior only kicks in once the user is sitting on
-  // that exact URL, so a second click on the project from its own
-  // landing page collapses / re-opens the row.
+  // onProjectClick: clicking a project header always opens a fresh chat
+  // in the project (navigates to /project/<pid>/). Expand/collapse is
+  // driven solely by the chevron (onToggle) so a title click has a single,
+  // predictable meaning and never needs a second click to "take".
   const onProjectClick = (projectId: string) => {
-    if (urlProjectId === projectId) {
-      toggleExpand(projectId);
-      return;
-    }
     navigateOnce(`${projectBase}${encodeURIComponent(projectId)}/`);
   };
 
@@ -370,6 +354,7 @@ export function NavProjectsList({
                 open={isOpen}
                 isActive={activeProjectId === p.id}
                 onClick={() => onProjectClick(p.id)}
+                onToggle={() => toggleExpand(p.id)}
                 onEdit={() => setEditTarget(p)}
                 onDelete={() => setDeleteTarget(p)}
                 onNewChat={() => startNewChat(p.id)}
@@ -426,6 +411,7 @@ function ProjectRow({
   open,
   isActive,
   onClick,
+  onToggle,
   onEdit,
   onDelete,
   onNewChat,
@@ -444,6 +430,10 @@ function ProjectRow({
   // (active = toggle, inactive = navigate).
   isActive: boolean;
   onClick: () => void;
+  // onToggle expands/collapses the row. Wired to the chevron only, so a
+  // click on the title always navigates (opens a fresh chat) and the
+  // chevron is the single control for show/hide of the chat list.
+  onToggle: () => void;
   onEdit: () => void;
   onDelete: () => void;
   // onNewChat is wired up only via the "..." dropdown now — the
@@ -505,18 +495,37 @@ function ProjectRow({
         onClick={onClick}
         className="h-9 min-h-9 rounded-lg py-2 pl-2 pr-8 font-medium"
       >
-        <ChevronRightIcon
-          className={
-            "size-3.5 shrink-0 text-sidebar-foreground/55 transition-transform duration-200 ease-out " +
-            (open ? "rotate-90" : "rotate-0")
-          }
-        />
+        <span
+          role="button"
+          tabIndex={-1}
+          aria-label={open ? t("nav.collapseProject") : t("nav.expandProject")}
+          aria-expanded={open}
+          onClick={(e) => {
+            // Chevron is the sole expand/collapse control; stop the click
+            // from bubbling to the button's navigate handler so the title
+            // and the arrow do different things.
+            e.stopPropagation();
+            onToggle();
+          }}
+          className="-my-1 -ml-1 flex size-6 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-accent"
+        >
+          <ChevronRightIcon
+            className={
+              "size-3.5 text-sidebar-foreground/55 transition-transform duration-200 ease-out " +
+              (open ? "rotate-90" : "rotate-0")
+            }
+          />
+        </span>
         <span
           className={
+            // Mode color is constant (green = shared, blue = private) and
+            // is NOT overridden by the active highlight — otherwise clicking
+            // a shared project would flip its green logo to the primary blue
+            // and blur the shared/private distinction.
             "flex h-5 w-5 shrink-0 items-center justify-center rounded-md ring-1 [&_svg]:size-3.5 " +
-            (isActive
-              ? "bg-primary/10 text-primary ring-primary/20"
-              : "bg-sidebar-accent text-sidebar-foreground/70 ring-sidebar-border")
+            (project.workspaceMode === "shared"
+              ? "bg-emerald-500/10 text-emerald-600 ring-emerald-500/25 dark:text-emerald-400"
+              : "bg-sky-500/10 text-sky-600 ring-sky-500/25 dark:text-sky-400")
           }
           title={
             project.workspaceMode === "shared"
@@ -525,7 +534,7 @@ function ProjectRow({
           }
         >
           {project.workspaceMode === "shared" ? (
-            <UsersIcon />
+            <FoldersIcon />
           ) : open ? (
             <FolderOpenIcon />
           ) : (
@@ -642,8 +651,7 @@ function CreateProjectDialog({
         <DialogHeader>
           <DialogTitle>{t("nav.newProjectTitle")}</DialogTitle>
           <DialogDescription>
-            Group chats that share research, files, or context. Every chat
-            in a project sees the same workspace folder.
+            {t("nav.newProjectDescription")}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
@@ -658,7 +666,7 @@ function CreateProjectDialog({
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium">
-              Description (optional)
+              {t("nav.projectDescriptionOptional")}
             </label>
             <Textarea
               value={description}
@@ -682,7 +690,7 @@ function CreateProjectDialog({
                   },
                   {
                     value: "shared" as const,
-                    Icon: UsersIcon,
+                    Icon: FoldersIcon,
                     label: t("nav.projectModeSharedLabel"),
                     hint: t("nav.projectModeSharedHint"),
                   },
@@ -782,8 +790,7 @@ function EditProjectDialog({
         <DialogHeader>
           <DialogTitle>{t("nav.editProjectTitle")}</DialogTitle>
           <DialogDescription>
-            Rename or update the description. The workspace folder stays
-            the same — files aren&apos;t moved.
+            {t("nav.editProjectDescription")}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
@@ -840,7 +847,7 @@ function DeleteProjectDialog({
         // owns chats — surface a hint instead of just "delete failed".
         if (res.sessionCount && res.sessionCount > 0) {
           setError(
-            `This project still has ${res.sessionCount} chat${res.sessionCount === 1 ? "" : "s"}. Delete or move them first.`,
+            t("nav.deleteProjectHasChats", { count: res.sessionCount }),
           );
         } else {
           setError(res.error);
@@ -860,9 +867,7 @@ function DeleteProjectDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>{t("nav.deleteProject")}</AlertDialogTitle>
           <AlertDialogDescription>
-            Delete <strong>{target?.name}</strong>? Chats inside the project
-            must be removed first — this won&apos;t cascade. The workspace
-            folder on disk is left in place.
+            {t("nav.deleteProjectConfirm", { name: target?.name ?? "" })}
           </AlertDialogDescription>
         </AlertDialogHeader>
         {error && (

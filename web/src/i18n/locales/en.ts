@@ -118,6 +118,17 @@ export const en = {
     projectModeIsolatedHint: "Shared project files, plus a private space per chat.",
     projectModeSharedLabel: "Shared workspace",
     projectModeSharedHint: "Every chat reads and writes the same project files.",
+    expandProject: "Expand project",
+    collapseProject: "Collapse project",
+    projectDescriptionOptional: "Description (optional)",
+    newProjectDescription:
+      "Group chats that share research, files, or context. Every chat in a project sees the same workspace folder.",
+    editProjectDescription:
+      "Rename or update the description. The workspace folder stays the same — files aren't moved.",
+    deleteProjectConfirm:
+      "Delete “{name}”? Chats inside the project must be removed first — this won't cascade. The workspace folder on disk is left in place.",
+    deleteProjectHasChats:
+      "This project still has {count} chat(s). Delete or move them first.",
     moreActions: "More",
     deleteChat: "Delete chat",
     manageAgents: "Manage agents",
@@ -864,6 +875,28 @@ export const en = {
     nameCol: "Name",
     modifiedCol: "Modified",
     sizeCol: "Size",
+    workspacePanel: {
+      title: "Workspace",
+      refresh: "Refresh",
+      close: "Close workspace",
+      download: "Download",
+      downloadFolder: "Download folder as zip",
+      resizeHint: "Drag to resize",
+      openPreview: "Open preview",
+      emptyProject: "No files in this project yet.",
+      emptySession: "No files in this session yet.",
+      sectionProjectWorkspace: "Project workspace",
+      sectionProjectShared: "Project shared",
+      sectionSessionPrivate: "This session",
+      hintProjectWorkspace: "Files shared by every chat in this project",
+      hintProjectShared: "Visible to every chat in this project",
+      hintSessionPrivate: "Private to this chat",
+    },
+    uploadTarget: {
+      label: "Save to",
+      session: "This chat",
+      shared: "Project shared",
+    },
     iterationLimit: "Iteration limit reached",
     planOnly: "Plan only — review before executing.",
     planOnlyDesc:
