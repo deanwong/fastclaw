@@ -2,12 +2,14 @@ package session
 
 import (
 	"bufio"
+	"container/list"
 	"context"
 	cryptorand "crypto/rand"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -208,17 +210,44 @@ type ArchiveRestorer interface {
 type Manager struct {
 	mu       sync.Mutex
 	sessions map[string]*Session
-	dataDir  string
-	store    SessionStore
-	archive  ArchiveRestorer
-	userID   string
-	agentID  string
+	// lruList tracks access order for eviction: most-recently-used at the
+	// front, least at the back. Each element's Value is the session key.
+	// lruElems maps a key to its element for O(1) move-to-front. Both are
+	// kept in lockstep with `sessions` under mu.
+	lruList     *list.List
+	lruElems    map[string]*list.Element
+	maxSessions int
+	dataDir     string
+	store       SessionStore
+	archive     ArchiveRestorer
+	userID      string
+	agentID     string
+}
+
+// defaultMaxResidentSessions caps how many Session objects a single Manager
+// keeps in memory. Each resident Session holds its full message history, so an
+// unbounded map grows with every distinct conversation ever touched until the
+// process restarts. Evicted sessions are cold (no in-flight turn); their
+// history lives in the store and rehydrates on the next access. Override with
+// FASTCLAW_MAX_RESIDENT_SESSIONS.
+const defaultMaxResidentSessions = 512
+
+func maxResidentSessionsFromEnv() int {
+	if v := strings.TrimSpace(os.Getenv("FASTCLAW_MAX_RESIDENT_SESSIONS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return defaultMaxResidentSessions
 }
 
 func NewManager(dataDir string) *Manager {
 	return &Manager{
-		sessions: make(map[string]*Session),
-		dataDir:  dataDir,
+		sessions:    make(map[string]*Session),
+		lruList:     list.New(),
+		lruElems:    make(map[string]*list.Element),
+		maxSessions: maxResidentSessionsFromEnv(),
+		dataDir:     dataDir,
 	}
 }
 
@@ -231,11 +260,14 @@ func NewManagerWithStoreForUser(dataDir string, st SessionStore, userID, agentID
 		fmt.Fprintf(os.Stderr, "session.NewManagerWithStoreForUser: empty userID for agent %q\n", agentID)
 	}
 	return &Manager{
-		sessions: make(map[string]*Session),
-		dataDir:  dataDir,
-		store:    st,
-		userID:   userID,
-		agentID:  agentID,
+		sessions:    make(map[string]*Session),
+		lruList:     list.New(),
+		lruElems:    make(map[string]*list.Element),
+		maxSessions: maxResidentSessionsFromEnv(),
+		dataDir:     dataDir,
+		store:       st,
+		userID:      userID,
+		agentID:     agentID,
 	}
 }
 
@@ -429,6 +461,8 @@ func (m *Manager) OpenNewSession(channel, accountID, chatID string) string {
 		chatID:     chatID,
 	}
 	m.sessions[key] = s
+	m.touchLRULocked(key)
+	m.evictLocked()
 	return key
 }
 
@@ -451,6 +485,7 @@ func (m *Manager) getByKey(key, channel, accountID, chatID, projectID string) *S
 	defer m.mu.Unlock()
 
 	if s, ok := m.sessions[key]; ok {
+		m.touchLRULocked(key)
 		if m.store != nil {
 			if msgs, err := m.store.GetSession(m.ctx(), m.agentID, key); err == nil {
 				s.mu.Lock()
@@ -500,7 +535,71 @@ func (m *Manager) getByKey(key, channel, accountID, chatID, projectID string) *S
 	}
 
 	m.sessions[key] = s
+	m.touchLRULocked(key)
+	m.evictLocked()
 	return s
+}
+
+// touchLRULocked records `key` as most-recently-used. Caller holds m.mu.
+func (m *Manager) touchLRULocked(key string) {
+	if m.lruList == nil {
+		return
+	}
+	if el, ok := m.lruElems[key]; ok {
+		m.lruList.MoveToFront(el)
+		return
+	}
+	m.lruElems[key] = m.lruList.PushFront(key)
+}
+
+// forgetLRULocked drops `key` from the LRU bookkeeping. Caller holds m.mu.
+// Kept in lockstep with delete(m.sessions, key) so the two never diverge.
+func (m *Manager) forgetLRULocked(key string) {
+	if m.lruList == nil {
+		return
+	}
+	if el, ok := m.lruElems[key]; ok {
+		m.lruList.Remove(el)
+		delete(m.lruElems, key)
+	}
+}
+
+// evictLocked drops least-recently-used sessions until the resident count is
+// within maxSessions. Sessions with an in-flight turn are skipped (never
+// evicted) — a running turn holds a pointer to the Session, and dropping it
+// from the map would let a concurrent getByKey mint a second object for the
+// same key. Their history lives in the store and rehydrates on next access,
+// so eviction is lossless except for in-memory-only hints (lastInputTokens,
+// undo snapshot), which is an acceptable trade for a cold session. Caller
+// holds m.mu.
+func (m *Manager) evictLocked() {
+	if m.lruList == nil || m.maxSessions <= 0 {
+		return
+	}
+	// Walk from the back (coldest) forward, evicting evictable sessions.
+	for len(m.sessions) > m.maxSessions {
+		el := m.lruList.Back()
+		if el == nil {
+			return
+		}
+		// Scan backward for the coldest session that isn't mid-turn.
+		victim := el
+		for victim != nil {
+			key := victim.Value.(string)
+			s := m.sessions[key]
+			if s == nil || !s.HasActiveTurn() {
+				break
+			}
+			victim = victim.Prev()
+		}
+		if victim == nil {
+			// Every resident session is active — nothing safe to evict.
+			return
+		}
+		key := victim.Value.(string)
+		delete(m.sessions, key)
+		m.forgetLRULocked(key)
+	}
 }
 
 func (m *Manager) restoreArchivedSession(sessionKey, projectID string) error {
@@ -647,6 +746,17 @@ func (s *Session) BeginTurn() {
 	defer s.mu.Unlock()
 	s.turnDepth++
 	s.turnState = turnStateActive
+}
+
+// HasActiveTurn reports whether a HandleMessage turn is currently in-flight
+// for this session. Used by the Manager's LRU eviction to guarantee it never
+// evicts a session a running turn still holds a pointer to — dropping it from
+// the map would let a concurrent getByKey mint a second Session for the same
+// key, splitting writes across two objects (a "split-brain" session).
+func (s *Session) HasActiveTurn() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.turnDepth > 0 || s.turnState == turnStateActive
 }
 
 // EndTurn marks a turn as finished. When the last in-flight turn ends it
@@ -1017,6 +1127,7 @@ func (m *Manager) DeleteSessionByID(sessionId string) error {
 	key := m.ResolveSessionKey(sessionId)
 	m.mu.Lock()
 	delete(m.sessions, key)
+	m.forgetLRULocked(key)
 	m.mu.Unlock()
 	if m.store != nil {
 		return m.store.DeleteSession(m.ctx(), m.agentID, key)
@@ -1071,6 +1182,7 @@ func (m *Manager) DeleteWebSession(sessionId string) error {
 	// Remove from in-memory cache
 	m.mu.Lock()
 	delete(m.sessions, key)
+	m.forgetLRULocked(key)
 	m.mu.Unlock()
 
 	if m.store != nil {
