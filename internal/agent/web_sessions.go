@@ -171,7 +171,16 @@ func (a *Agent) WebChatContextBudget(sessionId string) ContextBudget {
 	}
 	resolved := a.sessions.ResolveSessionKey(sessionId)
 	sess := a.sessions.GetByKey(resolved)
-	return a.budgetForSession(sess, sess.GetMessages())
+	// Prefer the in-memory working set (drives the accurate LastInputTokens
+	// path inside budgetForSession). But after a process restart the session
+	// may not have been activated yet, leaving the working set empty — fall
+	// back to the archived history so the chars/4 estimate still reflects the
+	// real conversation size instead of reporting ~0%.
+	msgs := sess.GetMessages()
+	if len(msgs) == 0 {
+		msgs = sess.ArchivedMessages()
+	}
+	return a.budgetForSession(sess, msgs)
 }
 
 // WebChatSessions returns a list of web chat sessions with metadata.
