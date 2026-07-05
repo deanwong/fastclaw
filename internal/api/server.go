@@ -5,11 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"strings"
 
 	"github.com/fastclaw-ai/fastclaw/internal/agent"
 	"github.com/fastclaw-ai/fastclaw/internal/api/openapi"
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
 	"github.com/fastclaw-ai/fastclaw/internal/config"
+	"github.com/fastclaw-ai/fastclaw/internal/enterpriseauth"
+	"github.com/fastclaw-ai/fastclaw/internal/store"
+	"github.com/fastclaw-ai/fastclaw/internal/users"
 )
 
 // UserResolver looks up a user space by user ID.
@@ -44,6 +49,8 @@ type Server struct {
 	gatewayCfg   *config.GatewayCfg
 	limiter      *rateLimiter
 	openapi      *openapi.Server
+	store        store.Store
+	subjects     *enterpriseauth.UserResolver
 }
 
 // NewServer creates a new API server. authResolver is mandatory — there is
@@ -63,6 +70,13 @@ func NewServer(resolver UserResolver, authResolver *auth.Resolver, gatewayCfg *c
 
 func (s *Server) SetOpenAPIServer(openapiSrv *openapi.Server) {
 	s.openapi = openapiSrv
+}
+
+func (s *Server) SetStore(st store.Store) {
+	s.store = st
+	if st != nil {
+		s.subjects, _ = enterpriseauth.NewUserResolver(st)
+	}
 }
 
 // RegisterRoutes registers API routes on the given mux.
@@ -97,8 +111,8 @@ func (s *Server) RegisterAdminRoutes(mux *http.ServeMux) {}
 
 func (s *Server) handleCORS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, x-fastclaw-agent-id, x-fastclaw-session-key")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, x-agent-id, x-session-key, x-end-user, x-subject-workcode, x-subject-user-id")
 	w.Header().Set("Access-Control-Max-Age", "86400")
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -150,6 +164,40 @@ func (s *Server) userSpaceFor(r *http.Request) (*UserSpaceView, error) {
 		return nil, errors.New("unauthorized")
 	}
 	return s.resolver.UserSpaceFor(uid)
+}
+
+func (s *Server) resolveChatSubjectUserID(r *http.Request) (string, bool, error) {
+	workcode := strings.TrimSpace(r.Header.Get("x-subject-workcode"))
+	if workcode != "" {
+		if s.subjects == nil {
+			return "", true, errors.New("subject resolver not configured")
+		}
+		acct, err := s.subjects.Resolve(r.Context(), workcode)
+		if err != nil {
+			return "", true, err
+		}
+		return acct.ID, true, nil
+	}
+	if !allowOpenAPISubjectUserID() {
+		return "", false, nil
+	}
+	userID := strings.TrimSpace(r.Header.Get("x-subject-user-id"))
+	if userID == "" {
+		return "", false, nil
+	}
+	if s.store == nil {
+		return "", true, errors.New("subject resolver not configured")
+	}
+	rec, err := s.store.GetUser(r.Context(), userID)
+	if err != nil || rec == nil || rec.Status != users.StatusActive {
+		return "", true, store.ErrNotFound
+	}
+	return rec.ID, true, nil
+}
+
+func allowOpenAPISubjectUserID() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("FASTCLAW_OPENAPI_ALLOW_SUBJECT_USER_ID")))
+	return v == "1" || v == "true" || v == "yes"
 }
 
 // authMiddleware validates the apikey/cookie and stamps the resolved

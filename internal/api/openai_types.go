@@ -13,16 +13,16 @@ import (
 // request authenticates with an api_key, a non-empty value triggers
 // rebinding the request identity to a fastclaw app_user keyed on
 // (apikey_id, user) so sessions and agent_files partition per
-// end-user. Clients that prefer a header-only contract can use
-// X-Fastclaw-End-User instead — both arrive at the same code path.
+// end-user. Clients that prefer a header-only contract can use x-end-user
+// instead — both arrive at the same code path.
 type chatCompletionRequest struct {
 	Model    string        `json:"model"`
 	Messages []chatMessage `json:"messages"`
 	Stream   *bool         `json:"stream,omitempty"`
 	User     string        `json:"user,omitempty"`
-	// AgentID is a fastclaw extension: lets the caller pick the agent
-	// in the request body instead of (or in addition to the
-	// `x-fastclaw-agent-id` header. Body wins when both are set.
+	// AgentID lets the caller pick the agent in the request body instead of
+	// (or in addition to) the `x-agent-id` header. Body wins when both are
+	// set.
 	AgentID string `json:"agent_id,omitempty"`
 	// Params is a fastclaw extension: a freeform structured-parameter
 	// blob the calling app submits alongside the chat.

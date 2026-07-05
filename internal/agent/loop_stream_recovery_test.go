@@ -73,6 +73,15 @@ func singleChunkStream(text string) *provider.StreamReader {
 	return provider.NewStreamReader(ch)
 }
 
+func emptyDoneStream() *provider.StreamReader {
+	ch := make(chan provider.StreamChunk, 1)
+	go func() {
+		ch <- provider.StreamChunk{Done: true}
+		close(ch)
+	}()
+	return provider.NewStreamReader(ch)
+}
+
 func toolCallStream(calls []provider.ToolCall) *provider.StreamReader {
 	ch := make(chan provider.StreamChunk, 1)
 	go func() {
@@ -158,6 +167,25 @@ func drainStream(t *testing.T, sr *provider.StreamReader) {
 	}
 }
 
+func collectStreamContent(t *testing.T, sr *provider.StreamReader) string {
+	t.Helper()
+	var b strings.Builder
+	for {
+		chunk, ok := sr.Next()
+		if !ok {
+			break
+		}
+		b.WriteString(chunk.Content)
+		if chunk.Done {
+			break
+		}
+	}
+	if err := sr.Err(); err != nil {
+		t.Fatalf("stream err: %v", err)
+	}
+	return b.String()
+}
+
 func TestHandleMessageStreamScrubsLeakedDSMLFromFinalAssistant(t *testing.T) {
 	prov := &streamRecoveryTestProvider{
 		chatFn: func(call int, messages []provider.Message, toolDefs []provider.Tool) (*provider.Response, error) {
@@ -194,6 +222,35 @@ func TestHandleMessageStreamScrubsLeakedDSMLFromFinalAssistant(t *testing.T) {
 	}
 	if got := last.Content; got != "Before tool." {
 		t.Fatalf("assistant content = %q, want %q", got, "Before tool.")
+	}
+}
+
+func TestHandleMessageStreamFallsBackWhenFinalStreamHasNoContent(t *testing.T) {
+	prov := &streamRecoveryTestProvider{
+		chatFn: func(call int, messages []provider.Message, toolDefs []provider.Tool) (*provider.Response, error) {
+			if call != 1 {
+				t.Fatalf("unexpected Chat call %d", call)
+			}
+			return &provider.Response{Content: "hello from fallback"}, nil
+		},
+		chatStreamFn: func(call int, messages []provider.Message, toolDefs []provider.Tool) (*provider.StreamReader, error) {
+			if call != 1 {
+				t.Fatalf("unexpected ChatStream call %d", call)
+			}
+			return emptyDoneStream(), nil
+		},
+	}
+	ag := newStreamRecoveryTestAgent(t, prov)
+
+	got := collectStreamContent(t, ag.HandleMessageStream(context.Background(), providerToInbound("hello")))
+	if got != "hello from fallback" {
+		t.Fatalf("stream content = %q, want fallback", got)
+	}
+
+	sess := ag.sessions.Get("web", "", "chat-1", "")
+	last := lastAssistantMessage(t, sess.GetMessages())
+	if last.Content != "hello from fallback" {
+		t.Fatalf("persisted content = %q, want fallback", last.Content)
 	}
 }
 

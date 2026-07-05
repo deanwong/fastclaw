@@ -315,7 +315,8 @@ func (r *Resolver) SwitchToAppUser(ctx context.Context, ident Identity, external
 // (apikey, header) and switch the request identity to it. Sessions and
 // agent_files written under that identity then partition cleanly per
 // end-user instead of piling up under the api_key owner.
-const EndUserHeader = "X-Fastclaw-End-User"
+const EndUserHeader = "x-end-user"
+const legacyEndUserHeader = "X-Fastclaw-End-User"
 
 // ErrUnauthorized is returned when no valid credential is present.
 var ErrUnauthorized = errors.New("unauthorized")
@@ -497,7 +498,7 @@ func (r *Resolver) finishIdentity(req *http.Request, ident Identity) Identity {
 			ident.ActAsUserID = act
 		}
 	}
-	// If the calling app named an end-user via X-Fastclaw-End-User on an
+	// If the calling app named an end-user via x-end-user on an
 	// api_key request, rebind to the corresponding app_user (lazy mint).
 	// We swallow errors here so a malformed header can't 401 a request —
 	// the request just stays under the api_key owner. The OpenAI
@@ -505,6 +506,10 @@ func (r *Resolver) finishIdentity(req *http.Request, ident Identity) Identity {
 	// body for clients that prefer the OpenAI shape; that path calls
 	// SwitchToAppUser explicitly after parsing the body.
 	if eu := strings.TrimSpace(req.Header.Get(EndUserHeader)); eu != "" {
+		if next, swErr := r.SwitchToAppUser(req.Context(), ident, eu); swErr == nil {
+			ident = next
+		}
+	} else if eu := strings.TrimSpace(req.Header.Get(legacyEndUserHeader)); eu != "" {
 		if next, swErr := r.SwitchToAppUser(req.Context(), ident, eu); swErr == nil {
 			ident = next
 		}

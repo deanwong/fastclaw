@@ -75,8 +75,8 @@ OpenAI Chat Completions 兼容入口，底层由 agent runtime 执行。
 ```http
 POST /v1/chat/completions
 Authorization: Bearer <api-key>
-x-fastclaw-agent-id: agt_xxx
-x-fastclaw-session-key: session_abc
+x-agent-id: agt_xxx
+x-session-key: session_abc
 Content-Type: application/json
 ```
 
@@ -99,8 +99,9 @@ Content-Type: application/json
 - `messages` 必填；服务端以最后一条 `role="user"` 消息作为本轮输入。
 - `stream` 为 `true` 时返回 SSE。
 - `user` 可选；API Key 调用时用于绑定下游 app-user。
-- `agent_id` 可放在 body，也可用请求头 `x-fastclaw-agent-id`，body 优先。
-- `x-fastclaw-session-key` 可选；不传则服务端生成 `api-<timestamp>`。
+- `agent_id` 可放在 body，也可用请求头 `x-agent-id`，body 优先。
+- `x-session-key` 可选；不传则服务端生成 `api-<timestamp>`。
+- `x-end-user` 可选；API Key 调用时用于绑定下游 app-user。若 body 中同时传 `user`，以 body 为准。
 - `images` / `imageUrls` 用于视觉模型内联图片。
 - `attachments` 会写入 workspace，并在 prompt 中以 `/workspace/...` 引用。
 - `tools` / `tool_choice` 在协议层接收；工具执行由目标 agent 的工具配置决定。

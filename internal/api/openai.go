@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -12,6 +14,17 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
 	"github.com/fastclaw-ai/fastclaw/internal/logx"
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
+	"github.com/fastclaw-ai/fastclaw/internal/store"
+)
+
+const (
+	chatCompletionStreamTurnTimeout = 45 * time.Minute
+	agentIDHeader                   = "x-agent-id"
+	legacyAgentIDHeader             = "x-fastclaw-agent-id"
+	sessionKeyHeader                = "x-session-key"
+	legacySessionKeyHeader          = "x-fastclaw-session-key"
+	channelHeader                   = "x-channel"
+	legacyChannelHeader             = "x-fastclaw-channel"
 )
 
 // HandleChatCompletions handles POST /v1/chat/completions.
@@ -33,7 +46,7 @@ func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
 
 	// OpenAI's `user` body field, when present on an api_key call,
 	// rebinds the identity to the corresponding app_user (lazy mint).
-	// Header X-Fastclaw-End-User does the same job pre-handler in the
+	// Header x-end-user does the same job pre-handler in the
 	// auth middleware; we run this *after* the middleware so the body
 	// value wins iff both are present (the body field is more
 	// specific to this call than a static header). Errors here are
@@ -53,6 +66,29 @@ func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if ident.AuthMethod != "apikey" || ident.APIKeyID == "" {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"error": map[string]string{"message": "api key required", "type": "authentication_error"},
+		})
+		return
+	}
+	authIdent := ident
+	if subjectUserID, ok, err := s.resolveChatSubjectUserID(r); err != nil {
+		status := http.StatusInternalServerError
+		typ := "server_error"
+		if errors.Is(err, store.ErrNotFound) {
+			status = http.StatusNotFound
+			typ = "not_found_error"
+		}
+		writeJSON(w, status, map[string]any{
+			"error": map[string]string{"message": "subject user not found", "type": typ},
+		})
+		return
+	} else if ok {
+		ident.UserID = subjectUserID
+		ident.ActAsUserID = ""
+		r = r.WithContext(auth.WithIdentity(r.Context(), ident))
+	}
 
 	// Resolve the caller's user space (set by authMiddleware) and pick an
 	// agent out of it.
@@ -66,11 +102,11 @@ func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
 
 	// Body field beats header — same precedence as `user`. Lets app
 	// callers send everything in one JSON without juggling headers.
-	agentID := r.Header.Get("x-fastclaw-agent-id")
+	agentID := headerValue(r, agentIDHeader, legacyAgentIDHeader)
 	if req.AgentID != "" {
 		agentID = req.AgentID
 	}
-	ag := s.resolveAgentForRequest(r, space, ident, agentID)
+	ag := s.resolveAgentForRequest(r, space, authIdent, ident.EffectiveUserID(), agentID)
 	if ag == nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{
 			"error": map[string]string{"message": "agent not found", "type": "not_found_error"},
@@ -80,14 +116,14 @@ func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	// Apikey ACL gate. UserSpaceFor loads every agent the owner has,
 	// regardless of which subset this particular apikey is scoped to.
 	// Without this check a type=agent apikey scoped to one agent
-	// could pass `x-fastclaw-agent-id: <sibling>` (or omit it and
+	// could pass `x-agent-id: <sibling>` (or omit it and
 	// fall back to default / all[0]) and talk to any of the owner's
 	// agents. The /v1/agents listing already filters by
 	// CanAccessAgent — mirror that here so apikey scope is enforced
 	// uniformly. Use 404 (not 403) so the response is identical to
 	// the genuine "no such agent" case and the ACL doesn't leak the
 	// existence of out-of-scope agents.
-	if !ident.CanAccessAgent(ag.Name()) {
+	if !authIdent.CanAccessAgent(ag.Name()) {
 		writeJSON(w, http.StatusNotFound, map[string]any{
 			"error": map[string]string{"message": "agent not found", "type": "not_found_error"},
 		})
@@ -95,7 +131,7 @@ func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Build session key from header
-	sessionKey := r.Header.Get("x-fastclaw-session-key")
+	sessionKey := headerValue(r, sessionKeyHeader, legacySessionKeyHeader)
 	if sessionKey == "" {
 		sessionKey = "api-" + fmt.Sprintf("%d", time.Now().UnixNano())
 	}
@@ -149,7 +185,7 @@ func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	// X-Fastclaw-Channel lets callers override the reply channel so
 	// cron jobs created during this turn route through the right
 	// adapter (e.g. "pinclaw" → plugin channel.send → Cloud API).
-	channel := r.Header.Get("x-fastclaw-channel")
+	channel := headerValue(r, channelHeader, legacyChannelHeader)
 	if channel == "" {
 		channel = "api"
 	}
@@ -196,8 +232,10 @@ func (s *Server) streamResponseFromAgent(w http.ResponseWriter, r *http.Request,
 
 	flusher, ok := w.(http.Flusher)
 
-	sr := ag.HandleMessageStream(r.Context(), msg)
+	agentCtx, cancelAgent := context.WithTimeout(context.WithoutCancel(r.Context()), chatCompletionStreamTurnTimeout)
+	sr := ag.HandleMessageStream(agentCtx, msg)
 	trace := openAIChatToolTrace(ag, msg)
+	defer cancelAgent()
 
 	// Send role chunk
 	s.writeSSEChunk(w, chatID, model, created, "assistant", "", nil)
@@ -217,16 +255,22 @@ func (s *Server) streamResponseFromAgent(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
-	// Forward chunks from StreamReader
+	// Forward chunks from StreamReader. Keep draining after the logical Done
+	// chunk so the agent's stream goroutine can finish persistence before this
+	// handler cancels its detached timeout context.
+	streamDone := false
 	for {
 		chunk, more := sr.Next()
-		if chunk.Content != "" {
+		if chunk.Content != "" && !streamDone {
 			s.writeSSEChunk(w, chatID, model, created, "", chunk.Content, nil)
 			if ok {
 				flusher.Flush()
 			}
 		}
-		if chunk.Done || !more {
+		if chunk.Done {
+			streamDone = true
+		}
+		if !more {
 			break
 		}
 	}
@@ -279,6 +323,18 @@ func (s *Server) writeSSEDelta(w http.ResponseWriter, id, model string, created 
 	fmt.Fprintf(w, "data: %s\n\n", data)
 }
 
+func headerValue(r *http.Request, name string, fallbackNames ...string) string {
+	if v := strings.TrimSpace(r.Header.Get(name)); v != "" {
+		return v
+	}
+	for _, fallback := range fallbackNames {
+		if v := strings.TrimSpace(r.Header.Get(fallback)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func (s *Server) fullResponse(w http.ResponseWriter, reply, chatID, model string, created int64, trace chatCompletionToolTrace) {
 	resp := chatCompletionResponse{
 		ID:      chatID,
@@ -307,8 +363,8 @@ func (s *Server) fullResponse(w http.ResponseWriter, reply, chatID, model string
 }
 
 // resolveAgent picks an agent out of the caller's user space, preferring an
-// explicit agent ID from the x-fastclaw-agent-id header and falling back to
-// the default / first agent.
+// explicit agent ID from the x-agent-id header and falling back to the default
+// / first agent.
 func resolveAgent(space *UserSpaceView, agentID string) *agent.Agent {
 	mgr := space.Agents
 	if agentID != "" {
@@ -326,7 +382,7 @@ func resolveAgent(space *UserSpaceView, agentID string) *agent.Agent {
 	return nil
 }
 
-func (s *Server) resolveAgentForRequest(r *http.Request, space *UserSpaceView, ident auth.Identity, agentID string) *agent.Agent {
+func (s *Server) resolveAgentForRequest(r *http.Request, space *UserSpaceView, ident auth.Identity, targetUserID, agentID string) *agent.Agent {
 	ag := resolveAgent(space, agentID)
 	if ag != nil {
 		return ag
@@ -335,8 +391,7 @@ func (s *Server) resolveAgentForRequest(r *http.Request, space *UserSpaceView, i
 	if !hasInjector {
 		return nil
 	}
-	uid := ident.EffectiveUserID()
-	if uid == "" {
+	if targetUserID == "" {
 		return nil
 	}
 	candidates := []string{}
@@ -352,7 +407,7 @@ func (s *Server) resolveAgentForRequest(r *http.Request, space *UserSpaceView, i
 		if candidate == "" {
 			continue
 		}
-		if err := injector.EnsureAgent(r.Context(), uid, candidate); err != nil {
+		if err := injector.EnsureAgent(r.Context(), targetUserID, candidate); err != nil {
 			continue
 		}
 		if ag = resolveAgent(space, candidate); ag != nil {

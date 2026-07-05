@@ -433,7 +433,7 @@ func (s *Server) canReadAgentRecord(r *http.Request, rec *store.AgentRecord) boo
 // the URL can chat under their own user_id namespace, while the
 // agent's identity (SOUL/IDENTITY/skills) is reused from the owner's
 // row. This is the same gate /api/chat/history uses, so app_user
-// requests proxied through an integration with X-Fastclaw-End-User
+// requests proxied through an integration with x-end-user
 // can read artifacts for sessions they own without 403'ing on the
 // strict ownership check.
 // callerOwnsAgent returns true when the caller is the agent's owner, a

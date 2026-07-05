@@ -285,7 +285,12 @@ func (a *Agent) handleTurnStream(ctx context.Context, req TurnRequest) (stream *
 		return a.stringStream(loadErr)
 	}
 	tracer := a.runtimeTracerOrNoop()
-	defer active.cleanup()
+	cleanupOnReturn := true
+	defer func() {
+		if cleanupOnReturn {
+			active.cleanup()
+		}
+	}()
 	if !active.leaseHeld {
 		text := turnActiveMessage()
 		emitEvent(ctx, ChatEvent{Type: "error", Data: map[string]any{"error": text, "code": "turn_active"}})
@@ -350,7 +355,9 @@ func (a *Agent) handleTurnStream(ctx context.Context, req TurnRequest) (stream *
 
 	prepared := a.finishPrepareTurn(ctx, req, prepSession, active.chatterUID, false)
 	ctx = prepared.ctx
-	return newStreamTurnRunner(a).RunStream(ctx, msg, prepared, active.handle)
+	stream = newStreamTurnRunner(a).RunStream(ctx, msg, prepared, active.handle)
+	cleanupOnReturn = false
+	return cleanupStreamReader(stream, active.cleanup)
 }
 
 type TurnResult struct {
@@ -416,6 +423,29 @@ func newStreamTurnRunner(agent *Agent) turnRunner {
 	runner := newTurnRunner(agent)
 	runner.modelCaller = agentChatModelCaller{agent: agent}
 	return runner
+}
+
+func cleanupStreamReader(sr *provider.StreamReader, cleanup func()) *provider.StreamReader {
+	if sr == nil || cleanup == nil {
+		return sr
+	}
+	out := make(chan provider.StreamChunk, 64)
+	wrapped := provider.NewStreamReader(out)
+	go func() {
+		defer cleanup()
+		defer close(out)
+		for {
+			chunk, ok := sr.Next()
+			if !ok {
+				break
+			}
+			out <- chunk
+		}
+		if err := sr.Err(); err != nil {
+			wrapped.SetErr(err)
+		}
+	}()
+	return wrapped
 }
 
 func (r turnRunner) Run(ctx context.Context, msg bus.InboundMessage, prepared preparedTurn, turnHandle observability.TurnHandle) TurnResult {
@@ -945,14 +975,22 @@ func (r turnRunner) streamFinalResponse(ctx context.Context, inboundMsg bus.Inbo
 		var thinking, thinkingSig string
 		var rawAssistant json.RawMessage
 		var streamUsage provider.Usage
+		streamDone := false
 		for {
 			chunk, ok := sr.Next()
 			if !ok {
 				break
 			}
+			shouldForward := !streamDone
+			if chunk.Done && chunk.Content == "" && full.Len() == 0 && fallbackContent != "" {
+				chunk.Content = fallbackContent
+			}
 			if chunk.Content != "" {
 				full.WriteString(chunk.Content)
 				appendTurnOutput(ctx, chunk.Content)
+			}
+			if chunk.Done {
+				streamDone = true
 			}
 			if chunk.Thinking != "" {
 				thinking = chunk.Thinking
@@ -967,22 +1005,24 @@ func (r turnRunner) streamFinalResponse(ctx context.Context, inboundMsg bus.Inbo
 				chunk.Usage.CacheReadTokens > 0 || chunk.Usage.CacheCreationTokens > 0 {
 				streamUsage = chunk.Usage
 			}
-			select {
-			case outCh <- chunk:
-			default:
+			if shouldForward {
 				select {
 				case outCh <- chunk:
-				case <-ctx.Done():
-					if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-						content := strings.TrimSpace(full.String())
-						if content == "" {
-							content = contextTimeoutTerminationContent()
+				default:
+					select {
+					case outCh <- chunk:
+					case <-ctx.Done():
+						if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+							content := strings.TrimSpace(full.String())
+							if content == "" {
+								content = contextTimeoutTerminationContent()
+							}
+							appendAndEmitTerminatedTurn(ctx, sess, content, TurnTerminationReasonContextTimeout, contextTimeoutTerminationMessage(), nil)
+							replyPersisted = true
+							endErr = ctx.Err()
 						}
-						appendAndEmitTerminatedTurn(ctx, sess, content, TurnTerminationReasonContextTimeout, contextTimeoutTerminationMessage(), nil)
-						replyPersisted = true
-						endErr = ctx.Err()
+						return
 					}
-					return
 				}
 			}
 		}
@@ -1257,14 +1297,19 @@ func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.
 		var thinking, thinkingSig string
 		var rawAssistant json.RawMessage
 		var streamUsage provider.Usage
+		streamDone := false
 		for {
 			chunk, ok := sr.Next()
 			if !ok {
 				break
 			}
+			shouldForward := !streamDone
 			if chunk.Content != "" {
 				full.WriteString(chunk.Content)
 				appendTurnOutput(ctx, chunk.Content)
+			}
+			if chunk.Done {
+				streamDone = true
 			}
 			if chunk.Thinking != "" {
 				thinking = chunk.Thinking
@@ -1279,22 +1324,24 @@ func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.
 				chunk.Usage.CacheReadTokens > 0 || chunk.Usage.CacheCreationTokens > 0 {
 				streamUsage = chunk.Usage
 			}
-			select {
-			case outCh <- chunk:
-			default:
+			if shouldForward {
 				select {
 				case outCh <- chunk:
-				case <-ctx.Done():
-					if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-						content := strings.TrimSpace(full.String())
-						if content == "" {
-							content = contextTimeoutTerminationContent()
+				default:
+					select {
+					case outCh <- chunk:
+					case <-ctx.Done():
+						if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+							content := strings.TrimSpace(full.String())
+							if content == "" {
+								content = contextTimeoutTerminationContent()
+							}
+							appendAndEmitTerminatedTurn(ctx, sess, content, TurnTerminationReasonContextTimeout, contextTimeoutTerminationMessage(), nil)
+							replyPersisted = true
+							endErr = ctx.Err()
 						}
-						appendAndEmitTerminatedTurn(ctx, sess, content, TurnTerminationReasonContextTimeout, contextTimeoutTerminationMessage(), nil)
-						replyPersisted = true
-						endErr = ctx.Err()
+						return
 					}
-					return
 				}
 			}
 		}

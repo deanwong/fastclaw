@@ -142,6 +142,7 @@ func (s *Server) SetAPIServer(apiSrv *api.Server) {
 	s.apiServer = apiSrv
 	if apiSrv != nil {
 		apiSrv.SetOpenAPIServer(s.newOpenAPIServer())
+		apiSrv.SetStore(s.dataStore)
 	}
 }
 
@@ -155,6 +156,7 @@ func (s *Server) SetStore(st store.Store) {
 	s.dataStore = st
 	if s.apiServer != nil {
 		s.apiServer.SetOpenAPIServer(s.newOpenAPIServer())
+		s.apiServer.SetStore(st)
 	}
 	if st != nil {
 		s.accounts, _ = users.NewAccounts(st)
