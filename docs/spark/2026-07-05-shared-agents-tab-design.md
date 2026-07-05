@@ -21,6 +21,7 @@ Relevant backend behavior already exists:
 - `group_members` stores user membership in owner-created groups.
 - `canReadAgentRecord` already allows public agents and restricted agents when `UserCanAccessAgentACL` matches.
 - `GET /api/agents` currently returns owned agents only, so the shared tab needs a new list path instead of changing that endpoint's meaning.
+- Groups are currently user-owned only. Supporting system-level groups is a prerequisite for this feature because agent owners must be able to grant ACL access to admin-provisioned groups.
 
 Relevant frontend context:
 
@@ -33,6 +34,74 @@ Relevant frontend context:
 - Do not build a user-expanded permission table such as `agent_access_edges(user_id, agent_id)`.
 - Do not calculate exact totals by default.
 - Do not make public and restricted shares share one global pagination stream.
+- Do not model "all users" by expanding ACL rows to every user. If an all-staff group is needed, keep it as one group with membership rows, or use `visibility = 'public'` when the intended audience is every signed-in user.
+
+## Prerequisite: Scoped Groups
+
+System-level groups are feasible and should be modeled explicitly instead of overloading `groups.user_id = ''` as an implicit signal. The current code treats `groups.user_id` as the owner boundary in ACL validation, so an explicit scope keeps permission checks readable and prevents accidental cross-user group reuse.
+
+Add group scopes:
+
+```go
+const (
+    GroupScopeUser   = "user"
+    GroupScopeSystem = "system"
+)
+```
+
+Extend `GroupRecord`:
+
+```go
+type GroupRecord struct {
+    ID        string    `json:"id"`
+    Scope     string    `json:"scope"`
+    UserID    string    `json:"userId"`
+    Name      string    `json:"name"`
+    CreatedAt time.Time `json:"createdAt"`
+    UpdatedAt time.Time `json:"updatedAt"`
+}
+```
+
+Database migration:
+
+```sql
+ALTER TABLE groups ADD COLUMN scope TEXT NOT NULL DEFAULT 'user';
+CREATE INDEX IF NOT EXISTS idx_groups_scope_user ON groups (scope, user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_groups_scope_name ON groups (scope, name);
+```
+
+Existing rows remain `scope = 'user'`. System groups use `scope = 'system'` and `user_id = ''`.
+
+Rules:
+
+- Regular users can create, update, and delete only `scope = 'user'` groups where `user_id = current_user`.
+- Super admins can create, update, and delete `scope = 'system'` groups.
+- `GET /api/groups` should return the caller's user groups plus system groups visible for ACL selection.
+- Response rows must include `scope`, so the frontend can badge system groups and avoid showing user-owned edit actions on system rows.
+- Group membership is still stored in `group_members(group_id, user_id)`. This keeps restricted-share lookup immediate and avoids ACL write fanout.
+- Deleting a system group removes matching `agent_acl` rows, as `DeleteGroup` already does for user groups. This is a platform-wide action and must remain admin-only.
+
+ACL validation must change from "group owner must equal agent owner" to:
+
+```go
+func canUseGroupInAgentACL(agentOwnerID string, g *store.GroupRecord) bool {
+    if g == nil {
+        return false
+    }
+    if g.Scope == store.GroupScopeSystem {
+        return true
+    }
+    return g.Scope == store.GroupScopeUser && g.UserID == agentOwnerID
+}
+```
+
+This preserves tenant/user isolation:
+
+- An agent owner can grant access to their own user groups.
+- An agent owner can grant access to admin-provisioned system groups.
+- An agent owner cannot grant access to another user's private group.
+
+The existing `UserCanAccessAgentACL` query remains valid because system groups and user groups both resolve through `group_members`.
 
 ## API Design
 

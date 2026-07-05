@@ -34,6 +34,7 @@ type Store interface {
 	UpsertExternalIdentity(ctx context.Context, rec *ExternalIdentityRecord) error
 	ListUsers(ctx context.Context) ([]UserRecord, error)
 	ListUsersPage(ctx context.Context, opts ListUsersOptions) ([]UserRecord, int, error)
+	ListUsersByIDs(ctx context.Context, ids []string) ([]UserRecord, error)
 	UpdateUser(ctx context.Context, u *UserRecord) error
 	DeleteUser(ctx context.Context, id string) error
 	CountUsers(ctx context.Context) (int, error)
@@ -58,8 +59,10 @@ type Store interface {
 	APIKeyCanAccessAgent(ctx context.Context, apikeyID, agentID string) (bool, error)
 
 	// --- Groups (per owner user) ---
-	ListGroups(ctx context.Context, ownerUserID string) ([]GroupRecord, error)
+	ListGroupsPage(ctx context.Context, ownerUserID string, query GroupListQuery) ([]GroupListItem, int, error)
+	SearchGroupOptions(ctx context.Context, ownerUserID string, query GroupOptionsQuery) ([]GroupOptionRecord, error)
 	GetGroup(ctx context.Context, groupID string) (*GroupRecord, error)
+	GetGroupDetail(ctx context.Context, ownerUserID, groupID string) (*GroupDetailRecord, error)
 	SaveGroup(ctx context.Context, g *GroupRecord) error
 	DeleteGroup(ctx context.Context, groupID string) error
 	ListGroupMembers(ctx context.Context, groupID string) ([]GroupMemberRecord, error)
@@ -430,10 +433,57 @@ const (
 
 type GroupRecord struct {
 	ID        string    `json:"id"`
+	Scope     string    `json:"scope"`
 	UserID    string    `json:"userId"`
 	Name      string    `json:"name"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+const (
+	GroupScopeUser   = "user"
+	GroupScopeSystem = "system"
+)
+
+type GroupListQuery struct {
+	Scope  string
+	Query  string
+	Limit  int
+	Offset int
+}
+
+type GroupListItem struct {
+	ID          string    `json:"id"`
+	Scope       string    `json:"scope"`
+	UserID      string    `json:"userId"`
+	Name        string    `json:"name"`
+	MemberCount int       `json:"memberCount"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+type GroupOptionsQuery struct {
+	Scope string
+	Query string
+	Limit int
+}
+
+type GroupOptionRecord struct {
+	ID          string `json:"id"`
+	Scope       string `json:"scope"`
+	Name        string `json:"name"`
+	MemberCount int    `json:"memberCount"`
+}
+
+type GroupDetailRecord struct {
+	ID          string    `json:"id"`
+	Scope       string    `json:"scope"`
+	UserID      string    `json:"userId"`
+	Name        string    `json:"name"`
+	Members     []string  `json:"members"`
+	MemberCount int       `json:"memberCount"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
 type GroupMemberRecord struct {
@@ -604,11 +654,11 @@ type AdminChatSessionRecord struct {
 // the same agent each have their own projects, never seeing each
 // other's.
 type ProjectRecord struct {
-	UserID      string    `json:"-"`
-	AgentID     string    `json:"-"`
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description,omitempty"`
+	UserID      string `json:"-"`
+	AgentID     string `json:"-"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
 	// WorkspaceMode fixes how sessions in this project share files.
 	// "isolated_sessions" (default): project has a shared root plus a
 	// private subspace per session. "shared": every session reads and

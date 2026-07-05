@@ -242,6 +242,7 @@ export const en = {
   groups: {
     title: "Groups",
     subtitle: "Manage reusable ACL user groups",
+    systemSubtitle: "Manage platform-level groups that admins can reuse across shared-access flows.",
     newGroup: "New group",
     empty: "No groups yet",
     createHint: "Groups can be reused by restricted agent ACLs.",

@@ -232,6 +232,7 @@ export const zhCN: Messages = {
   groups: {
     title: "分组",
     subtitle: "维护可复用的 ACL 用户分组",
+    systemSubtitle: "管理平台级分组，供管理员在跨用户共享场景中复用。",
     newGroup: "新建分组",
     empty: "暂无分组",
     createHint: "分组可被 restricted 智能体 ACL 复用。",

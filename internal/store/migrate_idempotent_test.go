@@ -84,3 +84,51 @@ func TestMigrateIdempotentOnFreshInstall(t *testing.T) {
 		}
 	}
 }
+
+func TestMigrateLegacyGroupsAddsScopeBeforeScopeIndexes(t *testing.T) {
+	ctx := context.Background()
+	db, err := NewDBStore("sqlite", "file:legacy_groups_scope?mode=memory&cache=shared")
+	if err != nil {
+		t.Fatalf("NewDBStore: %v", err)
+	}
+	defer db.Close()
+
+	if _, err := db.db.ExecContext(ctx, `CREATE TABLE groups (
+		id TEXT PRIMARY KEY,
+		user_id TEXT NOT NULL,
+		name TEXT NOT NULL,
+		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`); err != nil {
+		t.Fatalf("create legacy groups: %v", err)
+	}
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate legacy groups: %v", err)
+	}
+	has, err := db.tableHasColumn(ctx, "groups", "scope")
+	if err != nil {
+		t.Fatalf("tableHasColumn(groups, scope): %v", err)
+	}
+	if !has {
+		t.Fatal("groups.scope missing after migration")
+	}
+	rows, err := db.db.QueryContext(ctx,
+		`SELECT name FROM sqlite_master WHERE type='index' AND name IN ('idx_groups_scope_user', 'idx_groups_scope_name')`)
+	if err != nil {
+		t.Fatalf("query group scope indexes: %v", err)
+	}
+	defer rows.Close()
+	got := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scan index name: %v", err)
+		}
+		got[name] = true
+	}
+	for _, name := range []string{"idx_groups_scope_user", "idx_groups_scope_name"} {
+		if !got[name] {
+			t.Fatalf("missing index %s after migration", name)
+		}
+	}
+}

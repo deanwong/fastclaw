@@ -366,7 +366,9 @@ func (s *Server) Run(ctx context.Context) error {
 
 	// Groups
 	mux.HandleFunc("GET /api/groups", auth(s.handleListGroups))
+	mux.HandleFunc("GET /api/groups/options", auth(s.handleSearchGroupOptions))
 	mux.HandleFunc("POST /api/groups", auth(s.handleCreateGroup))
+	mux.HandleFunc("GET /api/groups/{id}", auth(s.handleGetGroup))
 	mux.HandleFunc("PUT /api/groups/{id}", auth(s.handleUpdateGroup))
 	mux.HandleFunc("DELETE /api/groups/{id}", auth(s.handleDeleteGroup))
 

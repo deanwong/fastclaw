@@ -118,14 +118,6 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
     { title: t("nav.apiKeys"), url: "/apikeys/", icon: KeyRoundIcon },
   ];
 
-  const ADMIN_USER_GROUP: NavItem[] = [
-    { title: t("nav.users"), url: "/admin/users/", icon: UsersIcon },
-    { title: t("nav.chats"), url: "/admin/chats/", icon: MessagesSquareIcon },
-    { title: t("nav.tokenUsage"), url: "/admin/usage/", icon: CoinsIcon },
-    { title: t("nav.workspaceUsage"), url: "/admin/workspace-usage/", icon: HardDriveIcon },
-    { title: t("nav.apiKeys"), url: "/apikeys/", icon: KeyRoundIcon },
-  ];
-
   const AGENT_NAV_ITEMS: NavItem[] = [
     {
       title: t("nav.newTask"),
@@ -170,6 +162,14 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
   // Settings entry (User tabs only). `settingsUserOnly` picks the mode.
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [settingsUserOnly, setSettingsUserOnly] = React.useState(false);
+  const ADMIN_USER_GROUP: NavItem[] = [
+    { title: t("nav.groups"), url: "/admin/groups/", icon: UsersRoundIcon },
+    { title: t("nav.users"), url: "/admin/users/", icon: UsersIcon },
+    { title: t("nav.chats"), url: "/admin/chats/", icon: MessagesSquareIcon },
+    { title: t("nav.tokenUsage"), url: "/admin/usage/", icon: CoinsIcon },
+    { title: t("nav.workspaceUsage"), url: "/admin/workspace-usage/", icon: HardDriveIcon },
+    { title: t("nav.apiKeys"), url: "/apikeys/", icon: KeyRoundIcon },
+  ];
 
   // Keep status polling so the online dot / admin flag stay fresh.
   // Use a functional setter that compares values before replacing the

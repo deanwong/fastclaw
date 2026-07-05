@@ -136,6 +136,9 @@ func (d *DBStore) Migrate(ctx context.Context) error {
 	if err := d.migrateUsersAddAgentQuota(ctx); err != nil {
 		return fmt.Errorf("migrate users.agent_quota: %w", err)
 	}
+	if err := d.migrateGroupsAddScope(ctx); err != nil {
+		return fmt.Errorf("migrate groups.scope: %w", err)
+	}
 	if err := d.migrateSessionsAddChannelTriple(ctx); err != nil {
 		return fmt.Errorf("migrate sessions channel triple: %w", err)
 	}
@@ -863,6 +866,34 @@ func (d *DBStore) migrateUsersAddAgentQuota(ctx context.Context) error {
 	return nil
 }
 
+func (d *DBStore) migrateGroupsAddScope(ctx context.Context) error {
+	exists, err := d.tableExists(ctx, "groups")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	has, err := d.tableHasColumn(ctx, "groups", "scope")
+	if err != nil {
+		return err
+	}
+	if !has {
+		if _, err := d.db.ExecContext(ctx, `ALTER TABLE groups ADD COLUMN scope TEXT NOT NULL DEFAULT 'user'`); err != nil {
+			return fmt.Errorf("add scope: %w", err)
+		}
+	}
+	for _, stmt := range []string{
+		`CREATE INDEX IF NOT EXISTS idx_groups_scope_user ON groups (scope, user_id, created_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_groups_scope_name ON groups (scope, name)`,
+	} {
+		if _, err := d.db.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("create group scope index: %w", err)
+		}
+	}
+	return nil
+}
+
 // migrateAgentsAddIsPublic retrofits the is_public column onto
 // pre-feature installs. Default FALSE keeps every existing agent
 // owner-only after the upgrade — opt-in via the Edit dialog.
@@ -1531,6 +1562,7 @@ func (d *DBStore) migrationSQL() []string {
 		`CREATE INDEX IF NOT EXISTS idx_apikey_agents_agent ON apikey_agents (agent_id)`,
 		`CREATE TABLE IF NOT EXISTS groups (
 			id TEXT PRIMARY KEY,
+			scope TEXT NOT NULL DEFAULT 'user',
 			user_id TEXT NOT NULL,
 			name TEXT NOT NULL,
 			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -2252,6 +2284,53 @@ func (d *DBStore) ListUsers(ctx context.Context) ([]UserRecord, error) {
 	return out, rows.Err()
 }
 
+func (d *DBStore) ListUsersByIDs(ctx context.Context, ids []string) ([]UserRecord, error) {
+	if len(ids) == 0 {
+		return []UserRecord{}, nil
+	}
+	uniq := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniq = append(uniq, id)
+	}
+	if len(uniq) == 0 {
+		return []UserRecord{}, nil
+	}
+
+	placeholders := make([]string, 0, len(uniq))
+	args := make([]any, 0, len(uniq))
+	for i, id := range uniq {
+		placeholders = append(placeholders, d.ph(i+1))
+		args = append(args, id)
+	}
+	rows, err := d.db.QueryContext(ctx,
+		fmt.Sprintf(`SELECT `+userColumns+` FROM users WHERE id IN (%s) ORDER BY created_at DESC, id DESC`,
+			strings.Join(placeholders, ", ")),
+		args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]UserRecord, 0, len(uniq))
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *u)
+	}
+	return out, rows.Err()
+}
+
 func (d *DBStore) ListUsersPage(ctx context.Context, opts ListUsersOptions) ([]UserRecord, int, error) {
 	paging := normalizePaging(PagingOptions{Limit: opts.Limit, Offset: opts.Offset}, 50)
 
@@ -2583,42 +2662,162 @@ func (d *DBStore) APIKeyCanAccessAgent(ctx context.Context, apikeyID, agentID st
 
 // --- Groups ---
 
-func (d *DBStore) ListGroups(ctx context.Context, ownerUserID string) ([]GroupRecord, error) {
+func normalizeGroupRecord(g *GroupRecord) {
+	if g.Scope == "" {
+		g.Scope = GroupScopeUser
+	}
+}
+
+func normalizeGroupScopeFilter(scope string) string {
+	switch strings.TrimSpace(scope) {
+	case "", "all":
+		return "all"
+	case GroupScopeUser:
+		return GroupScopeUser
+	case GroupScopeSystem:
+		return GroupScopeSystem
+	default:
+		return ""
+	}
+}
+
+func (d *DBStore) buildVisibleGroupsWhere(groupAlias, ownerUserID, scope, query string, startArg int) (string, []any) {
+	args := make([]any, 0, 5)
+	if strings.TrimSpace(groupAlias) == "" {
+		groupAlias = "groups"
+	}
+	where := fmt.Sprintf(`((%s.scope = %s AND %s.user_id = %s) OR %s.scope = %s)`,
+		groupAlias, d.ph(startArg), groupAlias, d.ph(startArg+1), groupAlias, d.ph(startArg+2))
+	args = append(args, GroupScopeUser, ownerUserID, GroupScopeSystem)
+
+	switch normalizeGroupScopeFilter(scope) {
+	case GroupScopeUser:
+		where += fmt.Sprintf(` AND %s.scope = %s`, groupAlias, d.ph(startArg+len(args)))
+		args = append(args, GroupScopeUser)
+	case GroupScopeSystem:
+		where += fmt.Sprintf(` AND %s.scope = %s`, groupAlias, d.ph(startArg+len(args)))
+		args = append(args, GroupScopeSystem)
+	}
+
+	if q := strings.TrimSpace(query); q != "" {
+		needle := "%" + strings.ToLower(q) + "%"
+		where += fmt.Sprintf(` AND (LOWER(%s.name) LIKE %s OR %s.id = %s)`,
+			groupAlias, d.ph(startArg+len(args)), groupAlias, d.ph(startArg+len(args)+1))
+		args = append(args, needle, q)
+	}
+	return where, args
+}
+
+func (d *DBStore) ListGroupsPage(ctx context.Context, ownerUserID string, query GroupListQuery) ([]GroupListItem, int, error) {
+	paging := normalizePaging(PagingOptions{Limit: query.Limit, Offset: query.Offset}, 20)
+	where, args := d.buildVisibleGroupsWhere("g", ownerUserID, query.Scope, query.Query, 1)
+	baseSQL := `SELECT g.id, g.scope, g.user_id, g.name, COUNT(gm.user_id) AS member_count, g.created_at, g.updated_at
+		FROM groups g
+		LEFT JOIN group_members gm ON gm.group_id = g.id
+		WHERE ` + where + `
+		GROUP BY g.id, g.scope, g.user_id, g.name, g.created_at, g.updated_at`
+	return queryPage(ctx, d.db, d.ph, baseSQL, `ORDER BY g.scope ASC, g.created_at DESC, g.id DESC`, args, paging, func(rows *sql.Rows) (GroupListItem, error) {
+		var item GroupListItem
+		if err := rows.Scan(&item.ID, &item.Scope, &item.UserID, &item.Name, &item.MemberCount, &item.CreatedAt, &item.UpdatedAt); err != nil {
+			return GroupListItem{}, err
+		}
+		if item.Scope == "" {
+			item.Scope = GroupScopeUser
+		}
+		return item, nil
+	})
+}
+
+func (d *DBStore) SearchGroupOptions(ctx context.Context, ownerUserID string, query GroupOptionsQuery) ([]GroupOptionRecord, error) {
+	limit := query.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	where, args := d.buildVisibleGroupsWhere("g", ownerUserID, query.Scope, query.Query, 1)
+	args = append(args, limit)
 	rows, err := d.db.QueryContext(ctx,
-		fmt.Sprintf(`SELECT id, user_id, name, created_at, updated_at FROM groups WHERE user_id = %s ORDER BY created_at`, d.ph(1)),
-		ownerUserID)
+		fmt.Sprintf(`SELECT g.id, g.scope, g.name, COUNT(gm.user_id) AS member_count
+			FROM groups g
+			LEFT JOIN group_members gm ON gm.group_id = g.id
+			WHERE %s
+			GROUP BY g.id, g.scope, g.name
+			ORDER BY g.scope ASC, g.name ASC, g.id ASC
+			LIMIT %s`, where, d.ph(len(args))),
+		args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []GroupRecord
+
+	out := make([]GroupOptionRecord, 0, limit)
 	for rows.Next() {
-		var g GroupRecord
-		if err := rows.Scan(&g.ID, &g.UserID, &g.Name, &g.CreatedAt, &g.UpdatedAt); err != nil {
+		var item GroupOptionRecord
+		if err := rows.Scan(&item.ID, &item.Scope, &item.Name, &item.MemberCount); err != nil {
 			return nil, err
 		}
-		out = append(out, g)
+		if item.Scope == "" {
+			item.Scope = GroupScopeUser
+		}
+		out = append(out, item)
 	}
 	return out, rows.Err()
 }
 
 func (d *DBStore) GetGroup(ctx context.Context, groupID string) (*GroupRecord, error) {
 	row := d.db.QueryRowContext(ctx,
-		fmt.Sprintf(`SELECT id, user_id, name, created_at, updated_at FROM groups WHERE id = %s`, d.ph(1)),
+		fmt.Sprintf(`SELECT id, scope, user_id, name, created_at, updated_at FROM groups WHERE id = %s`, d.ph(1)),
 		groupID)
 	var g GroupRecord
-	if err := row.Scan(&g.ID, &g.UserID, &g.Name, &g.CreatedAt, &g.UpdatedAt); err != nil {
+	if err := row.Scan(&g.ID, &g.Scope, &g.UserID, &g.Name, &g.CreatedAt, &g.UpdatedAt); err != nil {
 		return nil, scanErr(err)
 	}
+	normalizeGroupRecord(&g)
 	return &g, nil
+}
+
+func (d *DBStore) GetGroupDetail(ctx context.Context, ownerUserID, groupID string) (*GroupDetailRecord, error) {
+	row := d.db.QueryRowContext(ctx,
+		fmt.Sprintf(`SELECT g.id, g.scope, g.user_id, g.name, COUNT(gm.user_id) AS member_count, g.created_at, g.updated_at
+			FROM groups g
+			LEFT JOIN group_members gm ON gm.group_id = g.id
+			WHERE g.id = %s AND ((g.scope = %s AND g.user_id = %s) OR g.scope = %s)
+			GROUP BY g.id, g.scope, g.user_id, g.name, g.created_at, g.updated_at`,
+			d.ph(1), d.ph(2), d.ph(3), d.ph(4)),
+		groupID, GroupScopeUser, ownerUserID, GroupScopeSystem)
+	var detail GroupDetailRecord
+	if err := row.Scan(&detail.ID, &detail.Scope, &detail.UserID, &detail.Name, &detail.MemberCount, &detail.CreatedAt, &detail.UpdatedAt); err != nil {
+		return nil, scanErr(err)
+	}
+	if detail.Scope == "" {
+		detail.Scope = GroupScopeUser
+	}
+	members, err := d.ListGroupMembers(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	detail.Members = make([]string, 0, len(members))
+	for _, member := range members {
+		detail.Members = append(detail.Members, member.UserID)
+	}
+	return &detail, nil
 }
 
 func (d *DBStore) SaveGroup(ctx context.Context, g *GroupRecord) error {
 	if g.ID == "" {
 		return errors.New("store: group.id is required")
 	}
-	if g.UserID == "" {
+	normalizeGroupRecord(g)
+	if g.Scope != GroupScopeUser && g.Scope != GroupScopeSystem {
+		return errors.New("store: group.scope must be user or system")
+	}
+	if g.Scope == GroupScopeUser && g.UserID == "" {
 		return errors.New("store: group.user_id is required")
+	}
+	if g.Scope == GroupScopeSystem {
+		g.UserID = ""
 	}
 	now := time.Now().UTC()
 	if g.CreatedAt.IsZero() {
@@ -2627,19 +2826,20 @@ func (d *DBStore) SaveGroup(ctx context.Context, g *GroupRecord) error {
 	g.UpdatedAt = now
 	if d.dialect == "postgres" {
 		_, err := d.db.ExecContext(ctx,
-			`INSERT INTO groups (id, user_id, name, created_at, updated_at)
-				VALUES ($1, $2, $3, $4, $5)
+			`INSERT INTO groups (id, scope, user_id, name, created_at, updated_at)
+				VALUES ($1, $2, $3, $4, $5, $6)
 				ON CONFLICT (id) DO UPDATE
-				SET user_id=$2, name=$3, updated_at=$5`,
-			g.ID, g.UserID, g.Name, g.CreatedAt, g.UpdatedAt)
+				SET scope=$2, user_id=$3, name=$4, updated_at=$6`,
+			g.ID, g.Scope, g.UserID, g.Name, g.CreatedAt, g.UpdatedAt)
 		return err
 	}
 	_, err := d.db.ExecContext(ctx,
-		`INSERT INTO groups (id, user_id, name, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?)
+		`INSERT INTO groups (id, scope, user_id, name, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET
-			  user_id=excluded.user_id, name=excluded.name, updated_at=excluded.updated_at`,
-		g.ID, g.UserID, g.Name, g.CreatedAt, g.UpdatedAt)
+			  scope=excluded.scope, user_id=excluded.user_id,
+			  name=excluded.name, updated_at=excluded.updated_at`,
+		g.ID, g.Scope, g.UserID, g.Name, g.CreatedAt, g.UpdatedAt)
 	return err
 }
 

@@ -3,12 +3,14 @@
 import { X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import type { GroupDetail } from "@/lib/api";
+import type { GroupOption } from "@/lib/api";
 
 interface GroupPickerProps {
-  groups: GroupDetail[];
+  groups: GroupOption[];
+  selectedGroups: GroupOption[];
   selectedIds: string[];
   searchTerm: string;
   searchPlaceholder: string;
@@ -16,7 +18,7 @@ interface GroupPickerProps {
   emptySelectedText: string;
   emptySearchText: string;
   onSearchTermChange: (value: string) => void;
-  onAddGroup: (group: GroupDetail) => void;
+  onAddGroup: (group: GroupOption) => void;
   onRemoveGroup: (groupId: string) => void;
   helpText?: string;
   className?: string;
@@ -24,6 +26,7 @@ interface GroupPickerProps {
 
 export function GroupPicker({
   groups,
+  selectedGroups,
   selectedIds,
   searchTerm,
   searchPlaceholder,
@@ -36,15 +39,6 @@ export function GroupPicker({
   helpText,
   className,
 }: GroupPickerProps) {
-  const normalizedTerm = searchTerm.trim().toLowerCase();
-  const filteredGroups = normalizedTerm
-    ? groups.filter((group) => {
-        const name = group.name.toLowerCase();
-        const id = group.id.toLowerCase();
-        return name.includes(normalizedTerm) || id.includes(normalizedTerm);
-      })
-    : [];
-
   return (
     <div className={cn("space-y-3", className)}>
       <Input
@@ -54,9 +48,9 @@ export function GroupPicker({
       />
 
       {searchTerm.trim() ? (
-        filteredGroups.length > 0 ? (
+        groups.length > 0 ? (
           <div className="rounded-md border border-border">
-          {filteredGroups.map((group) => {
+          {groups.map((group) => {
             const selected = selectedIds.includes(group.id);
             return (
               <button
@@ -67,11 +61,18 @@ export function GroupPicker({
                 onClick={() => onAddGroup(group)}
               >
                 <span className="min-w-0">
-                  <span className="block truncate">{group.name}</span>
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span className="truncate">{group.name}</span>
+                    {group.scope === "system" && (
+                      <Badge variant="outline" className="h-5 shrink-0 px-1.5 text-[10px]">
+                        system
+                      </Badge>
+                    )}
+                  </span>
                   
                 </span>
                 <span className="truncate text-xs text-muted-foreground">
-                  {selected ? selectedLabel : `${group.members?.length || 0}`}
+                  {selected ? selectedLabel : `${group.memberCount}`}
                 </span>
               </button>
             );
@@ -91,7 +92,7 @@ export function GroupPicker({
         ) : (
           <div className="flex flex-wrap gap-2">
             {selectedIds.map((groupId) => {
-              const group = groups.find((item) => item.id === groupId);
+              const group = selectedGroups.find((item) => item.id === groupId);
               return (
                 <span
                   key={groupId}
@@ -100,6 +101,11 @@ export function GroupPicker({
                   <span className="max-w-[220px] truncate">
                     {group?.name || groupId}
                   </span>
+                  {group?.scope === "system" && (
+                    <Badge variant="outline" className="h-4 shrink-0 px-1 text-[10px]">
+                      system
+                    </Badge>
+                  )}
                   
                   <Button
                     type="button"

@@ -204,12 +204,39 @@ export async function bindAgent(
 
 export interface GroupDetail {
   id: string;
+  scope: "user" | "system";
   userId: string;
   name: string;
-  members?: string[];
-  memberUsers?: UserSummary[];
-  createdAt?: string;
-  updatedAt?: string;
+  members: string[];
+  memberUsers: UserSummary[];
+  memberCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GroupSummary {
+  id: string;
+  scope: "user" | "system";
+  userId: string;
+  name: string;
+  memberCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GroupOption {
+  id: string;
+  scope: "user" | "system";
+  name: string;
+  memberCount: number;
+}
+
+export interface GroupListPage {
+  groups: GroupSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
 }
 
 export interface UserSummary {
@@ -219,14 +246,57 @@ export interface UserSummary {
   displayName?: string;
 }
 
-export async function listGroups(): Promise<GroupDetail[]> {
-  const res = await apiFetch("/api/groups");
+export async function listGroupsPage(params?: {
+  scope?: "all" | "user" | "system";
+  q?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<GroupListPage> {
+  const qs = new URLSearchParams();
+  if (params?.scope) qs.set("scope", params.scope);
+  if (params?.q) qs.set("q", params.q);
+  if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+  if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+  const suffix = qs.toString();
+  const res = await apiFetch(`/api/groups${suffix ? `?${suffix}` : ""}`);
+  if (!res.ok) {
+    return { groups: [], total: 0, limit: params?.limit ?? 20, offset: params?.offset ?? 0, hasMore: false };
+  }
+  const data = await res.json();
+  return {
+    groups: Array.isArray(data?.groups) ? (data.groups as GroupSummary[]) : [],
+    total: typeof data?.total === "number" ? data.total : 0,
+    limit: typeof data?.limit === "number" ? data.limit : (params?.limit ?? 20),
+    offset: typeof data?.offset === "number" ? data.offset : (params?.offset ?? 0),
+    hasMore: !!data?.hasMore,
+  };
+}
+
+export async function searchGroupOptions(params?: {
+  scope?: "all" | "user" | "system";
+  q?: string;
+  limit?: number;
+}): Promise<GroupOption[]> {
+  const qs = new URLSearchParams();
+  if (params?.scope) qs.set("scope", params.scope);
+  if (params?.q) qs.set("q", params.q);
+  if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+  const suffix = qs.toString();
+  const res = await apiFetch(`/api/groups/options${suffix ? `?${suffix}` : ""}`);
   if (!res.ok) return [];
   const data = await res.json();
-  return (data?.groups as GroupDetail[]) || [];
+  return Array.isArray(data?.groups) ? (data.groups as GroupOption[]) : [];
+}
+
+export async function getGroupDetail(id: string): Promise<GroupDetail | null> {
+  const res = await apiFetch(`/api/groups/${encodeURIComponent(id)}`);
+  if (!res.ok) return null;
+  const data = await res.json();
+  return (data?.group as GroupDetail) || null;
 }
 
 export async function createGroup(req: {
+  scope?: "user" | "system";
   name: string;
   members?: string[];
 }) {

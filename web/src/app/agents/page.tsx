@@ -38,7 +38,7 @@ import {
   getAgents,
   getMe,
   getStatus,
-  listGroups,
+  searchGroupOptions,
   searchUsers,
   createAgent,
   updateAgent,
@@ -47,7 +47,7 @@ import {
   listProviders,
   type AgentACLItem,
   type AgentDetail,
-  type GroupDetail,
+  type GroupOption,
   type UserSummary,
   type ProviderRow,
 } from "@/lib/api";
@@ -149,7 +149,8 @@ export default function AgentsPage() {
   const [editError, setEditError] = useState<string | null>(null);
   const [editLinkCopied, setEditLinkCopied] = useState(false);
   const editAvatarInput = useRef<HTMLInputElement>(null);
-  const [groups, setGroups] = useState<GroupDetail[]>([]);
+  const [groupSearchResults, setGroupSearchResults] = useState<GroupOption[]>([]);
+  const [selectedGroupsById, setSelectedGroupsById] = useState<Record<string, GroupOption>>({});
   const [editACLGroups, setEditACLGroups] = useState<string[]>([]);
   const [editACLUsers, setEditACLUsers] = useState<string[]>([]);
   const [knownUsersById, setKnownUsersById] = useState<Record<string, UserSummary>>({});
@@ -180,6 +181,7 @@ export default function AgentsPage() {
     setGroupSearchTerm("");
     setUserSearchTerm("");
     setUserSearchResults([]);
+    setGroupSearchResults([]);
   };
 
   const openEdit = async (agent: AgentDetail) => {
@@ -188,22 +190,31 @@ export default function AgentsPage() {
     setEditName(agent.name || "");
     setEditDescription(agent.description || "");
     setEditVisibility((agent.visibility || (agent.isPublic ? "public" : "private")) as AgentVisibility);
-    const [groupRows, acl] = await Promise.all([
-      listGroups().catch(() => [] as GroupDetail[]),
+    const [acl] = await Promise.all([
       getAgentACL(agent.id).catch(() => ({ acl: [] as AgentACLItem[], visibility: agent.visibility })),
     ]);
-    setGroups(groupRows);
     if (acl.visibility) setEditVisibility(acl.visibility);
-    setEditACLGroups(
-      acl.acl
-        .filter((item) => item.principalType === "group")
-        .map((item) => item.principalId),
-    );
+    const aclGroupIds = acl.acl
+      .filter((item) => item.principalType === "group")
+      .map((item) => item.principalId);
+    setEditACLGroups(aclGroupIds);
     setEditACLUsers(
       acl.acl
         .filter((item) => item.principalType === "user")
         .map((item) => item.principalId),
     );
+    if (aclGroupIds.length > 0) {
+      const matched = await Promise.all(
+        aclGroupIds.map(async (groupId) => {
+          const rows = await searchGroupOptions({ scope: "all", q: groupId, limit: 20 }).catch(() => [] as GroupOption[]);
+          return rows.find((group) => group.id === groupId) || null;
+        }),
+      );
+      setSelectedGroupsById((prev) => ({
+        ...prev,
+        ...Object.fromEntries(matched.filter((group): group is GroupOption => !!group).map((group) => [group.id, group])),
+      }));
+    }
   };
 
   const fetchAgents = async () => {
@@ -235,6 +246,29 @@ export default function AgentsPage() {
   useEffect(() => {
     fetchAgents();
   }, []);
+
+  useEffect(() => {
+    if (!groupSearchTerm.trim()) {
+      setGroupSearchResults([]);
+      return;
+    }
+    let aborted = false;
+    searchGroupOptions({ scope: "all", q: groupSearchTerm, limit: 20 })
+      .then((rows) => {
+        if (aborted) return;
+        setGroupSearchResults(rows);
+        setSelectedGroupsById((prev) => ({
+          ...prev,
+          ...Object.fromEntries(rows.map((group) => [group.id, group])),
+        }));
+      })
+      .catch(() => {
+        if (!aborted) setGroupSearchResults([]);
+      });
+    return () => {
+      aborted = true;
+    };
+  }, [groupSearchTerm]);
 
   useEffect(() => {
     if (!userSearchTerm.trim()) {
@@ -939,7 +973,8 @@ export default function AgentsPage() {
                     </div>
                     <GroupPicker
                       className="space-y-3"
-                      groups={groups}
+                      groups={groupSearchResults}
+                      selectedGroups={editACLGroups.map((id) => selectedGroupsById[id]).filter((group): group is GroupOption => !!group)}
                       selectedIds={editACLGroups}
                       searchTerm={groupSearchTerm}
                       searchPlaceholder={t("agents.groupSearchPlaceholder")}
@@ -947,7 +982,10 @@ export default function AgentsPage() {
                       emptySelectedText={t("agents.noSelectedGroups")}
                       emptySearchText={t("agents.noGroups")}
                       onSearchTermChange={setGroupSearchTerm}
-                      onAddGroup={(group) => setEditACLGroups((prev) => prev.includes(group.id) ? prev : [...prev, group.id])}
+                      onAddGroup={(group) => {
+                        setSelectedGroupsById((prev) => ({ ...prev, [group.id]: group }));
+                        setEditACLGroups((prev) => prev.includes(group.id) ? prev : [...prev, group.id]);
+                      }}
                       onRemoveGroup={(groupId) => setEditACLGroups((prev) => prev.filter((id) => id !== groupId))}
                     />
                   </div>
@@ -969,7 +1007,18 @@ export default function AgentsPage() {
       </Dialog>
 
       {/* Delete Confirmation */}
-      <GroupManagementDialog open={groupDialogOpen} onOpenChange={(open) => { setGroupDialogOpen(open); if (!open) fetchAgents(); }} />
+      <GroupManagementDialog
+        open={groupDialogOpen}
+        isAdmin={isAdmin}
+        scopeFilter="user"
+        onOpenChange={(open) => {
+          setGroupDialogOpen(open);
+          if (!open) {
+            fetchAgents();
+            setGroupSearchResults([]);
+          }
+        }}
+      />
 
       <AlertDialog open={!!deleteId} onOpenChange={() => setDeleteId(null)}>
         <AlertDialogContent>

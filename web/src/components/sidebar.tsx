@@ -46,6 +46,7 @@ const SkillsPage        = dynamic(() => import("@/app/skills/page"),       { ssr
 const ToolsPage         = dynamic(() => import("@/app/tools/page"),        { ssr: false, loading: () => <PageSkeleton /> });
 const WorkspaceUsagePage= dynamic(() => import("@/app/workspace-usage/page"),{ ssr: false, loading: () => <PageSkeleton /> });
 const AdminUsersPage    = dynamic(() => import("@/app/admin/users/page"),  { ssr: false, loading: () => <PageSkeleton /> });
+const AdminGroupsPage   = dynamic(() => import("@/app/admin/groups/page"), { ssr: false, loading: () => <PageSkeleton /> });
 const AdminChatsPage    = dynamic(() => import("@/app/admin/chats/page"),  { ssr: false, loading: () => <PageSkeleton /> });
 const AdminUsagePage    = dynamic(() => import("@/app/admin/usage/page"),  { ssr: false, loading: () => <PageSkeleton /> });
 const AdminWorkspaceUsagePage = dynamic(() => import("@/app/admin/workspace-usage/page"), { ssr: false, loading: () => <PageSkeleton /> });
@@ -60,6 +61,7 @@ const PLATFORM_PAGES: Record<string, React.ComponentType<any>> = {
   "/skills/":        SkillsPage,
   "/tools/":         ToolsPage,
   "/workspace-usage/": WorkspaceUsagePage,
+  "/admin/groups/":  AdminGroupsPage,
   "/admin/users/":   AdminUsersPage,
   "/admin/chats/":   AdminChatsPage,
   "/admin/usage/":   AdminUsagePage,
