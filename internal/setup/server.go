@@ -315,6 +315,7 @@ func (s *Server) Run(ctx context.Context) error {
 	mux.HandleFunc("POST /api/logout", auth(s.handleLogout))
 	mux.HandleFunc("GET /api/me", auth(s.handleMe))
 	mux.HandleFunc("GET /api/me/workspace-usage", auth(s.handleGetMyWorkspaceUsage))
+	mux.HandleFunc("POST /api/me/workspace-usage/sessions/archive", auth(s.handleArchiveMyWorkspaceUsageSession))
 	mux.HandleFunc("PUT /api/me", auth(s.handleUpdateMe))
 	mux.HandleFunc("POST /api/me/password", auth(s.handleChangeMyPassword))
 	mux.HandleFunc("POST /api/test-provider", opt(s.handleTestProvider))
@@ -330,6 +331,7 @@ func (s *Server) Run(ctx context.Context) error {
 	mux.HandleFunc("PUT /api/admin/workspace-usage/settings", admin(s.handlePutWorkspaceUsageSettings))
 	mux.HandleFunc("GET /api/admin/workspace-usage/users/{userId}/sessions", admin(s.handleListWorkspaceUsageUserSessions))
 	mux.HandleFunc("PUT /api/admin/workspace-usage/users/{userId}/quota", admin(s.handlePutWorkspaceUsageUserQuota))
+	mux.HandleFunc("POST /api/admin/workspace-usage/users/{userId}/sessions/archive", admin(s.handleArchiveWorkspaceUsageUserSession))
 	mux.HandleFunc("GET /api/admin/workspace-usage/agents/{agentId}/sessions", admin(s.handleListWorkspaceUsageAgentSessions))
 
 	// Per-user config (system_settings + scoped providers/channels).
