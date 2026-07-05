@@ -21,6 +21,26 @@ export const PROVIDER_PRESETS: Record<string, ProviderPreset> = {
   Custom: { apiBase: "", apiType: "openai-chat", authType: "bearer-token", models: [] },
 };
 
+// Fallback context window (tokens) used when a model id isn't in
+// MODEL_CONTEXT_WINDOWS. Mirrors config.DefaultContextWindow on the backend.
+export const DEFAULT_CONTEXT_WINDOW = 200000;
+
+// Known per-model context windows (tokens). Keyed by the exact model id used
+// in the preset lists above. This is the source of truth the "add model"
+// dialog prefills from, so a preset model lands with its real window instead
+// of a generic default that would skew the context-usage meter. Only add an
+// entry when the value is verified against the provider's docs — an unlisted
+// model falls back to DEFAULT_CONTEXT_WINDOW and stays user-editable, which
+// is safer than asserting a wrong denominator.
+export const MODEL_CONTEXT_WINDOWS: Record<string, number> = {
+  "deepseek-v4-pro": 1000000,
+  "deepseek-v4-flash": 1000000,
+};
+
+export function modelContextWindow(modelId: string): number {
+  return MODEL_CONTEXT_WINDOWS[modelId] ?? DEFAULT_CONTEXT_WINDOW;
+}
+
 export const PROVIDER_LABELS: Record<string, string> = {
   TalentsView: "TalentsView",
   OpenAI: "OpenAI",

@@ -53,6 +53,7 @@ import {
   PROVIDER_PRESETS,
   applyMaaSPreset,
   defaultProfileDisplayName,
+  modelContextWindow,
   presetModelIds,
   providerPresetConfig,
   providerPresetKey,
@@ -100,7 +101,12 @@ function emptyModel(): ModelEntry {
 // filled in instead of an empty list.
 function presetModelRows(preset: string): ModelEntry[] {
   const ids = presetModelIds(preset);
-  return ids.map((id) => ({ ...emptyModel(), id, name: id }));
+  return ids.map((id) => ({
+    ...emptyModel(),
+    id,
+    name: id,
+    contextWindow: modelContextWindow(id),
+  }));
 }
 
 export default function ModelsPage() {
