@@ -1,8 +1,7 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -40,7 +39,6 @@ import {
   getMe,
   getPublicSharedAgents,
   getRestrictedSharedAgents,
-  getStatus,
   searchGroupOptions,
   searchUsers,
   createAgent,
@@ -119,6 +117,7 @@ export default function AgentsPage() {
   const { t } = useLocale();
   const [otherAgents, setOtherAgents] = useState<OtherAgent[]>([]);
   const [isAdmin, setIsAdmin] = useState(false);
+  const isAdminRef = useRef(false);
   const [loading, setLoading] = useState(true);
   const [groupDialogOpen, setGroupDialogOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<"own" | "shared" | "others">("own");
@@ -163,6 +162,7 @@ export default function AgentsPage() {
   const [groupSearchTerm, setGroupSearchTerm] = useState("");
   const [userSearchTerm, setUserSearchTerm] = useState("");
   const [userSearchResults, setUserSearchResults] = useState<UserSummary[]>([]);
+  const [currentUser, setCurrentUser] = useState<{id: string, role: string} | null>(null);
 
   const resetCreateForm = () => {
     setNewName("");
@@ -234,7 +234,7 @@ export default function AgentsPage() {
     }
   };
 
-  const fetchAgents = async () => {
+  const fetchAgents = useCallback(async (adminOverride?: boolean) => {
     setLoading(true);
     // /api/agents returns the caller's owned agents only. Public agents
     // owned by other users surface as separate links — they don't auto-
@@ -242,11 +242,9 @@ export default function AgentsPage() {
     const list = await getAgents().catch(() => [] as AgentDetail[]);
     setAgents(list);
     // Admins also see other users' agents (read-only) below their own.
-    // We resolve isAdmin from /api/status and only call adminListAgents
+    // We resolve isAdmin from /api/me and only call adminListAgents
     // when entitled — non-admins would 403 and the UI would flash an error.
-    const status = await getStatus().catch(() => null);
-    const admin = !!status?.isAdmin;
-    setIsAdmin(admin);
+    const admin = adminOverride ?? isAdminRef.current;
     if (admin) {
       const visibleIds = new Set(list.map((a) => a.id));
       const res = await adminListAgents().catch(() => null);
@@ -256,7 +254,7 @@ export default function AgentsPage() {
       setOtherAgents([]);
     }
     setLoading(false);
-  };
+  }, []);
 
   const ownedAgents = agents;
   const loadPublicSharedAgents = (offset: number, limit: number): Promise<SharedAgentsPage> =>
@@ -265,8 +263,25 @@ export default function AgentsPage() {
     getRestrictedSharedAgents(offset, limit);
 
   useEffect(() => {
-    fetchAgents();
-  }, []);
+    let aborted = false;
+    getMe()
+      .then((me) => {
+        if (aborted) return;
+        const user = me?.user;
+        const admin = user?.role === "super_admin";
+        if (user) setCurrentUser({ id: user.id, role: user.role });
+        isAdminRef.current = admin;
+        setIsAdmin(admin);
+        setQuotaLocked(user?.agentQuota === 0);
+        fetchAgents(admin);
+      })
+      .catch(() => {
+        if (!aborted) fetchAgents(false);
+      });
+    return () => {
+      aborted = true;
+    };
+  }, [fetchAgents]);
 
   useEffect(() => {
     if (!groupSearchTerm.trim()) {
@@ -314,26 +329,9 @@ export default function AgentsPage() {
     };
   }, [userSearchTerm]);
 
-  // Resolve quotaLocked from /api/me. agent_quota === 0 means the
-  const [currentUser, setCurrentUser] = useState<{id: string, role: string} | null>(null);
-
-  // caller can't self-create — we hide the Create button but still
+  // agent_quota === 0 means the caller can't self-create — we hide the Create button but still
   // render the list so they can see admin-provisioned agents and
   // jump into chat.
-  useEffect(() => {
-    let aborted = false;
-    getMe()
-      .then((me) => {
-        if (aborted) return;
-        if (me?.user) setCurrentUser({ id: me.user.id, role: me.user.role });
-        if (me?.user?.agentQuota === 0) setQuotaLocked(true);
-      })
-      .catch(() => {});
-    return () => {
-      aborted = true;
-    };
-  }, []);
-
   async function uploadAvatar(agentID: string, file: File) {
     const fd = new FormData();
     fd.append("file", file, "avatar.png");

@@ -40,11 +40,9 @@ import {
   getAgents,
   getChatSessions,
   getMe,
-  getStatus,
   listProjects,
   type MeResponse,
   type ProjectEntry,
-  type StatusResponse,
 } from "@/lib/api";
 import { routePath } from "@/lib/base-path";
 
@@ -146,7 +144,6 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
       icon: ClockIcon,
     },
   ];
-  const [status, setStatus] = React.useState<StatusResponse | null>(null);
   const [me, setMe] = React.useState<MeResponse | null>(null);
   const [agents, setAgents] = React.useState<AgentSwitcherItem[]>([]);
   // role flag per agent the caller can see — owner vs viewer (read-only
@@ -171,30 +168,6 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
     { title: t("nav.workspaceUsage"), url: "/admin/workspace-usage/", icon: HardDriveIcon },
     { title: t("nav.apiKeys"), url: "/apikeys/", icon: KeyRoundIcon },
   ];
-
-  // Keep status polling so the online dot / admin flag stay fresh.
-  // Use a functional setter that compares values before replacing the
-  // reference — prevents the entire sidebar from re-rendering every 15 s
-  // when the status hasn't actually changed.
-  React.useEffect(() => {
-    const updateStatus = () => {
-      getStatus()
-        .then((next) => {
-          setStatus((prev) => {
-            // Avoid a reference change (and re-render) when nothing meaningful
-            // has changed. JSON.stringify is fine here: StatusResponse is small
-            // and this only runs every 15 seconds.
-            if (prev != null && JSON.stringify(prev) === JSON.stringify(next))
-              return prev;
-            return next;
-          });
-        })
-        .catch(() => {});
-    };
-    updateStatus();
-    const iv = setInterval(updateStatus, 15000);
-    return () => clearInterval(iv);
-  }, []);
 
   // Fetch current user once so the footer can show their name + role.
   React.useEffect(() => {
@@ -335,7 +308,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
     }
   }, [activeAgentId]);
 
-  const isAdmin = status?.isAdmin ?? false;
+  const isAdmin = me?.user?.role === "super_admin";
   const isAgentViewer =
     !!activeAgentId && agentRoles[activeAgentId] === "viewer";
   const agentNavItems = isAgentViewer
