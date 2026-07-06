@@ -7,7 +7,7 @@ import { useAgentIdFromURL } from "@/hooks/use-agent-id";
 import { Button } from "@/components/ui/button";
 import {
   fileUrl, getChatTodo, listAgentFiles, listProjects,
-  sendChatStream, steerChat, stopChat, uploadAgentFiles,
+  sendChatStream, stopChat, uploadAgentFiles,
   type ChatStreamEvent, type ProjectWorkspaceMode, type SkillInfo, type ToolResultMetadata, type WorkspaceFile,
 } from "@/lib/api";
 import { apiURL, appPath, routePath } from "@/lib/base-path";
@@ -1383,41 +1383,6 @@ export function ChatScreen() {
     })();
   }, [selectedAgent, sessionId]);
 
-  // handleSteer fires while a turn is streaming: it buffers the message
-  // into the running turn (the agent folds it in between tool rounds and
-  // streams a "steer" echo on the existing SSE). On 409 (no active turn
-  // — the turn just ended) it falls back to a normal send so nothing is
-  // lost.
-  const handleSteer = useCallback(async () => {
-    const text = input.trim();
-    // Only ever called from handleKeyDown's `if (sending)` branch;
-    // within one render React state is snapshot-consistent, so `sending`
-    // is necessarily true here.
-    if (!text || !selectedAgent || !sending) return;
-    setInput("");
-    setHistoryIndex(-1);
-    const sid = sessionId;
-    const optimisticId = `s-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    chatSessionStore.updateMessages(sid, (prev) => [
-      ...prev,
-      { id: optimisticId, role: "user", content: text, timestamp: Date.now(), pendingSteer: true },
-    ]);
-    let ok = false;
-    try {
-      ok = await steerChat(selectedAgent, sid, text, urlProjectId);
-    } catch (err) {
-      chatSessionStore.updateMessages(sid, (prev) => [
-        ...prev.filter((m) => m.id !== optimisticId),
-        { id: `e-${Date.now()}`, role: "agent", content: `Steer failed: ${err instanceof Error ? err.message : "unknown error"}`, timestamp: Date.now() },
-      ]);
-      return;
-    }
-    if (!ok) {
-      chatSessionStore.updateMessages(sid, (prev) => prev.filter((m) => m.id !== optimisticId));
-      await handleSend(text, true);
-    }
-  }, [input, selectedAgent, sending, sessionId, urlProjectId, handleSend]);
-
   const handleFilePick = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const picked = e.target.files;
     if (!picked || picked.length === 0) return;
@@ -1571,13 +1536,13 @@ export function ChatScreen() {
 
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      // While a turn is streaming, Enter steers the running turn instead
-      // of being blocked; otherwise it's a normal send.
-      if (sending) {
-        handleSteer();
-      } else {
-        handleSend();
+      // Keep Enter in sync with the send button: while a turn is streaming
+      // (or the composer is otherwise blocked) the send button is unavailable,
+      // so Enter must not submit either.
+      if (composerActionDisabled || (!input.trim() && attachments.length === 0)) {
+        return;
       }
+      handleSend();
     }
   };
 
