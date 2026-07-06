@@ -343,18 +343,25 @@ export async function steerChat(
   message: string,
   projectId?: string,
 ): Promise<boolean> {
-  const res = await apiFetch("/api/chat/steer", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      agentId,
-      sessionId,
-      projectId: projectId || undefined,
-      message,
-    }),
-  });
-  if (res.status === 409) return false;
-  if (!res.ok) throw new Error(`steer failed: ${res.status}`);
+  let res: Response;
+  try {
+    res = await apiFetch("/api/chat/steer", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        agentId,
+        sessionId,
+        projectId: projectId || undefined,
+        message,
+      }),
+    });
+  } catch (err) {
+    const status = typeof err === "object" && err !== null && "status" in err
+      ? (err as { status?: unknown }).status
+      : undefined;
+    if (status === 409) return false;
+    throw err;
+  }
   const data = await res.json().catch(() => ({}));
   return data?.buffered === true;
 }

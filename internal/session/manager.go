@@ -220,6 +220,7 @@ type Manager struct {
 	dataDir     string
 	store       SessionStore
 	archive     ArchiveRestorer
+	autoRestore bool
 	userID      string
 	agentID     string
 }
@@ -248,6 +249,7 @@ func NewManager(dataDir string) *Manager {
 		lruElems:    make(map[string]*list.Element),
 		maxSessions: maxResidentSessionsFromEnv(),
 		dataDir:     dataDir,
+		autoRestore: true,
 	}
 }
 
@@ -266,6 +268,7 @@ func NewManagerWithStoreForUser(dataDir string, st SessionStore, userID, agentID
 		maxSessions: maxResidentSessionsFromEnv(),
 		dataDir:     dataDir,
 		store:       st,
+		autoRestore: true,
 		userID:      userID,
 		agentID:     agentID,
 	}
@@ -274,6 +277,12 @@ func NewManagerWithStoreForUser(dataDir string, st SessionStore, userID, agentID
 func (m *Manager) SetArchiveRestorer(restorer ArchiveRestorer) {
 	m.mu.Lock()
 	m.archive = restorer
+	m.mu.Unlock()
+}
+
+func (m *Manager) SetArchiveAutoRestoreOnAccess(enabled bool) {
+	m.mu.Lock()
+	m.autoRestore = enabled
 	m.mu.Unlock()
 }
 
@@ -474,20 +483,32 @@ func (m *Manager) OpenNewSession(channel, accountID, chatID string) string {
 }
 
 func (m *Manager) getByKey(key, channel, accountID, chatID, projectID string) *Session {
-	if err := m.restoreArchivedSession(key, projectID); err != nil {
-		return &Session{
-			filePath:   filepath.Join(m.dataDir, key+".jsonl"),
-			store:      m.store,
-			userID:     m.userID,
-			agentID:    m.agentID,
-			sessionKey: key,
-			channel:    channel,
-			accountID:  accountID,
-			chatID:     chatID,
-			projectID:  projectID,
-			loadErr:    err,
+	if m.shouldAutoRestore() {
+		if err := m.restoreArchivedSession(key, projectID); err != nil {
+			return &Session{
+				filePath:   filepath.Join(m.dataDir, key+".jsonl"),
+				store:      m.store,
+				userID:     m.userID,
+				agentID:    m.agentID,
+				sessionKey: key,
+				channel:    channel,
+				accountID:  accountID,
+				chatID:     chatID,
+				projectID:  projectID,
+				loadErr:    err,
+			}
 		}
 	}
+	return m.getByKeyWithoutRestore(key, channel, accountID, chatID, projectID)
+}
+
+func (m *Manager) shouldAutoRestore() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.autoRestore
+}
+
+func (m *Manager) getByKeyWithoutRestore(key, channel, accountID, chatID, projectID string) *Session {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 

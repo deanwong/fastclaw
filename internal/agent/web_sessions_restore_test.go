@@ -63,7 +63,16 @@ func (failingArchiveRestorer) RestoreOnAccess(context.Context, string, string, s
 	return errors.New("workspace: object not found")
 }
 
-func TestWebChatHistoryPreservesMessagesWhenArchiveRestoreFails(t *testing.T) {
+type countingArchiveRestorer struct {
+	calls int
+}
+
+func (r *countingArchiveRestorer) RestoreOnAccess(context.Context, string, string, string, string) error {
+	r.calls++
+	return nil
+}
+
+func TestWebChatHistoryReportsRestoreErrorWhenAutoRestoreEnabled(t *testing.T) {
 	const sessionKey = "s-1"
 	st := webHistorySessionStore{
 		msgs: map[string][]provider.Message{
@@ -89,5 +98,29 @@ func TestWebChatHistoryPreservesMessagesWhenArchiveRestoreFails(t *testing.T) {
 	}
 	if got[2]["content"] != "session archive restore failed: workspace: object not found" {
 		t.Fatalf("restore error message = %+v", got[2])
+	}
+}
+
+func TestWebChatHistoryDoesNotRestoreArchivedWorkspaceWhenAutoRestoreDisabled(t *testing.T) {
+	const sessionKey = "s-1"
+	st := webHistorySessionStore{
+		msgs: map[string][]provider.Message{
+			sessionKey: {
+				{Role: "user", Content: "hello", Origin: provider.OriginUser},
+			},
+		},
+	}
+	restorer := &countingArchiveRestorer{}
+	mgr := session.NewManagerWithStoreForUser(t.TempDir(), st, "user-1", "agent-1")
+	mgr.SetArchiveRestorer(restorer)
+	mgr.SetArchiveAutoRestoreOnAccess(false)
+	ag := &Agent{sessions: mgr}
+
+	got := ag.WebChatHistory(sessionKey)
+	if len(got) != 1 || got[0]["content"] != "hello" {
+		t.Fatalf("history = %+v", got)
+	}
+	if restorer.calls != 0 {
+		t.Fatalf("WebChatHistory restored workspace %d times", restorer.calls)
 	}
 }

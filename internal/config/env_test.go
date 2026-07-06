@@ -287,9 +287,11 @@ func TestLoadEnvAppliesWorkspaceStoreConfig(t *testing.T) {
 func TestLoadEnvAppliesSessionArchiveConfig(t *testing.T) {
 	t.Setenv("FASTCLAW_SESSION_ARCHIVE_ENABLED", "true")
 	t.Setenv("FASTCLAW_SESSION_ARCHIVE_AUTOSCAN_ENABLED", "true")
+	t.Setenv("FASTCLAW_SESSION_ARCHIVE_AUTO_RESTORE_ON_ACCESS", "false")
 	t.Setenv("FASTCLAW_SESSION_ARCHIVE_IDLE_DAYS", "3")
 
-	cfg := &Config{}
+	autoRestore := true
+	cfg := &Config{SessionArchive: SessionArchiveCfg{AutoRestoreOnAccess: &autoRestore}}
 	LoadEnv().ApplyToConfig(cfg)
 
 	if !cfg.SessionArchive.Enabled {
@@ -297,6 +299,9 @@ func TestLoadEnvAppliesSessionArchiveConfig(t *testing.T) {
 	}
 	if !cfg.SessionArchive.AutoScan {
 		t.Fatal("session archive autoScan = false")
+	}
+	if cfg.SessionArchive.AutoRestoreEnabled() {
+		t.Fatal("session archive autoRestoreOnAccess = true")
 	}
 	if got := cfg.SessionArchive.IdleDays; got != 3 {
 		t.Fatalf("session archive idleDays = %d", got)

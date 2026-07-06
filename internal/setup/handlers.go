@@ -1069,6 +1069,22 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusNotFound, map[string]any{"error": "agent not found"})
 		return
 	}
+	uid := s.effectiveUserID(r)
+	if uid == "" {
+		jsonResponse(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		return
+	}
+	if state, blocked, err := s.blockArchivedChatSession(r.Context(), uid, ag.Name(), req.SessionID); err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	} else if blocked {
+		jsonResponse(w, http.StatusConflict, map[string]any{
+			"error":    state.Message,
+			"reason":   state.Reason,
+			"archived": true,
+		})
+		return
+	}
 	atts := req.allAttachments()
 	msgText := req.Message
 	if !req.preMaterialized() {
@@ -1084,7 +1100,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 		msgText = annotateMessageWithAttachments(req.Message, paths)
 	}
-	reply := ag.HandleWebChat(r.Context(), req.SessionID, req.ProjectID, s.effectiveUserID(r), msgText, req.inlineImageURLs(), req.Params)
+	reply := ag.HandleWebChat(r.Context(), req.SessionID, req.ProjectID, uid, msgText, req.inlineImageURLs(), req.Params)
 	jsonResponse(w, http.StatusOK, map[string]any{"reply": reply})
 }
 
@@ -1108,6 +1124,19 @@ func (s *Server) handleChatSteer(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.effectiveUserID(r) == "" {
 		jsonResponse(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		return
+	}
+	uid := s.effectiveUserID(r)
+	if state, blocked, err := s.blockArchivedChatSession(r.Context(), uid, ag.Name(), req.SessionID); err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	} else if blocked {
+		jsonResponse(w, http.StatusConflict, map[string]any{
+			"buffered": false,
+			"error":    state.Message,
+			"reason":   state.Reason,
+			"archived": true,
+		})
 		return
 	}
 	if strings.TrimSpace(req.Message) == "" {
@@ -1243,6 +1272,17 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	uid := s.effectiveUserID(r)
 	if uid == "" {
 		jsonResponse(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		return
+	}
+	if state, blocked, err := s.blockArchivedChatSession(r.Context(), uid, ag.Name(), req.SessionID); err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	} else if blocked {
+		jsonResponse(w, http.StatusConflict, map[string]any{
+			"error":    state.Message,
+			"reason":   state.Reason,
+			"archived": true,
+		})
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -1830,6 +1870,18 @@ func (s *Server) handleChatHistory(w http.ResponseWriter, r *http.Request) {
 		// survives a refresh (the live context_status SSE event is not
 		// persisted/replayed).
 		"contextBudget": ag.WebChatContextBudget(sessionID),
+	}
+	if uid := s.effectiveUserID(r); uid != "" {
+		state, err := s.chatSessionArchiveState(r.Context(), uid, ag.Name(), sessionID)
+		if err != nil {
+			jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		if state.Archived {
+			resp["sessionArchived"] = true
+			resp["composerDisabledReason"] = state.Reason
+			resp["composerDisabledMessage"] = state.Message
+		}
 	}
 	// latestEventSeq is the resume cursor for /api/chat/subscribe — the
 	// client opens that endpoint with `since=<latestEventSeq>` so a

@@ -67,19 +67,9 @@ func (m *SessionArchiveManager) RestoreOnAccess(ctx context.Context, userID, age
 	if !m.Enabled() || m.st == nil || m.scoper == nil || m.blobs == nil || sessionID == "" {
 		return nil
 	}
-	logx.Info(ctx, "session archive restore check",
-		"userID", userID,
-		"agentID", agentID,
-		"projectID", projectID,
-		"sessionID", sessionID)
 	rec, err := m.st.GetSessionArchive(ctx, userID, agentID, sessionID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			logx.Info(ctx, "session archive restore skipped",
-				"userID", userID,
-				"agentID", agentID,
-				"sessionID", sessionID,
-				"reason", "archive record not found")
 			return nil
 		}
 		logx.Warn(ctx, "session archive restore lookup failed",
@@ -90,12 +80,6 @@ func (m *SessionArchiveManager) RestoreOnAccess(ctx context.Context, userID, age
 		return err
 	}
 	if rec.ArchiveStatus != store.SessionArchiveStatusArchived {
-		logx.Info(ctx, "session archive restore skipped",
-			"userID", userID,
-			"agentID", agentID,
-			"sessionID", sessionID,
-			"status", rec.ArchiveStatus,
-			"reason", "archive status is not archived")
 		return nil
 	}
 	logx.Info(ctx, "session archive restore starting",

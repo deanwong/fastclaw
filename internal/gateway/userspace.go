@@ -781,6 +781,7 @@ func loadUserSpace(ctx context.Context, userID string, mb *bus.MessageBus, st st
 	}
 	if archive != nil {
 		managerOpts = append(managerOpts, agent.WithSessionArchiveRestorer(archive))
+		managerOpts = append(managerOpts, agent.WithSessionArchiveAutoRestoreOnAccess(cfg.SessionArchive.AutoRestoreEnabled()))
 	}
 	if meter != nil {
 		managerOpts = append(managerOpts, agent.WithMeter(meter))

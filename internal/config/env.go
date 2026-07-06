@@ -59,9 +59,10 @@ type EnvStorage struct {
 }
 
 type EnvSessionArchive struct {
-	Enabled  bool // FASTCLAW_SESSION_ARCHIVE_ENABLED — default false
-	AutoScan bool // FASTCLAW_SESSION_ARCHIVE_AUTOSCAN_ENABLED — default false
-	IdleDays int  // FASTCLAW_SESSION_ARCHIVE_IDLE_DAYS — default 7
+	Enabled             bool  // FASTCLAW_SESSION_ARCHIVE_ENABLED — default false
+	AutoScan            bool  // FASTCLAW_SESSION_ARCHIVE_AUTOSCAN_ENABLED — default false
+	AutoRestoreOnAccess *bool // FASTCLAW_SESSION_ARCHIVE_AUTO_RESTORE_ON_ACCESS — default true
+	IdleDays            int   // FASTCLAW_SESSION_ARCHIVE_IDLE_DAYS — default 7
 }
 
 type EnvSandbox struct {
@@ -182,6 +183,10 @@ func LoadEnv() *EnvConfig {
 	}
 	if v := os.Getenv("FASTCLAW_SESSION_ARCHIVE_AUTOSCAN_ENABLED"); v != "" {
 		cfg.SessionArchive.AutoScan = v == "true" || v == "1"
+	}
+	if v := os.Getenv("FASTCLAW_SESSION_ARCHIVE_AUTO_RESTORE_ON_ACCESS"); v != "" {
+		enabled := v == "true" || v == "1"
+		cfg.SessionArchive.AutoRestoreOnAccess = &enabled
 	}
 	if v := os.Getenv("FASTCLAW_SESSION_ARCHIVE_IDLE_DAYS"); v != "" {
 		if days, err := strconv.Atoi(v); err == nil {
@@ -543,6 +548,9 @@ func (e *EnvConfig) ApplyToConfig(cfg *Config) {
 	}
 	if e.SessionArchive.AutoScan {
 		cfg.SessionArchive.AutoScan = true
+	}
+	if e.SessionArchive.AutoRestoreOnAccess != nil {
+		cfg.SessionArchive.AutoRestoreOnAccess = e.SessionArchive.AutoRestoreOnAccess
 	}
 	if e.SessionArchive.IdleDays > 0 {
 		cfg.SessionArchive.IdleDays = e.SessionArchive.IdleDays

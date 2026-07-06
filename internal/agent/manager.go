@@ -52,6 +52,7 @@ type managerOpts struct {
 	memoryStore           MemoryStore
 	workspaceStore        workspace.Store
 	archiveRestorer       session.ArchiveRestorer
+	archiveAutoRestore    *bool
 	dataStore             store.Store
 	turnLifecycleRegistry turnlifecycle.Registry
 	meter                 usage.Meter
@@ -87,6 +88,10 @@ func WithWorkspaceStore(ws workspace.Store) ManagerOption {
 
 func WithSessionArchiveRestorer(restorer session.ArchiveRestorer) ManagerOption {
 	return func(o *managerOpts) { o.archiveRestorer = restorer }
+}
+
+func WithSessionArchiveAutoRestoreOnAccess(enabled bool) ManagerOption {
+	return func(o *managerOpts) { o.archiveAutoRestore = &enabled }
 }
 
 // WithDataStore exposes the platform's relational store to agents. The
@@ -275,6 +280,9 @@ func (m *Manager) buildAgent(rc config.ResolvedAgent, prov provider.Provider, mb
 	if m.opts.sessionStore != nil {
 		ag.sessions = session.NewManagerWithStoreForUser(rc.Home+"/sessions", m.opts.sessionStore, m.uid, rc.ID)
 		ag.sessions.SetArchiveRestorer(m.opts.archiveRestorer)
+		if m.opts.archiveAutoRestore != nil {
+			ag.sessions.SetArchiveAutoRestoreOnAccess(*m.opts.archiveAutoRestore)
+		}
 	}
 	if m.opts.memoryStore != nil {
 		ag.memory = NewMemoryWithStoreForUser(rc.Home, m.opts.memoryStore, m.uid, rc.ID)
