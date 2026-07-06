@@ -867,9 +867,9 @@ export default function AgentModelsPage() {
                   editingName
                     ? (() => {
                         const row = providers.find((p) => p.id === editingId);
-                        return row?.maskedKey || "sk-…";
+                        return row?.maskedKey || "Enter API Key";
                       })()
-                    : "sk-…"
+                    : "Enter API Key"
                 }
                 className="font-mono text-sm placeholder:text-muted-foreground/70"
               />

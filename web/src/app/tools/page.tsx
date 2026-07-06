@@ -417,7 +417,7 @@ function ProviderFields({
           <Label>API key</Label>
           <Input
             type="password"
-            placeholder="sk-…"
+            placeholder="Enter API Key"
             value={settings.apiKey || ""}
             onChange={(e) => onChange({ apiKey: e.target.value })}
             className="font-mono text-sm"

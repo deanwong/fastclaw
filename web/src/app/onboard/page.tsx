@@ -671,7 +671,7 @@ function ProviderStep(props: {
             type="password"
             value={props.apiKey}
             onChange={(e) => props.setApiKey(e.target.value)}
-            placeholder="sk-…"
+            placeholder="Enter API Key"
             className="font-mono text-sm"
           />
         </div>
