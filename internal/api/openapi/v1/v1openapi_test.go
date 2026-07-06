@@ -461,6 +461,41 @@ func TestListSessionsUsesPageNoPagination(t *testing.T) {
 	}
 }
 
+func TestCreateSessionDefaultsToAPIChannel(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	srv := New(db, nil, Options{})
+	seedSubjectAgent(t, db)
+
+	req := requestWithIdentity(t, http.MethodPost, "/v1/agents/agt-msg/sessions", map[string]any{
+		"title": "API session",
+	}, adminIdentity())
+	req.SetPathValue("agent_id", "agt-msg")
+	req.Header.Set(subjectWorkcodeHeader, "W001")
+	rr := httptest.NewRecorder()
+	srv.withSubject(srv.handleCreateSession)(rr, req)
+
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201; body=%s", rr.Code, rr.Body.String())
+	}
+	var body struct {
+		Session sessionResponse `json:"session"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if body.Session.ID == "" || body.Session.Channel != "api" || body.Session.ChatID != body.Session.ID {
+		t.Fatalf("session = %+v, want api channel with chat_id=session id", body.Session)
+	}
+	rec, err := db.GetSession(ctx, "u-subject", "agt-msg", body.Session.ID)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if rec.Channel != "api" || rec.ChatID != body.Session.ID {
+		t.Fatalf("stored route = %q/%q, want api/session id", rec.Channel, rec.ChatID)
+	}
+}
+
 type listMessagesBody struct {
 	Items      []map[string]any `json:"items"`
 	NextCursor *int64           `json:"next_cursor"`

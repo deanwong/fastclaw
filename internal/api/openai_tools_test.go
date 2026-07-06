@@ -56,7 +56,7 @@ func TestFullResponseIncludesToolCallsAndOutputs(t *testing.T) {
 		},
 	}
 
-	(&Server{}).fullResponse(rec, "done", "chatcmpl-1", "test/model", 123, chatCompletionToolTrace{
+	(&Server{}).fullResponse(rec, "done", "chatcmpl-1", "test/model", 123, "s-test", chatCompletionToolTrace{
 		ToolCalls:   []provider.ToolCall{call},
 		ToolOutputs: []chatToolOutput{{ToolCallID: "call-1", Name: "read_file", Content: "contents"}},
 	})

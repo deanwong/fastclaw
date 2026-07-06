@@ -91,8 +91,12 @@ Content-Type: application/json
   "stream": false,
   "user": "external-user-123",
   "params": {},
+  "images": [
+    "https://example.com/photo.png"
+  ],
   "attachments": [
-    { "path": "uploads/photo.png" }
+    { "path": "uploads/photo.png" },
+    { "url": "https://example.com/report.pdf", "name": "report.pdf" }
   ]
 }
 ```
@@ -103,11 +107,15 @@ Content-Type: application/json
 - `stream` 为 `true` 时返回 SSE。
 - `user` 可选；API Key 调用时用于绑定下游 app-user。
 - `agent_id` 可放在 body，也可用请求头 `x-agent-id`，body 优先。
-- `x-session-key` 可选；不传则服务端生成 `api-<timestamp>`。
+- `session_key` 只通过请求头 `x-session-key` 传入；body 不支持 `session_key` 字段。
+- `x-session-key` 可选；传入时必须是当前 subject + agent 下已有的 `api` channel session，否则返回 `404` 或 `409`。
+- 不传 `x-session-key` 时，服务端自动创建一个 `api` channel session，并在响应体 `session_key` 与响应头 `x-session-key` 中返回真实会话主键。后续续聊、workspace upload、messages 查询都继续使用这个 header 值。
 - `x-end-user` 可选；API Key 调用时用于绑定下游 app-user。若 body 中同时传 `user`，以 body 为准。
 - `attachments[].path` 用于引用已经通过 workspace upload 接口上传的文件，服务端会在 prompt 中以 `/workspace/...` 形式关联。
-- 使用 `attachments[].path` 时，`x-session-key` 必填，让 chat 与上传文件落在同一会话 workspace。
-- `images` / `imageUrls` / `attachments[].url` 在 v1 中不支持；如需传文件或图片，请先调用 `POST /v1/agents/{agent_id}/workspace/files/upload` 上传，再通过 `attachments[].path` 引用。
+- 使用 `attachments[].path` 时，建议先创建 session 或使用自动创建返回的 `session_key`，再将 workspace upload 和 chat 绑定到同一个 session。
+- `images` / `imageUrls` 支持 HTTP/HTTPS 图片 URL，会作为视觉输入传给模型，并写入当前 session workspace。
+- `attachments[].url` 支持 HTTP/HTTPS 文件 URL，会写入当前 session workspace，并在 prompt 中以 `/workspace/...` 形式关联。
+- `images` / `imageUrls` / `attachments[].url` 不支持 `data:` URL；如需传本地文件内容，先调用 `POST /v1/agents/{agent_id}/workspace/files/upload` 上传，再通过 `attachments[].path` 引用。
 - `tools` / `tool_choice` 在协议层接收；工具执行由目标 agent 的工具配置决定。
 
 非流式响应示例：
@@ -118,6 +126,7 @@ Content-Type: application/json
   "object": "chat.completion",
   "created": 1730000000,
   "model": "gpt-4o",
+  "session_key": "s-1730000000000-abc123",
   "choices": [
     {
       "index": 0,
@@ -152,6 +161,8 @@ Content-Type: application/json
   }
 }
 ```
+
+流式响应会同时在 HTTP header `x-session-key` 返回会话主键，并在首个 SSE chunk 中返回 `session_key`。
 
 说明：
 
@@ -315,7 +326,49 @@ x-subject-workcode: W001
 x-subject-user-id: u_xxx
 ```
 
-Session 不提供单独创建接口。会话由 `POST /v1/chat/completions` 在聊天时创建。
+会话可由 `POST /v1/chat/completions` 自动创建，也可先通过 Session 创建接口显式创建。
+
+### POST /v1/agents/{agent_id}/sessions
+
+创建一个目标用户在指定 agent 下的 `api` channel 会话。
+
+```http
+POST /v1/agents/agt_xxx/sessions
+Authorization: Bearer <admin-key>
+x-subject-workcode: W001
+Content-Type: application/json
+```
+
+```json
+{
+  "title": "Q3 report review",
+  "project_id": "proj_xxx"
+}
+```
+
+响应：
+
+```json
+{
+  "session": {
+    "id": "s-1730000000000-abc123",
+    "title": "Q3 report review",
+    "agent_id": "agt_xxx",
+    "user_id": "u_xxx",
+    "channel": "api",
+    "chat_id": "s-1730000000000-abc123",
+    "project_id": "proj_xxx"
+  }
+}
+```
+
+说明：
+
+- `channel` 固定为 `api`。
+- `id` 是后续 workspace upload、chat、messages API 使用的 `session_id`。
+- 在 `POST /v1/chat/completions` 中，续聊时需要把这个值放到请求头 `x-session-key`，而不是 body。
+- `title` 可选。
+- `project_id` 可选；传入时必须属于当前 subject + agent。
 
 ### GET /v1/agents/{agent_id}/sessions
 

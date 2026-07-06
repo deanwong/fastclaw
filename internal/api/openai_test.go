@@ -6,13 +6,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/agent"
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
-	"github.com/fastclaw-ai/fastclaw/internal/bus"
-	"github.com/fastclaw-ai/fastclaw/internal/config"
-	"github.com/fastclaw-ai/fastclaw/internal/provider"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 	"github.com/fastclaw-ai/fastclaw/internal/users"
 )
@@ -256,7 +252,7 @@ func TestChatCompletionsUsesNeutralHeaders(t *testing.T) {
 	}
 }
 
-func TestChatCompletionsRejectsChatTimeAttachmentTransport(t *testing.T) {
+func TestChatCompletionsRejectsDataURLAttachmentTransport(t *testing.T) {
 	rc := testResolvedAgent(t, "agent-a")
 	mgr, err := agent.NewManager(nil, nil, nil, agent.WithUserID("app-user"))
 	if err != nil {
@@ -288,8 +284,68 @@ func TestChatCompletionsRejectsChatTimeAttachmentTransport(t *testing.T) {
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400; body=%s", rr.Code, rr.Body.String())
 	}
-	if !strings.Contains(rr.Body.String(), "workspace/files/upload") {
-		t.Fatalf("body = %s, want upload guidance", rr.Body.String())
+	if !strings.Contains(rr.Body.String(), "http or https URL") {
+		t.Fatalf("body = %s, want URL-only guidance", rr.Body.String())
+	}
+}
+
+func TestChatCompletionsMaterializesURLAttachmentsToWorkspace(t *testing.T) {
+	ws := newAPIChatMemoryWorkspaceStore()
+	assetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/photo.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write([]byte("png-bytes"))
+		case "/report.pdf":
+			w.Header().Set("Content-Type", "application/pdf")
+			_, _ = w.Write([]byte("pdf-bytes"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer assetSrv.Close()
+
+	rc := testResolvedAgent(t, "agent-a")
+	mgr, err := agent.NewManager(nil, nil, nil, agent.WithUserID("app-user"), agent.WithWorkspaceStore(ws))
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	if err := mgr.AddAgent(rc, staticChatProvider{}, nil); err != nil {
+		t.Fatalf("AddAgent: %v", err)
+	}
+	resolver := &fakeUserResolver{space: &UserSpaceView{UserID: "app-user", Agents: mgr}}
+	srv := &Server{resolver: resolver}
+	body := `{
+		"messages": [{"role": "user", "content": "请分析附件"}],
+		"images": ["` + assetSrv.URL + `/photo.png"],
+		"attachments": [{"url": "` + assetSrv.URL + `/report.pdf", "name": "report.pdf"}]
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set(agentIDHeader, "agent-a")
+	req.Header.Set(sessionKeyHeader, "session-url")
+	req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{
+		UserID:       "app-user",
+		AuthMethod:   "apikey",
+		APIKeyID:     "key-1",
+		APIKeyType:   users.APIKeyTypeAgent,
+		APIKeyAgents: []string{"agent-a"},
+	}))
+
+	rr := httptest.NewRecorder()
+	srv.HandleChatCompletions(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+	}
+	files, err := ws.List(context.Background(), "agent-a", "", "session-url")
+	if err != nil {
+		t.Fatalf("List workspace: %v", err)
+	}
+	if !workspaceListHasExt(files, ".png") {
+		t.Fatalf("workspace files = %+v, want uploaded image", files)
+	}
+	if !workspaceListHasPath(files, "report.pdf") {
+		t.Fatalf("workspace files = %+v, want report.pdf", files)
 	}
 }
 
@@ -304,6 +360,8 @@ func TestChatCompletionsAcceptsWorkspaceAttachmentPaths(t *testing.T) {
 		t.Fatalf("migrate store: %v", err)
 	}
 	if err := db.SaveSession(ctx, "app-user", "agent-a", "project-session", &store.SessionRecord{
+		Channel:   "api",
+		ChatID:    "project-session",
 		ProjectID: "project-1",
 	}); err != nil {
 		t.Fatalf("SaveSession: %v", err)
@@ -339,134 +397,5 @@ func TestChatCompletionsAcceptsWorkspaceAttachmentPaths(t *testing.T) {
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
-	}
-}
-
-func TestResolveChatSessionProjectUsesStoredProject(t *testing.T) {
-	ctx := context.Background()
-	db, err := store.NewDBStore("sqlite", "file::memory:?cache=shared")
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatalf("migrate store: %v", err)
-	}
-	if err := db.SaveSession(ctx, "app-user", "agent-a", "project-session", &store.SessionRecord{
-		ProjectID: "project-1",
-	}); err != nil {
-		t.Fatalf("SaveSession: %v", err)
-	}
-	srv := &Server{}
-	srv.SetStore(db)
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-	if got := srv.resolveChatSessionProject(req, "agent-a", "project-session", "app-user"); got != "project-1" {
-		t.Fatalf("projectID = %q, want project-1", got)
-	}
-}
-
-type delayedCloseStreamProvider struct {
-	release     chan struct{}
-	doneSent    chan struct{}
-	ctxCanceled chan struct{}
-}
-
-type staticChatProvider struct{}
-
-func (staticChatProvider) Chat(context.Context, []provider.Message, []provider.Tool, string, int, float64) (*provider.Response, error) {
-	return &provider.Response{Content: "ok"}, nil
-}
-
-func (staticChatProvider) ChatStream(context.Context, []provider.Message, []provider.Tool, string, int, float64) (*provider.StreamReader, error) {
-	ch := make(chan provider.StreamChunk, 1)
-	go func() {
-		ch <- provider.StreamChunk{Content: "ok", Done: true}
-		close(ch)
-	}()
-	return provider.NewStreamReader(ch), nil
-}
-
-func closedTestChannel() chan struct{} {
-	ch := make(chan struct{})
-	close(ch)
-	return ch
-}
-
-func (p *delayedCloseStreamProvider) Chat(context.Context, []provider.Message, []provider.Tool, string, int, float64) (*provider.Response, error) {
-	return &provider.Response{Content: "fallback content"}, nil
-}
-
-func (p *delayedCloseStreamProvider) ChatStream(ctx context.Context, _ []provider.Message, _ []provider.Tool, _ string, _ int, _ float64) (*provider.StreamReader, error) {
-	ch := make(chan provider.StreamChunk, 1)
-	go func() {
-		ch <- provider.StreamChunk{Content: "stream content", Done: true}
-		close(p.doneSent)
-		select {
-		case <-ctx.Done():
-			close(p.ctxCanceled)
-		case <-p.release:
-		}
-		close(ch)
-	}()
-	return provider.NewStreamReader(ch), nil
-}
-
-func TestStreamResponseDrainsAgentStreamBeforeCancelingTurnContext(t *testing.T) {
-	prov := &delayedCloseStreamProvider{
-		release:     make(chan struct{}),
-		doneSent:    make(chan struct{}),
-		ctxCanceled: make(chan struct{}),
-	}
-	ag := agent.NewAgent(testResolvedAgent(t, "agent-a"), prov, nil, t.TempDir())
-	srv := &Server{}
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-	rr := httptest.NewRecorder()
-	handlerDone := make(chan struct{})
-
-	go func() {
-		defer close(handlerDone)
-		srv.streamResponseFromAgent(rr, req, ag, bus.InboundMessage{
-			Channel: "api",
-			ChatID:  "chat-1",
-			UserID:  "subject-user",
-			Text:    "hello",
-		}, "chatcmpl-test", "test/model", 123)
-	}()
-
-	select {
-	case <-prov.doneSent:
-	case <-time.After(time.Second):
-		t.Fatal("provider did not send done chunk")
-	}
-
-	select {
-	case <-handlerDone:
-		t.Fatal("handler returned before agent stream closed")
-	case <-prov.ctxCanceled:
-		t.Fatal("agent context was canceled before stream close")
-	case <-time.After(50 * time.Millisecond):
-	}
-
-	close(prov.release)
-	select {
-	case <-handlerDone:
-	case <-time.After(time.Second):
-		t.Fatal("handler did not return after stream close")
-	}
-
-	if body := rr.Body.String(); !strings.Contains(body, "stream content") || !strings.Contains(body, "[DONE]") {
-		t.Fatalf("stream response body = %q, want content and done marker", body)
-	}
-}
-
-func testResolvedAgent(t *testing.T, id string) config.ResolvedAgent {
-	t.Helper()
-	return config.ResolvedAgent{
-		ID:          id,
-		DisplayName: id,
-		UserID:      "owner-user",
-		Home:        t.TempDir(),
-		Workspace:   t.TempDir(),
-		Model:       "test/model",
 	}
 }

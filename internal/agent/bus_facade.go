@@ -21,6 +21,34 @@ func (a *Agent) HandleMessageStream(ctx context.Context, msg bus.InboundMessage)
 	return a.handleTurnStream(ctx, newStreamTurnRequest(msg))
 }
 
+// HandleAPIChatBySessionKey runs an OpenAPI chat turn against an existing
+// canonical session key. The API channel is explicit, while chatID mirrors
+// sessionKey so downstream route metadata stays isolated from web/IM channels.
+func (a *Agent) HandleAPIChatBySessionKey(ctx context.Context, sessionKey, projectID, userID, text string, imageURLs []string, params map[string]any) string {
+	msg := apiSessionMessage(sessionKey, projectID, userID, text, imageURLs, params)
+	return a.handleTurn(ctx, newBufferedTurnRequest(msg).WithSession(a.sessions.GetByKeyWithRoute(sessionKey, "api", "", sessionKey, projectID)))
+}
+
+// HandleAPIChatBySessionKeyStream is the streaming counterpart to
+// HandleAPIChatBySessionKey.
+func (a *Agent) HandleAPIChatBySessionKeyStream(ctx context.Context, sessionKey, projectID, userID, text string, imageURLs []string, params map[string]any) *provider.StreamReader {
+	msg := apiSessionMessage(sessionKey, projectID, userID, text, imageURLs, params)
+	return a.handleTurnStream(ctx, newStreamTurnRequest(msg).WithSession(a.sessions.GetByKeyWithRoute(sessionKey, "api", "", sessionKey, projectID)))
+}
+
+func apiSessionMessage(sessionKey, projectID, userID, text string, imageURLs []string, params map[string]any) bus.InboundMessage {
+	return bus.InboundMessage{
+		Channel:   "api",
+		ChatID:    sessionKey,
+		UserID:    userID,
+		ProjectID: projectID,
+		Text:      text,
+		PeerKind:  "dm",
+		Params:    params,
+		PhotoURLs: imageURLs,
+	}
+}
+
 // SteerInbound buffers a steering message for an in-flight turn keyed by
 // the inbound message's (channel, accountID, chatID, projectID) -- the
 // SAME fields HandleMessage resolves the session with (NOT the

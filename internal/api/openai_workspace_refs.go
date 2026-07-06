@@ -2,12 +2,10 @@ package api
 
 import (
 	"errors"
-	"net/http"
+	"fmt"
+	"net/url"
 	"path"
 	"strings"
-
-	"github.com/fastclaw-ai/fastclaw/internal/logx"
-	"github.com/fastclaw-ai/fastclaw/internal/store"
 )
 
 func cleanChatWorkspacePath(raw string) (string, error) {
@@ -38,31 +36,42 @@ func workspaceAttachmentPaths(atts []attachmentRequest) ([]string, error) {
 }
 
 func validateChatAttachmentTransport(req chatCompletionRequest) error {
-	if len(req.Images) > 0 || len(req.ImageURLs) > 0 {
-		return errors.New("chat does not accept images/imageUrls; upload via /v1/agents/{agent_id}/workspace/files/upload and reference attachments[].path")
+	for _, u := range req.Images {
+		if err := validateChatAttachmentURL(u, "images"); err != nil {
+			return err
+		}
+	}
+	for _, u := range req.ImageURLs {
+		if err := validateChatAttachmentURL(u, "imageUrls"); err != nil {
+			return err
+		}
 	}
 	for _, att := range req.Attachments {
-		if strings.TrimSpace(att.URL) != "" {
-			return errors.New("chat does not accept attachments[].url; upload via /v1/agents/{agent_id}/workspace/files/upload and reference attachments[].path")
+		hasURL := strings.TrimSpace(att.URL) != ""
+		hasPath := strings.TrimSpace(att.Path) != ""
+		if hasURL {
+			if err := validateChatAttachmentURL(att.URL, "attachments[].url"); err != nil {
+				return err
+			}
 		}
-		if strings.TrimSpace(att.Path) == "" {
-			return errors.New("attachments[].path is required")
+		if !hasURL && !hasPath {
+			return errors.New("attachments[].path or attachments[].url is required")
 		}
 	}
 	return nil
 }
 
-func (s *Server) resolveChatSessionProject(r *http.Request, agentID, sessionKey, userID string) string {
-	if s.store == nil || agentID == "" || sessionKey == "" || userID == "" {
-		return ""
+func validateChatAttachmentURL(raw, field string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return fmt.Errorf("%s must not be empty", field)
 	}
-	projectID, err := s.store.LookupSessionProject(r.Context(), userID, agentID, sessionKey)
-	if err != nil {
-		if !errors.Is(err, store.ErrNotFound) {
-			logx.Warn(r.Context(), "lookup chat session project failed",
-				"user", userID, "agent", agentID, "session", sessionKey, "error", err)
-		}
-		return ""
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("%s must be an http or https URL", field)
 	}
-	return projectID
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("%s must be an http or https URL", field)
+	}
+	return nil
 }

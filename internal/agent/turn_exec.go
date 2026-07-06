@@ -113,11 +113,13 @@ type preparedTurnSession struct {
 	skillsSummary string
 }
 
-func (a *Agent) prepareTurnSession(ctx context.Context, msg bus.InboundMessage, turnID, requestID, chatterUID string) preparedTurnSession {
+func (a *Agent) prepareTurnSession(ctx context.Context, msg bus.InboundMessage, sess *session.Session, turnID, requestID, chatterUID string) preparedTurnSession {
 	ctx = sandbox.WithUserID(ctx, chatterUID)
 	logx.Info(ctx, "turn: refreshing skills")
 	skillsSummary, skillDirs, disabledSkills := a.refreshSkillsFromStoreWithContext(ctx, chatterUID, "turn_start")
-	sess := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
+	if sess == nil {
+		sess = a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
+	}
 	sess.SetChatter(chatterUID)
 	sess.SetTurnID(turnID)
 	turnState := a.newBoundTurnState(ctx, msg, sess, requestID, chatterUID, skillsSummary, skillDirs, disabledSkills)
@@ -257,7 +259,7 @@ func (a *Agent) handleTurn(ctx context.Context, req TurnRequest) (reply string) 
 		}
 	}
 
-	prepSession := a.prepareTurnSession(ctx, msg, active.turnID, active.requestID, active.chatterUID)
+	prepSession := a.prepareTurnSession(ctx, msg, active.sess, active.turnID, active.requestID, active.chatterUID)
 	ctx = prepSession.ctx
 	sess := prepSession.sess
 
@@ -345,7 +347,7 @@ func (a *Agent) handleTurnStream(ctx context.Context, req TurnRequest) (stream *
 		return provider.NewStreamReader(ch)
 	}
 
-	prepSession := a.prepareTurnSession(ctx, msg, active.turnID, active.requestID, active.chatterUID)
+	prepSession := a.prepareTurnSession(ctx, msg, active.sess, active.turnID, active.requestID, active.chatterUID)
 	ctx = prepSession.ctx
 	sess := prepSession.sess
 

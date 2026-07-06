@@ -59,6 +59,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux, wrap func(http.HandlerFunc) 
 	mux.HandleFunc("DELETE /v1/agents/{agent_id}", wrap(s.handleDeleteAgent))
 
 	mux.HandleFunc("GET /v1/agents/{agent_id}/sessions", wrap(s.withSubject(s.handleListSessions)))
+	mux.HandleFunc("POST /v1/agents/{agent_id}/sessions", wrap(s.withSubject(s.handleCreateSession)))
 	mux.HandleFunc("PATCH /v1/agents/{agent_id}/sessions/{session_id}", wrap(s.withSubject(s.handleRenameSession)))
 	mux.HandleFunc("DELETE /v1/agents/{agent_id}/sessions/{session_id}", wrap(s.withSubject(s.handleDeleteSession)))
 	mux.HandleFunc("GET /v1/agents/{agent_id}/sessions/{session_id}/messages", wrap(s.withSubject(s.handleListMessages)))

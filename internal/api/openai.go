@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,9 +10,7 @@ import (
 
 	"github.com/fastclaw-ai/fastclaw/internal/agent"
 	"github.com/fastclaw-ai/fastclaw/internal/auth"
-	"github.com/fastclaw-ai/fastclaw/internal/bus"
 	"github.com/fastclaw-ai/fastclaw/internal/logx"
-	"github.com/fastclaw-ai/fastclaw/internal/provider"
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 )
 
@@ -23,8 +20,6 @@ const (
 	legacyAgentIDHeader             = "x-fastclaw-agent-id"
 	sessionKeyHeader                = "x-session-key"
 	legacySessionKeyHeader          = "x-fastclaw-session-key"
-	channelHeader                   = "x-channel"
-	legacyChannelHeader             = "x-fastclaw-channel"
 )
 
 // HandleChatCompletions handles POST /v1/chat/completions.
@@ -137,18 +132,10 @@ func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Build session key from header
-	sessionKey := headerValue(r, sessionKeyHeader, legacySessionKeyHeader)
-	if sessionKey == "" && len(req.workspaceAttachments()) > 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"error": map[string]string{"message": "x-session-key is required when using attachments[].path", "type": "invalid_request_error", "code": "session_required"},
-		})
+	sessionKey, projectID, ok := s.resolveAPIChatSession(w, r, ag.Name(), ident.EffectiveUserID())
+	if !ok {
 		return
 	}
-	if sessionKey == "" {
-		sessionKey = "api-" + fmt.Sprintf("%d", time.Now().UnixNano())
-	}
-	projectID := s.resolveChatSessionProject(r, ag.Name(), sessionKey, ident.EffectiveUserID())
 
 	// Extract the last user message
 	var userText string
@@ -165,6 +152,13 @@ func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	attachmentPaths, err := ag.WriteSessionAttachments(r.Context(), sessionKey, projectID, req.urlAttachments())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"error": map[string]string{"message": err.Error(), "type": "server_error"},
+		})
+		return
+	}
 	workspacePaths, err := workspaceAttachmentPaths(req.workspaceAttachments())
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{
@@ -172,6 +166,7 @@ func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	workspacePaths = append(attachmentPaths, workspacePaths...)
 	if len(workspacePaths) > 0 {
 		var b strings.Builder
 		for _, p := range workspacePaths {
@@ -181,24 +176,6 @@ func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 		b.WriteString(userText)
 		userText = b.String()
-	}
-
-	// Build inbound message.
-	// X-Fastclaw-Channel lets callers override the reply channel so
-	// cron jobs created during this turn route through the right
-	// adapter (e.g. "pinclaw" → plugin channel.send → Cloud API).
-	channel := headerValue(r, channelHeader, legacyChannelHeader)
-	if channel == "" {
-		channel = "api"
-	}
-	msg := bus.InboundMessage{
-		Channel:   channel,
-		ChatID:    sessionKey,
-		UserID:    ident.EffectiveUserID(),
-		ProjectID: projectID,
-		Text:      userText,
-		PeerKind:  "dm",
-		Params:    req.Params,
 	}
 
 	logx.Info(r.Context(), "chat completion request",
@@ -215,114 +192,14 @@ func (s *Server) HandleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().Unix()
 
 	isStream := req.Stream != nil && *req.Stream
+	w.Header().Set(sessionKeyHeader, sessionKey)
 	if isStream {
-		s.streamResponseFromAgent(w, r, ag, msg, chatID, model, now)
+		s.streamResponseFromAgent(w, r, ag, sessionKey, projectID, ident.EffectiveUserID(), userText, req.inlineImageURLs(), req.Params, chatID, model, now)
 	} else {
-		// Get reply from agent
-		reply := ag.HandleMessage(r.Context(), msg)
-		trace := openAIChatToolTrace(ag, msg)
-		s.fullResponse(w, reply, chatID, model, now, trace)
+		reply := ag.HandleAPIChatBySessionKey(r.Context(), sessionKey, projectID, ident.EffectiveUserID(), userText, req.inlineImageURLs(), req.Params)
+		trace := openAIChatToolTrace(ag, apiChatTraceMessage(sessionKey, projectID, ident.EffectiveUserID()))
+		s.fullResponse(w, reply, chatID, model, now, sessionKey, trace)
 	}
-}
-
-func (s *Server) streamResponseFromAgent(w http.ResponseWriter, r *http.Request, ag *agent.Agent, msg bus.InboundMessage, chatID, model string, created int64) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.WriteHeader(http.StatusOK)
-
-	flusher, ok := w.(http.Flusher)
-
-	agentCtx, cancelAgent := context.WithTimeout(context.WithoutCancel(r.Context()), chatCompletionStreamTurnTimeout)
-	sr := ag.HandleMessageStream(agentCtx, msg)
-	trace := openAIChatToolTrace(ag, msg)
-	defer cancelAgent()
-
-	// Send role chunk
-	s.writeSSEChunk(w, chatID, model, created, "assistant", "", nil)
-	if ok {
-		flusher.Flush()
-	}
-	if len(trace.ToolCalls) > 0 {
-		s.writeSSEToolCallChunk(w, chatID, model, created, trace.ToolCalls)
-		if ok {
-			flusher.Flush()
-		}
-	}
-	if len(trace.ToolOutputs) > 0 {
-		s.writeSSEToolOutputChunk(w, chatID, model, created, trace.ToolOutputs)
-		if ok {
-			flusher.Flush()
-		}
-	}
-
-	// Forward chunks from StreamReader. Keep draining after the logical Done
-	// chunk so the agent's stream goroutine can finish persistence before this
-	// handler cancels its detached timeout context.
-	streamDone := false
-	for {
-		chunk, more := sr.Next()
-		if chunk.Content != "" && !streamDone {
-			s.writeSSEChunk(w, chatID, model, created, "", chunk.Content, nil)
-			if ok {
-				flusher.Flush()
-			}
-		}
-		if chunk.Done {
-			streamDone = true
-		}
-		if !more {
-			break
-		}
-	}
-
-	// Send finish chunk
-	done := "stop"
-	s.writeSSEChunk(w, chatID, model, created, "", "", &done)
-	fmt.Fprint(w, "data: [DONE]\n\n")
-	if ok {
-		flusher.Flush()
-	}
-}
-
-func (s *Server) writeSSEChunk(w http.ResponseWriter, id, model string, created int64, role, content string, finishReason *string) {
-	s.writeSSEDelta(w, id, model, created, chunkDelta{Role: role, Content: content}, finishReason)
-}
-
-func (s *Server) writeSSEToolCallChunk(w http.ResponseWriter, id, model string, created int64, calls []provider.ToolCall) {
-	deltas := make([]chatToolCallDelta, 0, len(calls))
-	for i, call := range calls {
-		deltas = append(deltas, chatToolCallDelta{
-			Index:    i,
-			ID:       call.ID,
-			Type:     call.Type,
-			Function: call.Function,
-		})
-	}
-	s.writeSSEDelta(w, id, model, created, chunkDelta{ToolCalls: deltas}, nil)
-}
-
-func (s *Server) writeSSEToolOutputChunk(w http.ResponseWriter, id, model string, created int64, outputs []chatToolOutput) {
-	s.writeSSEDelta(w, id, model, created, chunkDelta{ToolOutputs: outputs}, nil)
-}
-
-func (s *Server) writeSSEDelta(w http.ResponseWriter, id, model string, created int64, delta chunkDelta, finishReason *string) {
-	chunk := chatCompletionChunk{
-		ID:      id,
-		Object:  "chat.completion.chunk",
-		Created: created,
-		Model:   model,
-		Choices: []chunkChoice{
-			{
-				Index:        0,
-				Delta:        delta,
-				FinishReason: finishReason,
-			},
-		},
-	}
-	data, _ := json.Marshal(chunk)
-	fmt.Fprintf(w, "data: %s\n\n", data)
 }
 
 func headerValue(r *http.Request, name string, fallbackNames ...string) string {
@@ -335,33 +212,6 @@ func headerValue(r *http.Request, name string, fallbackNames ...string) string {
 		}
 	}
 	return ""
-}
-
-func (s *Server) fullResponse(w http.ResponseWriter, reply, chatID, model string, created int64, trace chatCompletionToolTrace) {
-	resp := chatCompletionResponse{
-		ID:      chatID,
-		Object:  "chat.completion",
-		Created: created,
-		Model:   model,
-		Choices: []completionChoice{
-			{
-				Index: 0,
-				Message: chatMessage{
-					Role:        "assistant",
-					Content:     reply,
-					ToolCalls:   trace.ToolCalls,
-					ToolOutputs: trace.ToolOutputs,
-				},
-				FinishReason: "stop",
-			},
-		},
-		Usage: completionUsage{
-			PromptTokens:     0,
-			CompletionTokens: 0,
-			TotalTokens:      0,
-		},
-	}
-	writeJSON(w, http.StatusOK, resp)
 }
 
 // resolveAgent picks an agent out of the caller's user space, preferring an

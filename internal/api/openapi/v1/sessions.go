@@ -2,10 +2,12 @@ package v1
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/fastclaw-ai/fastclaw/internal/store"
 )
@@ -94,6 +96,66 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	}})
 }
 
+func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
+	b := bindRequest(r)
+	if !s.requireStore(w) {
+		return
+	}
+	if _, ok := requireAdminKey(w, r); !ok {
+		return
+	}
+	subj, _ := subjectFromContext(r.Context())
+	agentID := b.Path("agent_id")
+	if _, ok := s.requireSubjectAgentReadable(w, r, subj, agentID); !ok {
+		return
+	}
+	var req struct {
+		Title     string `json:"title"`
+		ProjectID string `json:"project_id"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := b.JSON(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body", "invalid_request_error", "invalid_json")
+			return
+		}
+	}
+	if req.ProjectID != "" {
+		if _, err := s.store.GetProject(r.Context(), subj.UserID, agentID, req.ProjectID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "project not found", "not_found_error", "project_not_found")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, err.Error(), "server_error", "get_project_failed")
+			return
+		}
+	}
+	sessionID := newSessionKey()
+	rec := &store.SessionRecord{
+		Channel:   "api",
+		ChatID:    sessionID,
+		ProjectID: req.ProjectID,
+	}
+	if err := s.store.SaveSession(r.Context(), subj.UserID, agentID, sessionID, rec); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error(), "server_error", "create_session_failed")
+		return
+	}
+	if strings.TrimSpace(req.Title) != "" {
+		if err := s.store.RenameSession(r.Context(), subj.UserID, agentID, sessionID, req.Title); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error(), "server_error", "rename_session_failed")
+			return
+		}
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"session": sessionResponse{
+		ID:        sessionID,
+		Title:     req.Title,
+		AgentID:   agentID,
+		UserID:    subj.UserID,
+		Channel:   "api",
+		ChatID:    sessionID,
+		ProjectID: req.ProjectID,
+	}})
+}
+
 func (s *Server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
 	b := bindRequest(r)
 	if !s.requireStore(w) {
@@ -123,6 +185,14 @@ func (s *Server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"session": sessionResponse{ID: sessionID, Title: req.Title, AgentID: agentID, UserID: subj.UserID}})
+}
+
+func newSessionKey() string {
+	id, err := newID("s-" + fmt.Sprintf("%d-", time.Now().UnixMilli()))
+	if err != nil {
+		return "s-" + fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return id
 }
 
 func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {

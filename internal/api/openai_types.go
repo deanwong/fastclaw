@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+
+	"github.com/fastclaw-ai/fastclaw/internal/agent"
 	"github.com/fastclaw-ai/fastclaw/internal/provider"
 )
 
@@ -25,11 +27,10 @@ type chatCompletionRequest struct {
 	// Params is a fastclaw extension: a freeform structured-parameter
 	// blob the calling app submits alongside the chat.
 	Params map[string]any `json:"params,omitempty"`
-	// Images and ImageURLs are retained only for request compatibility.
-	// OpenAPI v1 no longer accepts chat-time file/image transport.
+	// Images and ImageURLs are URL-only image attachments for the current turn.
 	Images    []string `json:"images,omitempty"`
 	ImageURLs []string `json:"imageUrls,omitempty"`
-	// Attachments references files that already exist in workspace.
+	// Attachments references uploaded workspace files or URL-only files.
 	Attachments []attachmentRequest `json:"attachments,omitempty"`
 	// Tools and ToolChoice are accepted for OpenAI compatibility. The
 	// current agent runtime uses the agent's configured tools; these are
@@ -46,6 +47,27 @@ type attachmentRequest struct {
 	Name string `json:"name,omitempty"`
 }
 
+func (r chatCompletionRequest) urlAttachments() []agent.Attachment {
+	n := len(r.Images) + len(r.ImageURLs) + len(r.Attachments)
+	if n == 0 {
+		return nil
+	}
+	out := make([]agent.Attachment, 0, n)
+	for _, u := range r.Images {
+		out = append(out, agent.Attachment{URL: u})
+	}
+	for _, u := range r.ImageURLs {
+		out = append(out, agent.Attachment{URL: u})
+	}
+	for _, a := range r.Attachments {
+		if a.URL == "" {
+			continue
+		}
+		out = append(out, agent.Attachment{URL: a.URL, Name: a.Name})
+	}
+	return out
+}
+
 func (r chatCompletionRequest) workspaceAttachments() []attachmentRequest {
 	if len(r.Attachments) == 0 {
 		return nil
@@ -57,6 +79,16 @@ func (r chatCompletionRequest) workspaceAttachments() []attachmentRequest {
 		}
 		out = append(out, a)
 	}
+	return out
+}
+
+func (r chatCompletionRequest) inlineImageURLs() []string {
+	if len(r.Images) == 0 && len(r.ImageURLs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(r.Images)+len(r.ImageURLs))
+	out = append(out, r.Images...)
+	out = append(out, r.ImageURLs...)
 	return out
 }
 
@@ -82,11 +114,12 @@ type chatCompletionToolTrace struct {
 
 // chatCompletionChunk is a single SSE chunk in streaming mode.
 type chatCompletionChunk struct {
-	ID      string        `json:"id"`
-	Object  string        `json:"object"`
-	Created int64         `json:"created"`
-	Model   string        `json:"model"`
-	Choices []chunkChoice `json:"choices"`
+	ID         string        `json:"id"`
+	Object     string        `json:"object"`
+	Created    int64         `json:"created"`
+	Model      string        `json:"model"`
+	SessionKey string        `json:"session_key,omitempty"`
+	Choices    []chunkChoice `json:"choices"`
 }
 
 type chunkChoice struct {
@@ -111,12 +144,13 @@ type chatToolCallDelta struct {
 
 // chatCompletionResponse is the non-streaming response.
 type chatCompletionResponse struct {
-	ID      string             `json:"id"`
-	Object  string             `json:"object"`
-	Created int64              `json:"created"`
-	Model   string             `json:"model"`
-	Choices []completionChoice `json:"choices"`
-	Usage   completionUsage    `json:"usage"`
+	ID         string             `json:"id"`
+	Object     string             `json:"object"`
+	Created    int64              `json:"created"`
+	Model      string             `json:"model"`
+	SessionKey string             `json:"session_key,omitempty"`
+	Choices    []completionChoice `json:"choices"`
+	Usage      completionUsage    `json:"usage"`
 }
 
 type completionChoice struct {

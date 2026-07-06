@@ -367,6 +367,13 @@ func (m *Manager) GetByKey(sessionKey string) *Session {
 	return m.getByKey(sessionKey, "", "", "", "")
 }
 
+// GetByKeyWithRoute loads a specific session_key while preserving its
+// channel route. This is for API protocols that already carry the canonical
+// session key and should not re-resolve it through (channel, chatID).
+func (m *Manager) GetByKeyWithRoute(sessionKey, channel, accountID, chatID, projectID string) *Session {
+	return m.getByKey(sessionKey, channel, accountID, chatID, projectID)
+}
+
 // LookupSessionProject returns the project_id of a session row (or ""
 // if loose / not yet stored). Used by the agent runtime to populate
 // InboundMessage.ProjectID so workspace IO routes to projects/<pid>/.

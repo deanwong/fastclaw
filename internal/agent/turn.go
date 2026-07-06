@@ -26,6 +26,7 @@ type TurnRequest struct {
 	Output   TurnOutputMode
 	Options  TurnOptions
 	Delivery TurnDelivery
+	Session  *session.Session
 }
 
 type TurnOptions struct {
@@ -58,6 +59,11 @@ func newTurnRequest(msg bus.InboundMessage, output TurnOutputMode) TurnRequest {
 			ClientCaps:     defaultClientCapsForInbound(msg),
 		},
 	}
+}
+
+func (req TurnRequest) WithSession(sess *session.Session) TurnRequest {
+	req.Session = sess
+	return req
 }
 
 func (req TurnRequest) AttachDelivery(ctx context.Context) context.Context {
@@ -169,7 +175,10 @@ type activeTurnContext struct {
 
 func (a *Agent) beginTurnContext(ctx context.Context, req TurnRequest) (activeTurnContext, string) {
 	msg := req.Inbound
-	sess := a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
+	sess := req.Session
+	if sess == nil {
+		sess = a.sessions.Get(msg.Channel, msg.AccountID, msg.ChatID, msg.ProjectID)
+	}
 	if err := sess.LoadError(); err != nil {
 		return activeTurnContext{ctx: ctx, msg: msg, sess: sess}, "session archive restore failed: " + err.Error()
 	}
