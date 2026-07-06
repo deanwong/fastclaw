@@ -95,6 +95,7 @@ function ProjectSessionList({
   activeSessionKey,
   onOpenSession,
   onMoved,
+  sourceIsShared,
 }: {
   sessions: ProjectChatItem[];
   agentId: string;
@@ -102,7 +103,12 @@ function ProjectSessionList({
   activeSessionKey: string | null;
   onOpenSession: (id: string) => void;
   onMoved: () => void;
+  // A chat in a shared-workspace project can't be dragged out — its
+  // files are merged into the shared folder and can't be split back
+  // out (the backend refuses the move too). Disable the drag source.
+  sourceIsShared: boolean;
 }) {
+  const { t } = useLocale();
   // Read the streaming status snapshot once for this render. Subscribing
   // to `subscribeAny` means this component re-renders whenever any
   // session's `sending` flag changes. That's at most twice per turn
@@ -122,11 +128,16 @@ function ProjectSessionList({
         return (
           <SidebarMenuSubItem
             key={s.id}
-            draggable
-            onDragStart={(e) => {
-              e.dataTransfer.setData(CHAT_DRAG_MIME, s.id);
-              e.dataTransfer.effectAllowed = "move";
-            }}
+            draggable={!sourceIsShared}
+            onDragStart={
+              sourceIsShared
+                ? undefined
+                : (e) => {
+                    e.dataTransfer.setData(CHAT_DRAG_MIME, s.id);
+                    e.dataTransfer.effectAllowed = "move";
+                  }
+            }
+            title={sourceIsShared ? t("nav.moveChatNoSharedSource") : undefined}
             className="before:absolute before:left-[1.1rem] before:top-0 before:h-full before:w-px before:bg-sidebar-border/70 after:absolute after:left-[1.1rem] after:top-1/2 after:h-px after:w-4 after:bg-sidebar-border/70"
           >
             <SidebarMenuSubButton
@@ -455,15 +466,30 @@ function ProjectRow({
   const { isMobile } = useSidebar();
   const { t } = useLocale();
   const [dropActive, setDropActive] = React.useState(false);
+  const isSharedTarget = project.workspaceMode === "shared";
+  // Pending move awaiting user confirmation. HTML5 drop events are
+  // synchronous and dataTransfer is dead once the handler returns, so we
+  // snapshot the dragged chat here and defer the actual API call to the
+  // confirm dialog's action.
+  const [pendingMove, setPendingMove] = React.useState<{
+    sessionId: string;
+    chatTitle: string;
+  } | null>(null);
   const onDragOver = (e: React.DragEvent) => {
     if (!hasChatPayload(e)) return;
+    // Shared projects don't accept dragged chats — merging a chat's
+    // files into the shared root strips its session identity and the
+    // move can't be undone. Leave dropEffect at "none" so the cursor
+    // shows the drag is rejected, and don't preventDefault (no drop).
+    if (isSharedTarget) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "move";
     if (!dropActive) setDropActive(true);
   };
   const onDragLeave = () => setDropActive(false);
-  const onDrop = async (e: React.DragEvent) => {
+  const onDrop = (e: React.DragEvent) => {
     if (!hasChatPayload(e)) return;
+    if (isSharedTarget) return;
     e.preventDefault();
     // Stop the parent "Chats" group from also handling this drop —
     // without this a drop on a project would also fire the loose-chat
@@ -474,10 +500,17 @@ function ProjectRow({
     if (!sid) return;
     const sess = allSessions.find((s) => s.id === sid);
     if (sess && sess.projectId === project.id) return;
-    const res = await moveChatSessionToProject(agentId, sid, project.id);
+    // Confirm before moving — the chat's workspace files move too.
+    setPendingMove({ sessionId: sid, chatTitle: sess?.title || sid });
+  };
+  const confirmMove = async () => {
+    if (!pendingMove) return;
+    const { sessionId } = pendingMove;
+    setPendingMove(null);
+    const res = await moveChatSessionToProject(agentId, sessionId, project.id);
     if (res?.error) {
       console.error("move chat to project failed:", res.error);
-      window.alert(`Failed to move chat: ${res.error}`);
+      window.alert(t("nav.moveChatFailed", { error: res.error }));
       return;
     }
     onMoved();
@@ -594,10 +627,33 @@ function ProjectRow({
               activeSessionKey={activeSessionKey}
               onOpenSession={onOpenSession}
               onMoved={onMoved}
+              sourceIsShared={isSharedTarget}
             />
           </div>
         </div>
       )}
+      <AlertDialog
+        open={!!pendingMove}
+        onOpenChange={(v) => !v && setPendingMove(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("nav.moveChatConfirmTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("nav.moveChatConfirmToProject", {
+                chat: pendingMove?.chatTitle ?? "",
+                project: project.name,
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("nav.moveChatCancel")}</AlertDialogCancel>
+            <AlertDialogAction onClick={confirmMove}>
+              {t("nav.moveChatConfirmAction")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </SidebarMenuItem>
   );
 }

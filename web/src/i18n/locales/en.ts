@@ -133,6 +133,19 @@ export const en = {
     deleteChat: "Delete chat",
     manageAgents: "Manage agents",
     agentsDropdownLabel: "Agents",
+    // Drag-and-drop: moving a chat between projects.
+    moveChatNoSharedTarget:
+      "Shared-workspace projects don't accept dragged chats — a chat's files would merge into the shared folder and lose their identity.",
+    moveChatNoSharedSource:
+      "Chats in a shared-workspace project can't be dragged out — their files are merged into the shared folder and can't be split back out.",
+    moveChatConfirmTitle: "Move this chat?",
+    moveChatConfirmToProject:
+      "Move “{chat}” into “{project}”. The chat and its workspace files move to the project's folder.",
+    moveChatConfirmToLoose:
+      "Move “{chat}” out of its project back to Chats. The chat and its workspace files move to its own folder.",
+    moveChatConfirmAction: "Move chat",
+    moveChatCancel: "Cancel",
+    moveChatFailed: "Failed to move chat: {error}",
   },
   overview: {
     title: "Dashboard",

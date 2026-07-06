@@ -1920,6 +1920,11 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 // Returns 409 with code="destination_exists" when the target dir
 // already has files (defensive — session_keys are unique so this
 // shouldn't happen organically, but better than silent merge).
+//
+// Returns 409 with code="shared_project_move_unsupported" when the
+// source or destination project is a shared-workspace project — such
+// moves are lossy (see agent.ErrSharedProjectMoveUnsupported) and the
+// sidebar UI blocks the drag; this is the server-side backstop.
 func (s *Server) handleMoveSessionProject(w http.ResponseWriter, r *http.Request) {
 	agentID := r.URL.Query().Get("agentId")
 	var req struct {
@@ -1969,6 +1974,13 @@ func (s *Server) handleMoveSessionProject(w http.ResponseWriter, r *http.Request
 			jsonResponse(w, http.StatusConflict, map[string]any{
 				"error": "destination workspace already exists",
 				"code":  "destination_exists",
+			})
+			return
+		}
+		if errors.Is(err, agent.ErrSharedProjectMoveUnsupported) {
+			jsonResponse(w, http.StatusConflict, map[string]any{
+				"error": err.Error(),
+				"code":  "shared_project_move_unsupported",
 			})
 			return
 		}

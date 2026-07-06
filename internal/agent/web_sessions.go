@@ -15,6 +15,21 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
+// ErrSharedProjectMoveUnsupported is returned by MoveWebChatSession when
+// the move would cross a shared-workspace project boundary — i.e. the
+// source OR the destination project is in "shared" mode.
+//
+// Rationale: a shared project has no per-session subspace; a session's
+// files are merged into the project root (projects/<pid>/) and lose their
+// session identity. Once merged, there is no record of which root file
+// belonged to which session, so moving a session back OUT (or between
+// shared projects) cannot faithfully reconstruct its private files — the
+// old workspace-move path silently no-op'd and the files appeared to
+// vanish. Rather than corrupt/orphan files, we refuse the move outright.
+// The sidebar already blocks these drags in the UI; this is the
+// server-side backstop for direct API calls.
+var ErrSharedProjectMoveUnsupported = errors.New("moving a chat into or out of a shared-workspace project is not supported")
+
 // WebChatHistory returns chat history for a specific session — the
 // name is historical; it now serves any channel because the dashboard
 // surfaces all-channel chats in the sidebar.
@@ -235,6 +250,14 @@ func (a *Agent) MoveWebChatSession(ctx context.Context, sessionId, projectID str
 	oldProject := a.sessions.LookupSessionProject(key)
 	if oldProject == projectID {
 		return nil
+	}
+	// Refuse any move that touches a shared-workspace project — the
+	// merge-into-root layout makes moving a session back out lossy. See
+	// ErrSharedProjectMoveUnsupported. Checked before releasing the
+	// sandbox or moving files so a rejected move has zero side effects.
+	if a.projectWorkspaceMode(ctx, oldProject) == store.ProjectWorkspaceModeShared ||
+		a.projectWorkspaceMode(ctx, projectID) == store.ProjectWorkspaceModeShared {
+		return ErrSharedProjectMoveUnsupported
 	}
 	if a.sandboxPool != nil {
 		if err := a.sandboxPool.Release(a.name, oldProject, key); err != nil {

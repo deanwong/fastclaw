@@ -132,6 +132,19 @@ export const zhCN: Messages = {
     deleteProjectHasChats: "该项目仍有 {count} 个会话，请先删除或移出。",
     moreActions: "更多",
     deleteChat: "删除会话",
+    // 拖拽：在项目之间移动会话。
+    moveChatNoSharedTarget:
+      "共享工作区项目不接受拖入的会话——会话文件会合并进共享目录并失去独立归属。",
+    moveChatNoSharedSource:
+      "共享工作区项目中的会话无法拖出——其文件已合并进共享目录，无法再拆分还原。",
+    moveChatConfirmTitle: "移动该会话？",
+    moveChatConfirmToProject:
+      "将「{chat}」移入「{project}」。会话及其工作区文件将转移到该项目的目录。",
+    moveChatConfirmToLoose:
+      "将「{chat}」移出所在项目，回到会话列表。会话及其工作区文件将转移到独立目录。",
+    moveChatConfirmAction: "移动会话",
+    moveChatCancel: "取消",
+    moveChatFailed: "移动会话失败：{error}",
     manageAgents: "管理智能体",
     agentsDropdownLabel: "智能体",
   },

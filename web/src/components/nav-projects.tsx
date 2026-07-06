@@ -9,6 +9,16 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@/components/ui/sidebar";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { MoreHorizontal } from "lucide-react";
 import { moveChatSessionToProject } from "@/lib/api";
 import { ChannelIcon, channelLabel } from "@/components/channel-icon";
@@ -62,6 +72,12 @@ export function NavSessions({
   // self-evident). Hook must run before the early-return below to
   // keep call order stable across renders.
   const [chatsDropActive, setChatsDropActive] = React.useState(false);
+  // Pending detach awaiting confirmation. Snapshotted from the drop
+  // event because dataTransfer is dead once the handler returns.
+  const [pendingDetach, setPendingDetach] = React.useState<{
+    sessionId: string;
+    chatTitle: string;
+  } | null>(null);
 
   // Dedupe rapid double-clicks on the same chat row — see the matching
   // block in nav-projects-list.tsx for the connection-pool starvation
@@ -105,7 +121,7 @@ export function NavSessions({
     if (!chatsDropActive) setChatsDropActive(true);
   };
   const onChatsDragLeave = () => setChatsDropActive(false);
-  const onChatsDrop = async (e: React.DragEvent) => {
+  const onChatsDrop = (e: React.DragEvent) => {
     if (!hasChatPayload(e)) return;
     e.preventDefault();
     setChatsDropActive(false);
@@ -114,13 +130,20 @@ export function NavSessions({
     const sess = sessions.find((s) => s.id === sid);
     // Already loose — nothing to do.
     if (!sess || !sess.projectId) return;
-    const res = await moveChatSessionToProject(agentId, sid, "");
+    // Confirm before detaching — the chat's workspace files move too.
+    setPendingDetach({ sessionId: sid, chatTitle: sess.title || sid });
+  };
+  const confirmDetach = async () => {
+    if (!pendingDetach) return;
+    const { sessionId } = pendingDetach;
+    setPendingDetach(null);
+    const res = await moveChatSessionToProject(agentId, sessionId, "");
     if (res?.error) {
       // Surface the failure inline; no toast infra in the sidebar yet
       // so a console error + alert keeps the user from silently losing
       // the action.
       console.error("move chat to loose failed:", res.error);
-      window.alert(`Failed to move chat: ${res.error}`);
+      window.alert(t("nav.moveChatFailed", { error: res.error }));
       return;
     }
     broadcastChange();
@@ -183,6 +206,27 @@ export function NavSessions({
           )}
         </SidebarMenu>
       </SidebarGroup>
+      <AlertDialog
+        open={!!pendingDetach}
+        onOpenChange={(v) => !v && setPendingDetach(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("nav.moveChatConfirmTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("nav.moveChatConfirmToLoose", {
+                chat: pendingDetach?.chatTitle ?? "",
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("nav.moveChatCancel")}</AlertDialogCancel>
+            <AlertDialogAction onClick={confirmDetach}>
+              {t("nav.moveChatConfirmAction")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
 }
