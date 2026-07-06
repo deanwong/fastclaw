@@ -52,6 +52,7 @@ import {
   PROVIDER_LABELS,
   PROVIDER_PRESETS,
   applyMaaSPreset,
+  buildProviderModelOptions,
   defaultProfileDisplayName,
   modelContextWindow,
   presetModelIds,
@@ -205,19 +206,7 @@ export default function ModelsPage() {
   // agent-scope "openai" override shadowing the system "openai").
   // providers[] is already pre-sorted agent → user → system by
   // fetchConfig, so the natural traversal order is correct.
-  const allModelOptions: { value: string; label: string }[] = (() => {
-    const seen = new Set<string>();
-    const out: { value: string; label: string }[] = [];
-    for (const p of providers) {
-      for (const m of p.models) {
-        const value = `${p.name}/${m.id}`;
-        if (seen.has(value)) continue;
-        seen.add(value);
-        out.push({ value, label: `${p.vendorDisplayName} / ${p.displayName} / ${m.name || m.id}` });
-      }
-    }
-    return out;
-  })();
+  const allModelOptions: { value: string; label: string }[] = buildProviderModelOptions(providers);
 
   // Providers are stored in the configs table and only round-trip through
   // the dedicated /api/providers endpoints — POST /api/config silently

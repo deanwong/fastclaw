@@ -53,6 +53,7 @@ import {
   PROVIDER_LABELS,
   PROVIDER_PRESETS,
   applyMaaSPreset,
+  buildProviderModelOptions,
   defaultProfileDisplayName,
   modelContextWindow,
   presetModelIds,
@@ -192,21 +193,10 @@ export default function AgentModelsPage() {
   // twice; the lower-scope row wins (agent > user > system) because it's
   // what would actually be chosen.
   const allModelOptions: { value: string; label: string }[] = useMemo(() => {
-    const seen = new Set<string>();
     const order: ProviderEntry["scope"][] = ["agent", "user", "system"];
-    const out: { value: string; label: string }[] = [];
-    for (const sc of order) {
-      for (const p of providers) {
-        if (p.scope !== sc) continue;
-        for (const m of p.models) {
-          const value = `${p.name}/${m.id}`;
-          if (seen.has(value)) continue;
-          seen.add(value);
-          out.push({ value, label: `${p.vendorDisplayName} / ${p.displayName} / ${m.name || m.id}` });
-        }
-      }
-    }
-    return out;
+    return buildProviderModelOptions(
+      order.flatMap((sc) => providers.filter((p) => p.scope === sc)),
+    );
   }, [providers]);
 
   const fetchAll = useCallback(async () => {
