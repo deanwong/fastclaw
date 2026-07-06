@@ -172,6 +172,14 @@ export const en = {
       "No agent has been provisioned for your account yet — contact your admin.",
     createFirst: "Create your first agent",
     yourAgents: "Your agents",
+    sharedWithMe: "Shared with me",
+    publicSharedTitle: "Public agents",
+    publicSharedDescription: "Agents made public by other users.",
+    publicSharedEmpty: "No public agents are available.",
+    restrictedSharedTitle: "Visible to me",
+    restrictedSharedDescription:
+      "Agents shared directly with you or through one of your groups.",
+    restrictedSharedEmpty: "No restricted agents have been shared with you.",
     othersAgents: "Others' agents",
     ownerLabel: "Owner",
     readOnlyHint:

@@ -132,3 +132,69 @@ func TestMigrateLegacyGroupsAddsScopeBeforeScopeIndexes(t *testing.T) {
 		}
 	}
 }
+
+func TestMigrateLegacyAgentsAddsVisibilityBeforeVisibilityIndex(t *testing.T) {
+	ctx := context.Background()
+	db, err := NewDBStore("sqlite", "file:legacy_agents_visibility?mode=memory&cache=shared")
+	if err != nil {
+		t.Fatalf("NewDBStore: %v", err)
+	}
+	defer db.Close()
+
+	if _, err := db.db.ExecContext(ctx, `CREATE TABLE agents (
+		id TEXT PRIMARY KEY,
+		user_id TEXT NOT NULL,
+		name TEXT NOT NULL DEFAULT '',
+		config TEXT NOT NULL DEFAULT '{}',
+		is_public BOOLEAN NOT NULL DEFAULT FALSE,
+		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`); err != nil {
+		t.Fatalf("create legacy agents: %v", err)
+	}
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate legacy agents: %v", err)
+	}
+	has, err := db.tableHasColumn(ctx, "agents", "visibility")
+	if err != nil {
+		t.Fatalf("tableHasColumn(agents, visibility): %v", err)
+	}
+	if !has {
+		t.Fatal("agents.visibility missing after migration")
+	}
+	var name string
+	if err := db.db.QueryRowContext(ctx,
+		`SELECT name FROM sqlite_master WHERE type='index' AND name='idx_agents_visibility_updated'`).Scan(&name); err != nil {
+		t.Fatalf("visibility index missing after migration: %v", err)
+	}
+}
+
+func TestMigrateAgentsCreatesVisibilityIndexWhenColumnAlreadyExists(t *testing.T) {
+	ctx := context.Background()
+	db, err := NewDBStore("sqlite", "file:agents_visibility_index_only?mode=memory&cache=shared")
+	if err != nil {
+		t.Fatalf("NewDBStore: %v", err)
+	}
+	defer db.Close()
+
+	if _, err := db.db.ExecContext(ctx, `CREATE TABLE agents (
+		id TEXT PRIMARY KEY,
+		user_id TEXT NOT NULL,
+		name TEXT NOT NULL DEFAULT '',
+		config TEXT NOT NULL DEFAULT '{}',
+		visibility TEXT NOT NULL DEFAULT 'private',
+		is_public BOOLEAN NOT NULL DEFAULT FALSE,
+		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`); err != nil {
+		t.Fatalf("create agents: %v", err)
+	}
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate agents: %v", err)
+	}
+	var name string
+	if err := db.db.QueryRowContext(ctx,
+		`SELECT name FROM sqlite_master WHERE type='index' AND name='idx_agents_visibility_updated'`).Scan(&name); err != nil {
+		t.Fatalf("visibility index missing after migration: %v", err)
+	}
+}

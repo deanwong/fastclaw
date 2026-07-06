@@ -95,6 +95,13 @@ export interface HookPlugin {
   version?: string;
 }
 
+export interface SharedAgentsPage {
+  agents: AgentDetail[];
+  offset: number;
+  limit: number;
+  hasMore: boolean;
+}
+
 // ── Functions ─────────────────────────────────────────────────────────────
 
 export async function getAgents(): Promise<AgentDetail[]> {
@@ -103,6 +110,31 @@ export async function getAgents(): Promise<AgentDetail[]> {
   const data = await res.json();
   if (Array.isArray(data?.agents)) return data.agents as AgentDetail[];
   return Array.isArray(data) ? (data as AgentDetail[]) : [];
+}
+
+async function getSharedAgentsPage(path: string, offset = 0, limit = 20): Promise<SharedAgentsPage> {
+  const qs = new URLSearchParams();
+  qs.set("offset", String(offset));
+  qs.set("limit", String(limit));
+  const res = await apiFetch(`${path}?${qs.toString()}`);
+  if (!res.ok) {
+    return { agents: [], offset, limit, hasMore: false };
+  }
+  const data = await res.json();
+  return {
+    agents: Array.isArray(data?.agents) ? (data.agents as AgentDetail[]) : [],
+    offset: typeof data?.offset === "number" ? data.offset : offset,
+    limit: typeof data?.limit === "number" ? data.limit : limit,
+    hasMore: !!data?.hasMore,
+  };
+}
+
+export async function getPublicSharedAgents(offset = 0, limit = 20): Promise<SharedAgentsPage> {
+  return getSharedAgentsPage("/api/agents/shared/public", offset, limit);
+}
+
+export async function getRestrictedSharedAgents(offset = 0, limit = 20): Promise<SharedAgentsPage> {
+  return getSharedAgentsPage("/api/agents/shared/restricted", offset, limit);
 }
 
 /**

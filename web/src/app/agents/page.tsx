@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { GroupPicker } from "@/components/group-picker";
 import { UserPicker } from "@/components/user-picker";
+import { SharedAgentsSection } from "@/components/shared-agents-section";
 import {
   Dialog,
   DialogContent,
@@ -37,6 +38,8 @@ import {
   getAgentACL,
   getAgents,
   getMe,
+  getPublicSharedAgents,
+  getRestrictedSharedAgents,
   getStatus,
   searchGroupOptions,
   searchUsers,
@@ -48,6 +51,7 @@ import {
   type AgentACLItem,
   type AgentDetail,
   type GroupOption,
+  type SharedAgentsPage,
   type UserSummary,
   type ProviderRow,
 } from "@/lib/api";
@@ -115,7 +119,7 @@ export default function AgentsPage() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [loading, setLoading] = useState(true);
   const [groupDialogOpen, setGroupDialogOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<"own" | "others">("own");
+  const [activeTab, setActiveTab] = useState<"own" | "shared" | "others">("own");
   // quotaLocked = true when the caller has agent_quota=0 (admin
   // provisions only). They can still browse /agents to see what's
   // been provisioned for them and jump into chat — we just hide the
@@ -242,6 +246,10 @@ export default function AgentsPage() {
   };
 
   const ownedAgents = agents;
+  const loadPublicSharedAgents = (offset: number, limit: number): Promise<SharedAgentsPage> =>
+    getPublicSharedAgents(offset, limit);
+  const loadRestrictedSharedAgents = (offset: number, limit: number): Promise<SharedAgentsPage> =>
+    getRestrictedSharedAgents(offset, limit);
 
   useEffect(() => {
     fetchAgents();
@@ -498,45 +506,33 @@ export default function AgentsPage() {
             <Skeleton key={i} className="h-48" />
           ))}
         </div>
-      ) : ownedAgents.length === 0 && otherAgents.length === 0 ? (
-        <div className="rounded-lg border border-border bg-card">
-          <div className="flex flex-col items-center justify-center py-16 text-center">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 mb-4">
-              <Bot className="h-7 w-7 text-primary" />
-            </div>
-            <p className="text-sm text-muted-foreground">
-              {quotaLocked
-                ? t("agents.noAgentsQuotaLocked")
-                : t("agents.noAgents")}
-            </p>
-            {!quotaLocked && (
-              <Button
-                onClick={handleOpenCreate}
-                variant="outline"
-                className="mt-4"
-              >
-                {t("agents.createFirst")}
-              </Button>
-            )}
-          </div>
-        </div>
       ) : (
         <>
-        {isAdmin && otherAgents.length > 0 && (
-          <div className="flex gap-1 border-b border-border overflow-x-auto">
-            <button
-              onClick={() => setActiveTab("own")}
-              className={`px-3 py-2 text-sm font-medium whitespace-nowrap border-b-2 transition-colors ${
-                activeTab === "own"
-                  ? "border-primary text-primary"
-                  : "border-transparent text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {t("agents.yourAgents")}
-              <span className="ml-1.5 text-xs text-muted-foreground/70">
-                {ownedAgents.length}
-              </span>
-            </button>
+        <div className="flex gap-1 border-b border-border overflow-x-auto">
+          <button
+            onClick={() => setActiveTab("own")}
+            className={`px-3 py-2 text-sm font-medium whitespace-nowrap border-b-2 transition-colors ${
+              activeTab === "own"
+                ? "border-primary text-primary"
+                : "border-transparent text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {t("agents.yourAgents")}
+            <span className="ml-1.5 text-xs text-muted-foreground/70">
+              {ownedAgents.length}
+            </span>
+          </button>
+          <button
+            onClick={() => setActiveTab("shared")}
+            className={`px-3 py-2 text-sm font-medium whitespace-nowrap border-b-2 transition-colors ${
+              activeTab === "shared"
+                ? "border-primary text-primary"
+                : "border-transparent text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {t("agents.sharedWithMe")}
+          </button>
+          {isAdmin && otherAgents.length > 0 && (
             <button
               onClick={() => setActiveTab("others")}
               className={`px-3 py-2 text-sm font-medium whitespace-nowrap border-b-2 transition-colors ${
@@ -550,9 +546,30 @@ export default function AgentsPage() {
                 {otherAgents.length}
               </span>
             </button>
+          )}
+        </div>
+        {activeTab === "own" && ownedAgents.length === 0 && (
+          <div className="rounded-lg border border-border bg-card">
+            <div className="flex flex-col items-center justify-center py-16 text-center">
+              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 mb-4">
+                <Bot className="h-7 w-7 text-primary" />
+              </div>
+              <p className="text-sm text-muted-foreground">
+                {quotaLocked ? t("agents.noAgentsQuotaLocked") : t("agents.noAgents")}
+              </p>
+              {!quotaLocked && (
+                <Button
+                  onClick={handleOpenCreate}
+                  variant="outline"
+                  className="mt-4"
+                >
+                  {t("agents.createFirst")}
+                </Button>
+              )}
+            </div>
           </div>
         )}
-        {(activeTab === "own" || !(isAdmin && otherAgents.length > 0)) && ownedAgents.length > 0 && (
+        {activeTab === "own" && ownedAgents.length > 0 && (
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           {ownedAgents.map((agent) => (
             <div
@@ -626,6 +643,25 @@ export default function AgentsPage() {
             </div>
           ))}
         </div>
+        )}
+
+        {activeTab === "shared" && (
+          <div className="space-y-8">
+            <SharedAgentsSection
+              title={t("agents.publicSharedTitle")}
+              description={t("agents.publicSharedDescription")}
+              emptyText={t("agents.publicSharedEmpty")}
+              badge={t("agents.visibilityPublic")}
+              load={loadPublicSharedAgents}
+            />
+            <SharedAgentsSection
+              title={t("agents.restrictedSharedTitle")}
+              description={t("agents.restrictedSharedDescription")}
+              emptyText={t("agents.restrictedSharedEmpty")}
+              badge={t("agents.visibilityRestricted")}
+              load={loadRestrictedSharedAgents}
+            />
+          </div>
         )}
 
         {isAdmin && otherAgents.length > 0 && activeTab === "others" && (

@@ -273,6 +273,58 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusOK, map[string]any{"agents": out})
 }
 
+func (s *Server) handleListPublicSharedAgents(w http.ResponseWriter, r *http.Request) {
+	s.handleListSharedAgents(w, r, s.dataStore.ListPublicSharedAgents)
+}
+
+func (s *Server) handleListRestrictedSharedAgents(w http.ResponseWriter, r *http.Request) {
+	s.handleListSharedAgents(w, r, s.dataStore.ListRestrictedSharedAgents)
+}
+
+func (s *Server) handleListSharedAgents(w http.ResponseWriter, r *http.Request, list func(context.Context, store.SharedAgentsQuery) ([]store.AgentRecord, bool, error)) {
+	uid := s.effectiveUserID(r)
+	if uid == "" {
+		jsonResponse(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		return
+	}
+	limit, offset, ok := parsePagingQuery(w, r, 20, 100)
+	if !ok {
+		return
+	}
+	agents, hasMore, err := list(r.Context(), store.SharedAgentsQuery{
+		UserID: uid,
+		Limit:  limit,
+		Offset: offset,
+	})
+	if err != nil {
+		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	out := make([]map[string]any, 0, len(agents))
+	for _, ar := range agents {
+		desc, _ := ar.Config["description"].(string)
+		out = append(out, map[string]any{
+			"id":          ar.ID,
+			"name":        ar.Name,
+			"description": desc,
+			"model":       s.agentScopeModel(r, ar.ID),
+			"avatarUrl":   "/api/agents/" + ar.ID + "/files/avatar.png",
+			"createdAt":   ar.CreatedAt,
+			"updatedAt":   ar.UpdatedAt,
+			"userId":      ar.UserID,
+			"role":        "viewer",
+			"visibility":  ar.Visibility,
+			"isPublic":    ar.IsPublic,
+		})
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{
+		"agents":  out,
+		"offset":  offset,
+		"limit":   limit,
+		"hasMore": hasMore,
+	})
+}
+
 type createAgentRequest struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`

@@ -920,18 +920,18 @@ func (d *DBStore) migrateAgentsAddVisibility(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if has {
-		return nil
+	if !has {
+		if _, err := d.db.ExecContext(ctx,
+			`ALTER TABLE agents ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private'`); err != nil {
+			return fmt.Errorf("add visibility: %w", err)
+		}
+		if _, err := d.db.ExecContext(ctx,
+			`UPDATE agents SET visibility = CASE WHEN is_public THEN 'public' ELSE 'private' END`); err != nil {
+			return fmt.Errorf("backfill visibility: %w", err)
+		}
 	}
-	if _, err := d.db.ExecContext(ctx,
-		`ALTER TABLE agents ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private'`); err != nil {
-		return fmt.Errorf("add visibility: %w", err)
-	}
-	if _, err := d.db.ExecContext(ctx,
-		`UPDATE agents SET visibility = CASE WHEN is_public THEN 'public' ELSE 'private' END`); err != nil {
-		return fmt.Errorf("backfill visibility: %w", err)
-	}
-	return nil
+	_, err = d.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_agents_visibility_updated ON agents (visibility, updated_at, id)`)
+	return err
 }
 
 func (d *DBStore) migrateAgentsAddSource(ctx context.Context) error {
@@ -3018,6 +3018,89 @@ func (d *DBStore) ListAgents(ctx context.Context, ownerUserID string) ([]AgentRe
 	}
 	defer rows.Close()
 	return scanAgents(rows)
+}
+
+func normalizeSharedAgentsQuery(q SharedAgentsQuery) SharedAgentsQuery {
+	if q.Limit <= 0 {
+		q.Limit = 20
+	}
+	if q.Limit > 100 {
+		q.Limit = 100
+	}
+	if q.Offset < 0 {
+		q.Offset = 0
+	}
+	return q
+}
+
+func (d *DBStore) ListPublicSharedAgents(ctx context.Context, query SharedAgentsQuery) ([]AgentRecord, bool, error) {
+	query = normalizeSharedAgentsQuery(query)
+	rows, err := d.db.QueryContext(ctx,
+		fmt.Sprintf(`SELECT `+agentSelectCols+` FROM agents
+			WHERE visibility = %s AND user_id <> %s
+			ORDER BY updated_at DESC, id DESC
+			LIMIT %s OFFSET %s`,
+			d.ph(1), d.ph(2), d.ph(3), d.ph(4)),
+		AgentVisibilityPublic, query.UserID, query.Limit+1, query.Offset)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	agents, err := scanAgents(rows)
+	if err != nil {
+		return nil, false, err
+	}
+	hasMore := len(agents) > query.Limit
+	if hasMore {
+		agents = agents[:query.Limit]
+	}
+	return agents, hasMore, nil
+}
+
+func (d *DBStore) ListRestrictedSharedAgents(ctx context.Context, query SharedAgentsQuery) ([]AgentRecord, bool, error) {
+	query = normalizeSharedAgentsQuery(query)
+	rows, err := d.db.QueryContext(ctx,
+		fmt.Sprintf(`WITH shared_ids AS (
+				SELECT agent_id
+				FROM agent_acl
+				WHERE principal_type = %s
+				  AND principal_id = %s
+				  AND permission = %s
+				UNION ALL
+				SELECT acl.agent_id
+				FROM group_members gm
+				JOIN agent_acl acl
+				  ON acl.principal_type = %s
+				 AND acl.principal_id = gm.group_id
+				 AND acl.permission = %s
+				WHERE gm.user_id = %s
+			),
+			dedup AS (
+				SELECT DISTINCT agent_id FROM shared_ids
+			)
+			SELECT `+agentSelectCols+`
+			FROM dedup d
+			JOIN agents a ON a.id = d.agent_id
+			WHERE a.visibility = %s AND a.user_id <> %s
+			ORDER BY a.updated_at DESC, a.id DESC
+			LIMIT %s OFFSET %s`,
+			d.ph(1), d.ph(2), d.ph(3), d.ph(4), d.ph(5), d.ph(6), d.ph(7), d.ph(8), d.ph(9), d.ph(10)),
+		AgentACLPrincipalUser, query.UserID, AgentACLPermissionChat,
+		AgentACLPrincipalGroup, AgentACLPermissionChat, query.UserID,
+		AgentVisibilityRestricted, query.UserID, query.Limit+1, query.Offset)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	agents, err := scanAgents(rows)
+	if err != nil {
+		return nil, false, err
+	}
+	hasMore := len(agents) > query.Limit
+	if hasMore {
+		agents = agents[:query.Limit]
+	}
+	return agents, hasMore, nil
 }
 
 func (d *DBStore) GetAgent(ctx context.Context, agentID string) (*AgentRecord, error) {

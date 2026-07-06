@@ -223,6 +223,11 @@ export function GroupManagementDialog({
       if (resp?.error) {
         setError(resp.error);
       } else {
+        setGroupDetailsById((prev) => {
+          const next = { ...prev };
+          delete next[activeGroupId!];
+          return next;
+        });
         await refresh();
       }
     }

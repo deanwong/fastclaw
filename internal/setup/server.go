@@ -356,6 +356,8 @@ func (s *Server) Run(ctx context.Context) error {
 	// Agents
 	mux.HandleFunc("GET /api/agents", auth(s.handleListAgents))
 	mux.HandleFunc("POST /api/agents", auth(s.handleCreateAgent))
+	mux.HandleFunc("GET /api/agents/shared/public", auth(s.handleListPublicSharedAgents))
+	mux.HandleFunc("GET /api/agents/shared/restricted", auth(s.handleListRestrictedSharedAgents))
 	mux.HandleFunc("GET /api/agents/{id}", auth(s.handleGetAgent))
 	mux.HandleFunc("PUT /api/agents/{id}", auth(s.handleUpdateAgent))
 	mux.HandleFunc("GET /api/agents/{id}/acl", auth(s.handleGetAgentACL))

@@ -76,6 +76,8 @@ type Store interface {
 
 	// --- Agents (atomic; agents.id is globally unique) ---
 	ListAgents(ctx context.Context, ownerUserID string) ([]AgentRecord, error)
+	ListPublicSharedAgents(ctx context.Context, query SharedAgentsQuery) ([]AgentRecord, bool, error)
+	ListRestrictedSharedAgents(ctx context.Context, query SharedAgentsQuery) ([]AgentRecord, bool, error)
 	GetAgent(ctx context.Context, agentID string) (*AgentRecord, error)
 	SaveAgent(ctx context.Context, agent *AgentRecord) error
 	DeleteAgent(ctx context.Context, agentID string) error
@@ -419,6 +421,12 @@ type AgentRecord struct {
 	SourceID   string                 `json:"sourceId,omitempty"`
 	CreatedAt  time.Time              `json:"createdAt"`
 	UpdatedAt  time.Time              `json:"updatedAt"`
+}
+
+type SharedAgentsQuery struct {
+	UserID string
+	Limit  int
+	Offset int
 }
 
 const (
