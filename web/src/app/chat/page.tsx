@@ -3,7 +3,7 @@
 import { useEffect, useState, useRef, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { getStatus, getChatHistory, getChatSessions, sendChatStream, stopChat, type AgentInfo, type ChatHistoryMessage, type ChatStreamEvent, type ToolResultMetadata } from "@/lib/api";
+import { getAgents, getChatHistory, getChatSessions, sendChatStream, stopChat, type AgentDetail, type ChatHistoryMessage, type ChatStreamEvent, type ToolResultMetadata } from "@/lib/api";
 import { useAgentName } from "@/hooks/use-agent-name";
 import { copyText } from "@/lib/utils";
 import { shouldShowTerminationNotice, terminationDescription, terminationMetadataFromEventData, terminationNoticeTone, terminationTitle } from "@/lib/turn-termination";
@@ -97,7 +97,7 @@ function applyTerminationMetadataToMessages(prev: ChatMessage[], meta: ToolResul
 
 export default function ChatPage() {
   const { t } = useLocale();
-  const [agents, setAgents] = useState<AgentInfo[]>([]);
+  const [agents, setAgents] = useState<AgentDetail[]>([]);
   const [selectedAgent, setSelectedAgent] = useState<string>("");
   const [sessionId, setSessionId] = useState<string>(() => generateSessionId());
   const [sessions, setSessions] = useState<ChatSession[]>([]);
@@ -111,13 +111,15 @@ export default function ChatPage() {
   const abortRef = useRef<AbortController | null>(null);
   const stopInFlightRef = useRef(false);
 
-  // Load agents on mount
+  // Load agents on mount. Keep this in sync with the sidebar source:
+  // /api/status exposes active in-memory agents, while /api/agents is the
+  // persisted agent list users configure in the sidebar/settings surfaces.
   useEffect(() => {
-    getStatus()
-      .then((status) => {
-        if (status.agents?.length > 0) {
-          setAgents(status.agents);
-          setSelectedAgent(status.agents[0].id);
+    getAgents()
+      .then((list) => {
+        if (list.length > 0) {
+          setAgents(list);
+          setSelectedAgent(list[0].id);
         }
       })
       .catch(() => {});

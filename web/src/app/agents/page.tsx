@@ -56,6 +56,7 @@ import {
   type ProviderRow,
 } from "@/lib/api";
 import { absoluteAppURL, apiURL, appPath } from "@/lib/base-path";
+import { buildProviderModelOptions } from "@/lib/provider-presets";
 import { copyText } from "@/lib/utils";
 import { useLocale } from "@/i18n";
 import {
@@ -77,6 +78,7 @@ interface OtherAgent {
 }
 
 type AgentVisibility = "private" | "restricted" | "public";
+type CreateModelOption = { id: string; name: string };
 
 function AgentAvatar({
   agent,
@@ -140,7 +142,7 @@ export default function AgentsPage() {
   const [newAvatar, setNewAvatar] = useState<File | null>(null);
   const [newAvatarPreview, setNewAvatarPreview] = useState<string | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
-  const [availableModels, setAvailableModels] = useState<{id: string, name: string}[]>([]);
+  const [availableModels, setAvailableModels] = useState<CreateModelOption[]>([]);
   const [selectedModel, setSelectedModel] = useState<string>("");
   const createAvatarInput = useRef<HTMLInputElement>(null);
 
@@ -339,18 +341,10 @@ export default function AgentsPage() {
     const userRows = Array.isArray(userRes?.providers) ? userRes.providers : [];
     const providers = [...sysRows, ...userRows] as ProviderRow[];
     
-    let modelOpts: {id: string, name: string}[] = [];
-    providers.forEach(p => {
-      if (p.models && Array.isArray(p.models)) {
-        p.models.forEach(m => {
-          const mObj = m as any;
-          modelOpts.push({
-            id: mObj.id || mObj.name,
-            name: mObj.name || mObj.id
-          });
-        });
-      }
-    });
+    const modelOpts: CreateModelOption[] = buildProviderModelOptions(providers).map((opt) => ({
+      id: opt.value,
+      name: opt.label,
+    }));
 
     if (modelOpts.length === 0) {
       setCreateError("NO_MODELS");

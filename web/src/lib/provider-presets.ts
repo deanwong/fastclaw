@@ -1,4 +1,4 @@
-import type { ConfigResponse } from "@/api/config";
+import type { ConfigResponse, ModelEntry } from "@/api/config";
 
 export interface ProviderPreset {
   apiBase: string;
@@ -98,6 +98,36 @@ export function vendorDisplayName(vendorId: string, fallback?: string): string {
 
 export function defaultProfileDisplayName(vendorId: string, fallback?: string): string {
   return vendorDisplayName(vendorId, fallback);
+}
+
+export interface ProviderModelOptionSource {
+  name: string;
+  displayName: string;
+  vendorId: string;
+  vendorDisplayName?: string;
+  models?: ModelEntry[];
+}
+
+export function buildProviderModelOptions(
+  providers: ProviderModelOptionSource[],
+): Array<{ value: string; label: string }> {
+  const seen = new Set<string>();
+  const out: Array<{ value: string; label: string }> = [];
+  for (const provider of providers) {
+    for (const model of provider.models || []) {
+      const modelId = model.id?.trim();
+      if (!modelId) continue;
+      const value = `${provider.name}/${modelId}`;
+      if (seen.has(value)) continue;
+      seen.add(value);
+      const vendorLabel =
+        provider.vendorDisplayName || vendorDisplayName(provider.vendorId, provider.vendorId);
+      const profileLabel = provider.displayName || provider.name;
+      const modelLabel = model.name || modelId;
+      out.push({ value, label: `${vendorLabel} / ${profileLabel} / ${modelLabel}` });
+    }
+  }
+  return out;
 }
 
 export function applyMaaSPreset(meta?: NonNullable<ConfigResponse["meta"]>["maasProvider"]): string {
