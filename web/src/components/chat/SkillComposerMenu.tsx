@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import type React from "react";
+import React, { useLayoutEffect, useRef, useState } from "react";
 import {
   Check,
   ChevronRight,
@@ -56,6 +56,25 @@ export function SkillComposerMenu({
   onManageSkills?: () => void;
 }) {
   const { t } = useLocale();
+  // The menu pops up above the composer (bottom-full), so a long skill list
+  // can overflow past the top of the viewport. Cap the scrollable list to the
+  // room available above it (its bottom edge is anchored, so measuring it is
+  // stable) and re-measure on resize.
+  const listRef = useRef<HTMLDivElement>(null);
+  const [listMaxHeight, setListMaxHeight] = useState(360);
+  useLayoutEffect(() => {
+    const measure = () => {
+      const el = listRef.current;
+      if (!el) return;
+      const bottom = el.getBoundingClientRect().bottom;
+      // Leave an 8px gap above the viewport top.
+      const available = Math.max(96, bottom - 8);
+      setListMaxHeight(Math.min(360, available));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, []);
   const selected = new Set(selectedSkills.map((skill) => skill.name));
   const q = query.trim().toLowerCase();
   const visibleSkills = skills
@@ -101,7 +120,11 @@ export function SkillComposerMenu({
           />
         </div>
 
-        <div className="max-h-[360px] overflow-y-auto p-1">
+        <div
+          ref={listRef}
+          className="overflow-y-auto p-1"
+          style={{ maxHeight: listMaxHeight }}
+        >
           {visibleSkills.length === 0 ? (
             <div className="px-3 py-8 text-center text-sm text-muted-foreground">
               {t("chat.skillComposer.noMatchingSkills")}
