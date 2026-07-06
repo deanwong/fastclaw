@@ -88,8 +88,9 @@ type ToolDef struct {
 
 // ToolExecuteParams is sent with tool.execute.
 type ToolExecuteParams struct {
-	Name string                 `json:"name"`
-	Args map[string]interface{} `json:"args"`
+	Name    string                 `json:"name"`
+	Args    map[string]interface{} `json:"args"`
+	Context map[string]string      `json:"context,omitempty"`
 }
 
 // ToolExecuteResult is returned from tool.execute.

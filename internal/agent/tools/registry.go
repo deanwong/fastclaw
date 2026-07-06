@@ -623,6 +623,28 @@ type ToolInfo struct {
 	Source string `json:"source"`
 }
 
+type invocationContextKey struct{}
+
+// InvocationContext carries the active turn identity into tool callbacks.
+// Plugin tools use it to avoid asking the model to reconstruct IDs that
+// FastClaw already knows, such as the current chat/session scope.
+type InvocationContext struct {
+	AgentName string `json:"agentName,omitempty"`
+	UserID    string `json:"userId,omitempty"`
+	Channel   string `json:"channel,omitempty"`
+	AccountID string `json:"accountId,omitempty"`
+	ChatID    string `json:"chatId,omitempty"`
+}
+
+func WithInvocationContext(ctx context.Context, tc InvocationContext) context.Context {
+	return context.WithValue(ctx, invocationContextKey{}, tc)
+}
+
+func InvocationContextFromContext(ctx context.Context) (InvocationContext, bool) {
+	tc, ok := ctx.Value(invocationContextKey{}).(InvocationContext)
+	return tc, ok
+}
+
 func toolSourceName(s ToolSource) string {
 	switch s {
 	case SourceBuiltin:

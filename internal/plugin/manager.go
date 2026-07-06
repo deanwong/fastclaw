@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fastclaw-ai/fastclaw/internal/agent/tools"
 	"github.com/fastclaw-ai/fastclaw/internal/bus"
 )
 
@@ -282,6 +283,15 @@ func (m *Manager) ExecuteTool(ctx context.Context, pluginID, toolName string, ar
 	}
 
 	params := ToolExecuteParams{Name: toolName, Args: args}
+	if tc, ok := tools.InvocationContextFromContext(ctx); ok {
+		params.Context = map[string]string{
+			"agentName": tc.AgentName,
+			"userId":    tc.UserID,
+			"channel":   tc.Channel,
+			"accountId": tc.AccountID,
+			"chatId":    tc.ChatID,
+		}
+	}
 	result, err := inst.Process.Call(ctx, MethodToolExecute, params)
 	if err != nil {
 		return "", err

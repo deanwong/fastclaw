@@ -19,6 +19,7 @@ FROM golang:1.25-alpine AS go-builder
 RUN apk add --no-cache git
 WORKDIR /src
 COPY go.mod go.sum ./
+COPY deps/ deps/
 RUN go mod download
 COPY . .
 # Embed the built web UI
@@ -42,18 +43,26 @@ RUN CGO_ENABLED=0 go build \
 
 # --- Stage 3: Runtime ---
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates tzdata
+RUN apk add --no-cache ca-certificates tzdata python3
 COPY --from=go-builder /fastclaw /usr/local/bin/fastclaw
 
 # Default data directory. Override at runtime with FASTCLAW_HOME, but the
 # default value here lets `docker run fastclaw/fastclaw` work with no env.
 ENV FASTCLAW_HOME=/data/.fastclaw \
-    HOME=/data
-RUN mkdir -p /data/.fastclaw /data/.fastclaw/skills
+    HOME=/data \
+    FASTCLAW_PLUGINS_DIR=/opt/fastclaw/plugins \
+    FASTCLAW_PLUGINS_FILE=/etc/fastclaw/plugins.json \
+    COGNEE_BASE_URL=http://host.docker.internal:8000 \
+    COGNEE_DATASET_PREFIX=gru_
+RUN mkdir -p /data/.fastclaw /data/.fastclaw/skills /opt/fastclaw/plugins /etc/fastclaw
 VOLUME /data/.fastclaw
 
 # Bundle built-in skills
 COPY skills/ /data/.fastclaw/skills/
+
+# Bundle native plugins and their default enablement config.
+COPY plugins/cognee/ /opt/fastclaw/plugins/cognee/
+COPY deploy/docker/plugins.json /etc/fastclaw/plugins.json
 
 EXPOSE 18953
 ENTRYPOINT ["fastclaw"]

@@ -43,7 +43,9 @@ func RegisterPluginTools(ctx context.Context, mgr *Manager, pluginID string, reg
 			registry.RegisterFrom(toolName, desc, params, fn, tools.SourcePlugin)
 			slog.Info("plugin: overriding built-in tool", "plugin", pluginID, "tool", toolName)
 		} else {
-			qualifiedName := pluginID + "." + toolName
+			// OpenAI-compatible tool names must match ^[a-zA-Z0-9_-]+$.
+			// Use an underscore namespace instead of "plugin.tool".
+			qualifiedName := pluginID + "_" + toolName
 			registry.RegisterFrom(qualifiedName, desc, params, fn, tools.SourcePlugin)
 			slog.Info("plugin: registered tool", "plugin", pluginID, "tool", qualifiedName)
 		}

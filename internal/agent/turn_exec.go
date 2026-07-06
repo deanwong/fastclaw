@@ -1074,6 +1074,13 @@ func (r turnRunner) streamFinalResponse(ctx context.Context, inboundMsg bus.Inbo
 
 func (r turnRunner) executeTools(ctx context.Context, msg bus.InboundMessage, sess *session.Session, turnState *tools.TurnState, state *turnRunState, calls []provider.ToolCall, messages *[]provider.Message) {
 	a := r.agent
+	ctx = tools.WithInvocationContext(ctx, tools.InvocationContext{
+		AgentName: a.name,
+		UserID:    a.ownerUserID,
+		Channel:   msg.Channel,
+		AccountID: msg.AccountID,
+		ChatID:    msg.ChatID,
+	})
 	toolStartByID := make(map[string]time.Time, len(calls))
 	for _, tc := range calls {
 		toolStart := time.Now()

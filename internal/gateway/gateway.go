@@ -852,6 +852,27 @@ func readSystemPlugins(st store.Store) config.PluginsCfg {
 	if st != nil {
 		_ = scope.SettingInto(context.Background(), st, NSPlugins, "", "", &out)
 	}
+	if path := strings.TrimSpace(os.Getenv("FASTCLAW_PLUGINS_FILE")); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			slog.Warn("read FASTCLAW_PLUGINS_FILE failed; using stored plugins config", "path", path, "error", err)
+		} else {
+			var fileCfg config.PluginsCfg
+			if err := json.Unmarshal(data, &fileCfg); err != nil {
+				slog.Warn("invalid FASTCLAW_PLUGINS_FILE; using stored plugins config", "path", path, "error", err)
+			} else {
+				out = fileCfg
+			}
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("FASTCLAW_PLUGINS_JSON")); raw != "" {
+		var envCfg config.PluginsCfg
+		if err := json.Unmarshal([]byte(raw), &envCfg); err != nil {
+			slog.Warn("invalid FASTCLAW_PLUGINS_JSON; using stored plugins config", "error", err)
+		} else {
+			out = envCfg
+		}
+	}
 	return out
 }
 

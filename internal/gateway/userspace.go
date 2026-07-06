@@ -801,12 +801,13 @@ func loadUserSpace(ctx context.Context, userID string, mb *bus.MessageBus, st st
 
 	pool := attachSandboxToAgents(systemSandboxPool, userID, resolved, agentMgr)
 
-	// Wire hook plugins onto each agent's HookRegistry. Per-agent
+	// Wire plugin tools and hooks onto each agent. Per-agent
 	// enable comes from the configs row at (scope=agent, agent_id=X,
 	// name=plugins.enabled) — falling back to the plugin manifest's
 	// boot-time enabled state when there's no per-agent override.
 	if pluginMgr != nil {
 		for _, ag := range agentMgr.All() {
+			registerToolPluginsForAgent(ctx, pluginMgr, st, ag)
 			registerHookPluginsForAgent(ctx, pluginMgr, st, ag)
 		}
 	}
@@ -821,6 +822,30 @@ func loadUserSpace(ctx context.Context, userID string, mb *bus.MessageBus, st st
 		SandboxPool: pool,
 		PluginMgr:   pluginMgr,
 	}, nil
+}
+
+// registerToolPluginsForAgent attaches native plugin tools to the agent's
+// registry when the same per-agent plugin opt-in used by hooks is enabled.
+func registerToolPluginsForAgent(ctx context.Context, pluginMgr *plugin.Manager, st store.Store, ag *agent.Agent) {
+	overrides := readAgentScopePluginsEnabled(ctx, st, ag.Name())
+	if len(overrides) == 0 {
+		return
+	}
+	for _, inst := range pluginMgr.ToolPlugins() {
+		id := inst.Manifest.ID
+		if !overrides[id] {
+			continue
+		}
+		if inst.Process == nil || !inst.Process.IsRunning() {
+			logx.Warn(ctx, "plugin: agent opted in but tool plugin not running",
+				"plugin", id, "agent", ag.Name())
+			continue
+		}
+		if err := plugin.RegisterPluginTools(ctx, pluginMgr, id, ag.ToolRegistry()); err != nil {
+			logx.Warn(ctx, "plugin: tool register failed",
+				"plugin", id, "agent", ag.Name(), "error", err)
+		}
+	}
 }
 
 // registerHookPluginsForAgent walks every running hook-type plugin

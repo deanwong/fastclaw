@@ -1,0 +1,12 @@
+{
+  "enabled": true,
+  "entries": {
+    "cognee": {
+      "enabled": false,
+      "config": {
+        "topK": 3,
+        "minScore": 0.3
+      }
+    }
+  }
+}

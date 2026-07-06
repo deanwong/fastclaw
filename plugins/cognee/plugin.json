@@ -1,0 +1,88 @@
+{
+  "id": "cognee",
+  "name": "Cognee Memory",
+  "version": "0.1.0",
+  "type": "hook",
+  "description": "FastClaw native Cognee memory plugin: recalls relevant memories before model calls and stores completed turns in a local Cognee service.",
+  "command": "python3 plugin.py",
+  "capabilities": ["hook", "tool"],
+  "config": {
+    "baseUrl": {
+      "type": "string",
+      "default": "http://localhost:8000"
+    },
+    "apiKey": {
+      "type": "string",
+      "sensitive": true
+    },
+    "username": {
+      "type": "string",
+      "default": "default_user@example.com"
+    },
+    "password": {
+      "type": "string",
+      "sensitive": true,
+      "default": "default_password"
+    },
+    "datasetName": {
+      "type": "string",
+      "default": "fastclaw"
+    },
+    "searchType": {
+      "type": "string",
+      "default": "GRAPH_COMPLETION"
+    },
+    "topK": {
+      "type": "number",
+      "default": "3"
+    },
+    "minScore": {
+      "type": "number",
+      "default": "0.3"
+    },
+    "autoRecall": {
+      "type": "boolean",
+      "default": "true"
+    },
+    "autoRemember": {
+      "type": "boolean",
+      "default": "true"
+    },
+    "memoryWriteMode": {
+      "type": "string",
+      "default": "session_entry"
+    },
+    "recallScope": {
+      "type": "string",
+      "default": "auto"
+    },
+    "captureToolTrace": {
+      "type": "boolean",
+      "default": "true"
+    },
+    "fallbackToPermanentRemember": {
+      "type": "boolean",
+      "default": "false"
+    },
+    "requestTimeoutSec": {
+      "type": "number",
+      "default": "10"
+    },
+    "ingestionTimeoutSec": {
+      "type": "number",
+      "default": "60"
+    },
+    "recallWarmup": {
+      "type": "boolean",
+      "default": "true"
+    },
+    "warmupDatasetNames": {
+      "type": "string",
+      "default": ""
+    },
+    "warmupTimeoutSec": {
+      "type": "number",
+      "default": "20"
+    }
+  }
+}

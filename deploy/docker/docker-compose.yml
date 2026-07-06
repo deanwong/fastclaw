@@ -23,6 +23,10 @@ services:
     restart: unless-stopped
     ports:
       - "${FASTCLAW_PORT:-18953}:18953"
+    extra_hosts:
+      # Let the container reach services running on the Docker host
+      # (for example a locally deployed Cognee API on port 8000).
+      - "host.docker.internal:host-gateway"
     volumes:
       - fastclaw-data:/data/.fastclaw
     environment:
@@ -41,6 +45,10 @@ services:
       FASTCLAW_STORAGE_TYPE: postgres
       FASTCLAW_STORAGE_DSN: "postgres://fastclaw:${POSTGRES_PASSWORD:-fastclaw-secret}@postgres:5432/fastclaw?sslmode=disable"
       FASTCLAW_STORAGE_AUTO_MIGRATE: "true"
+      FASTCLAW_PLUGINS_DIR: "/opt/fastclaw/plugins"
+      FASTCLAW_PLUGINS_FILE: "/etc/fastclaw/plugins.json"
+      COGNEE_BASE_URL: "http://host.docker.internal:8000"
+      COGNEE_DATASET_PREFIX: "gru_"
       # Sandbox (optional; uncomment to enable)
       # FASTCLAW_SANDBOX_ENABLED: "true"
       # FASTCLAW_SANDBOX_BACKEND: docker
