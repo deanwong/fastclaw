@@ -31,6 +31,10 @@ function SharedAgentAvatar({ agent }: { agent: AgentDetail }) {
   );
 }
 
+function ownerLabel(agent: AgentDetail) {
+  return agent.ownerDisplayName || agent.ownerUsername || agent.userId || "";
+}
+
 export function SharedAgentsSection({
   title,
   description,
@@ -51,7 +55,6 @@ export function SharedAgentsSection({
 
   useEffect(() => {
     let aborted = false;
-    setLoading(true);
     load(offset, PAGE_SIZE)
       .then((page) => {
         if (aborted) return;
@@ -85,7 +88,10 @@ export function SharedAgentsSection({
             variant="outline"
             size="icon-sm"
             disabled={offset === 0 || loading}
-            onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_SIZE))}
+            onClick={() => {
+              setLoading(true);
+              setOffset((prev) => Math.max(0, prev - PAGE_SIZE));
+            }}
             aria-label="Previous page"
           >
             <ChevronLeft className="size-4" />
@@ -95,7 +101,10 @@ export function SharedAgentsSection({
             variant="outline"
             size="icon-sm"
             disabled={!hasMore || loading}
-            onClick={() => setOffset((prev) => prev + PAGE_SIZE)}
+            onClick={() => {
+              setLoading(true);
+              setOffset((prev) => prev + PAGE_SIZE);
+            }}
             aria-label="Next page"
           >
             <ChevronRight className="size-4" />
@@ -140,7 +149,7 @@ export function SharedAgentsSection({
               )}
               <div className="mt-auto border-t border-border pt-3">
                 <p className="truncate text-xs text-muted-foreground">
-                  {agent.userId}
+                  {ownerLabel(agent)}
                 </p>
               </div>
             </div>

@@ -78,6 +78,7 @@ export const en = {
   nav: {
     overview: "Overview",
     agents: "Agents",
+    platformAssistant: "Platform Assistant",
     groups: "Groups",
     models: "Models",
     skills: "Skills",
@@ -620,6 +621,17 @@ export const en = {
       "will stop working immediately. A new token will be issued and shown once.",
   },
   admin: {
+    platformAssistant: {
+      title: "Platform Assistant",
+      subtitle: "Manage the fixed shared agent agt_platform_skillrun.",
+      notInitialized: "Platform assistant is not initialized",
+      notInitializedDesc:
+        "Create the fixed platform assistant agent first, then choose whether it is private, restricted, or public.",
+      initialize: "Initialize platform assistant",
+      openChat: "Open chat",
+      loadFailed: "Failed to load platform assistant",
+      saveFailed: "Failed to save platform assistant",
+    },
     users: {
       title: "Users",
       subtitle:

@@ -333,6 +333,9 @@ func (s *Server) Run(ctx context.Context) error {
 	mux.HandleFunc("PUT /api/admin/workspace-usage/users/{userId}/quota", admin(s.handlePutWorkspaceUsageUserQuota))
 	mux.HandleFunc("POST /api/admin/workspace-usage/users/{userId}/sessions/archive", admin(s.handleArchiveWorkspaceUsageUserSession))
 	mux.HandleFunc("GET /api/admin/workspace-usage/agents/{agentId}/sessions", admin(s.handleListWorkspaceUsageAgentSessions))
+	mux.HandleFunc("GET /api/admin/agents/platform-assistant", admin(s.handleGetPlatformAssistant))
+	mux.HandleFunc("POST /api/admin/agents/platform-assistant/ensure", admin(s.handleEnsurePlatformAssistant))
+	mux.HandleFunc("PATCH /api/admin/agents/platform-assistant", admin(s.handlePatchPlatformAssistant))
 
 	// Per-user config (system_settings + scoped providers/channels).
 	mux.HandleFunc("GET /api/config", auth(s.handleGetConfig))

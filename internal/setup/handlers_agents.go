@@ -300,10 +300,29 @@ func (s *Server) handleListSharedAgents(w http.ResponseWriter, r *http.Request, 
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	ownerByID := map[string]store.UserRecord{}
+	ownerIDs := make([]string, 0, len(agents))
+	seenOwner := map[string]bool{}
+	for _, ar := range agents {
+		if ar.UserID != "" && !seenOwner[ar.UserID] {
+			seenOwner[ar.UserID] = true
+			ownerIDs = append(ownerIDs, ar.UserID)
+		}
+	}
+	if len(ownerIDs) > 0 {
+		users, err := s.dataStore.ListUsersByIDs(r.Context(), ownerIDs)
+		if err != nil {
+			jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		for _, user := range users {
+			ownerByID[user.ID] = user
+		}
+	}
 	out := make([]map[string]any, 0, len(agents))
 	for _, ar := range agents {
 		desc, _ := ar.Config["description"].(string)
-		out = append(out, map[string]any{
+		entry := map[string]any{
 			"id":          ar.ID,
 			"name":        ar.Name,
 			"description": desc,
@@ -315,7 +334,15 @@ func (s *Server) handleListSharedAgents(w http.ResponseWriter, r *http.Request, 
 			"role":        "viewer",
 			"visibility":  ar.Visibility,
 			"isPublic":    ar.IsPublic,
-		})
+		}
+		if owner, ok := ownerByID[ar.UserID]; ok {
+			entry["ownerUsername"] = owner.Username
+			entry["ownerEmail"] = owner.Email
+			if owner.DisplayName != "" {
+				entry["ownerDisplayName"] = owner.DisplayName
+			}
+		}
+		out = append(out, entry)
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{
 		"agents":  out,
@@ -779,6 +806,10 @@ func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rec := s.requireAgentOwner(w, r, id)
 	if rec == nil {
+		return
+	}
+	if isMarkedPlatformAssistant(r, s.dataStore, rec.ID) {
+		jsonResponse(w, http.StatusConflict, map[string]any{"error": "platform assistant cannot be deleted; set visibility to private instead"})
 		return
 	}
 	if err := s.dataStore.DeleteAgent(r.Context(), id); err != nil {

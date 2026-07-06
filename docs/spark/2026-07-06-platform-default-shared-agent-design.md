@@ -9,7 +9,7 @@ Provide one admin-managed platform default shared agent with a stable ID across
 SIT and PRD:
 
 ```text
-agt_platform_assistant
+agt_platform_skillrun
 ```
 
 The admin should be able to enable and manage sharing through the UI, including
@@ -48,7 +48,7 @@ The product path is:
 
 1. A super admin opens the Admin UI platform assistant page.
 2. The UI calls an admin-only ensure endpoint.
-3. The backend creates or returns `agt_platform_assistant`.
+3. The backend creates or returns `agt_platform_skillrun`.
 4. The admin configures `visibility = public` or `visibility = restricted`.
 5. Restricted sharing uses the existing ACL/group UI and APIs.
 
@@ -59,7 +59,7 @@ The backend, not the frontend, owns the fixed ID invariant.
 The agent row remains a normal agent row:
 
 ```text
-agents.id = "agt_platform_assistant"
+agents.id = "agt_platform_skillrun"
 agents.user_id = <platform owner user id>
 agents.name = "Platform Assistant"
 agents.visibility = "private" | "restricted" | "public"
@@ -75,7 +75,7 @@ scope_id = ""
 name = "agents.platformDefault"
 enabled = true
 data = {
-  "agentId": "agt_platform_assistant",
+  "agentId": "agt_platform_skillrun",
   "createdBy": "<admin user id>",
   "updatedAt": "<RFC3339 timestamp>"
 }
@@ -108,7 +108,7 @@ Response when present:
 ```json
 {
   "agent": {
-    "id": "agt_platform_assistant",
+    "id": "agt_platform_skillrun",
     "name": "Platform Assistant",
     "description": "",
     "visibility": "restricted",
@@ -156,15 +156,15 @@ Rules:
 Flow:
 
 1. Load `agents.platformDefault`.
-2. If the marker exists and `agentId != "agt_platform_assistant"`, return
+2. If the marker exists and `agentId != "agt_platform_skillrun"`, return
    `409`.
-3. If the marker points to `agt_platform_assistant`, load and return that agent.
-4. If the marker points to `agt_platform_assistant` but the agent is missing,
+3. If the marker points to `agt_platform_skillrun`, load and return that agent.
+4. If the marker points to `agt_platform_skillrun` but the agent is missing,
    return `409`; do not silently recreate a deleted fixed slot.
-5. If no marker exists, check whether `agt_platform_assistant` exists.
+5. If no marker exists, check whether `agt_platform_skillrun` exists.
 6. If the agent already exists without the marker, return `409`; do not assume
    the row is safe to adopt automatically.
-7. Otherwise create `agt_platform_assistant` and write the marker.
+7. Otherwise create `agt_platform_skillrun` and write the marker.
 8. Invalidate relevant user/agent runtime caches.
 9. Return the agent and `created = true`.
 
@@ -173,7 +173,7 @@ Response when created:
 ```json
 {
   "agent": {
-    "id": "agt_platform_assistant",
+    "id": "agt_platform_skillrun",
     "name": "Platform Assistant",
     "visibility": "private",
     "isPublic": false
@@ -187,7 +187,7 @@ Response when existing:
 ```json
 {
   "agent": {
-    "id": "agt_platform_assistant",
+    "id": "agt_platform_skillrun",
     "name": "Platform Assistant",
     "visibility": "public",
     "isPublic": true
@@ -224,7 +224,7 @@ Rules:
 
 - The endpoint always resolves the agent by the fixed ID.
 - It must reject requests if `agents.platformDefault.agentId` is not
-  `agt_platform_assistant`.
+  `agt_platform_skillrun`.
 - `visibility = public` clears ACL requirements for read access but does not
   need to delete ACL rows.
 - `visibility = restricted` requires normal ACL validation.
@@ -254,7 +254,7 @@ flow succeeds.
 
 Only `super_admin` may:
 
-- initialize `agt_platform_assistant`;
+- initialize `agt_platform_skillrun`;
 - update its platform-default marker;
 - change its sharing visibility through the platform assistant admin endpoint;
 - manage ACLs for the platform assistant from this admin flow.
@@ -267,7 +267,7 @@ Users consume access through the existing shared-agent behavior:
 
 ## Delete And Reset
 
-Normal delete should reject deletion of `agt_platform_assistant` while the
+Normal delete should reject deletion of `agt_platform_skillrun` while the
 system marker points to it.
 
 The supported way to disable the feature is:
@@ -285,9 +285,9 @@ that part of the first product UI.
 The following values must be identical in SIT and PRD:
 
 ```text
-agent_id = agt_platform_assistant
+agent_id = agt_platform_skillrun
 system marker = agents.platformDefault
-chat URL = /agents/agt_platform_assistant/chat/
+chat URL = /agents/agt_platform_skillrun/chat/
 ```
 
 The following may differ by environment:
@@ -319,7 +319,7 @@ without leaking unrelated user data.
 
 Backend tests:
 
-- ensure creates `agt_platform_assistant` and writes `agents.platformDefault`;
+- ensure creates `agt_platform_skillrun` and writes `agents.platformDefault`;
 - repeated ensure is idempotent;
 - non-admin ensure returns `403`;
 - marker pointing to another ID returns `409`;
@@ -342,7 +342,7 @@ Frontend checks:
 - Prefer a backend constant for the fixed ID:
 
 ```go
-const PlatformAssistantAgentID = "agt_platform_assistant"
+const PlatformAssistantAgentID = "agt_platform_skillrun"
 ```
 
 - If a deploy wants to override the ID later, that should be a deliberate

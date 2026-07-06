@@ -24,3 +24,4 @@ export * from "@/api/plugin";
 export * from "@/api/channel";
 export * from "@/api/workspace";
 export * from "@/api/usage";
+export * from "@/api/platform-assistant";

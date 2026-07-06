@@ -80,6 +80,7 @@ export const zhCN: Messages = {
   nav: {
     overview: "概览",
     agents: "智能体",
+    platformAssistant: "平台助手",
     groups: "分组",
     models: "模型",
     skills: "技能",
@@ -591,6 +592,17 @@ export const zhCN: Messages = {
     rotateKeyDesc: "将立即失效，并签发新令牌（仅显示一次）。",
   },
   admin: {
+    platformAssistant: {
+      title: "平台助手",
+      subtitle: "管理固定共享智能体 agt_platform_skillrun。",
+      notInitialized: "平台助手尚未初始化",
+      notInitializedDesc:
+        "先创建固定的平台助手智能体，然后选择私有、受限或公开访问范围。",
+      initialize: "初始化平台助手",
+      openChat: "打开对话",
+      loadFailed: "加载平台助手失败",
+      saveFailed: "保存平台助手失败",
+    },
     users: {
       title: "用户",
       subtitle: "管理平台成员。每位用户拥有独立的智能体、会话和密钥。",

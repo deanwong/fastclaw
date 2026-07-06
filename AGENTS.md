@@ -20,6 +20,7 @@ Use these instructions whenever you are developing this repository.
 - When adding new configuration, reference the scope hierarchy and override mechanism: agent scope > user scope > system scope.
 - Treat the system as production-grade: always consider data scale. Lists must be paginated, batch processing must be chunked, and avoid loading large data sets into memory at once.
 - Keep the codebase and documentation brand-neutral; avoid product-specific names such as "FastClaw" in code, comments, configuration, or user-facing strings unless required by an external constraint.
+- Consider internationalization (i18n) for the presentation layer during both design and coding; user-facing text, layouts, and formatting should be i18n-ready from the start.
 
 ## When adding env vars
 

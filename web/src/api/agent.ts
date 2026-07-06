@@ -11,6 +11,9 @@ export interface AgentDetail {
   description?: string;
   avatarUrl?: string;
   userId?: string;
+  ownerUsername?: string;
+  ownerEmail?: string;
+  ownerDisplayName?: string;
   role?: "owner" | "viewer";
   isPublic?: boolean;
   visibility?: "private" | "restricted" | "public";

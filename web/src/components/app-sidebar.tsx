@@ -163,6 +163,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [settingsUserOnly, setSettingsUserOnly] = React.useState(false);
   const ADMIN_USER_GROUP: NavItem[] = [
+    { title: t("nav.platformAssistant"), url: "/admin/platform-assistant/", icon: BotIcon },
     { title: t("nav.groups"), url: "/admin/groups/", icon: UsersRoundIcon },
     { title: t("nav.users"), url: "/admin/users/", icon: UsersIcon },
     { title: t("nav.chats"), url: "/admin/chats/", icon: MessagesSquareIcon },

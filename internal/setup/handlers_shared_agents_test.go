@@ -14,6 +14,14 @@ import (
 func TestSharedAgentsHandlers(t *testing.T) {
 	ctx := context.Background()
 	s, resolver, _, owner := newAuthTestServer(t, ctx)
+	ownerRec, err := s.dataStore.GetUser(ctx, owner.ID)
+	if err != nil {
+		t.Fatalf("GetUser owner: %v", err)
+	}
+	ownerRec.DisplayName = "Shared Owner"
+	if err := s.dataStore.UpdateUser(ctx, ownerRec); err != nil {
+		t.Fatalf("UpdateUser owner: %v", err)
+	}
 	viewer := createAuthTestUser(t, ctx, s.accounts, "shared-viewer", "user")
 
 	publicAgent := &store.AgentRecord{
@@ -62,6 +70,7 @@ func TestSharedAgentsHandlers(t *testing.T) {
 			Name        string `json:"name"`
 			Description string `json:"description"`
 			UserID      string `json:"userId"`
+			OwnerName   string `json:"ownerDisplayName"`
 			Role        string `json:"role"`
 			Visibility  string `json:"visibility"`
 			IsPublic    bool   `json:"isPublic"`
@@ -84,6 +93,9 @@ func TestSharedAgentsHandlers(t *testing.T) {
 	}
 	if publicResp.Agents[0].Description != "public desc" {
 		t.Fatalf("public description = %q, want public desc", publicResp.Agents[0].Description)
+	}
+	if publicResp.Agents[0].OwnerName != "Shared Owner" {
+		t.Fatalf("public ownerDisplayName = %q, want Shared Owner", publicResp.Agents[0].OwnerName)
 	}
 	if publicResp.Limit != 1 || publicResp.Offset != 0 {
 		t.Fatalf("public paging = limit %d offset %d, want 1/0", publicResp.Limit, publicResp.Offset)
