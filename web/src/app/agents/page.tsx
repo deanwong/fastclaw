@@ -203,12 +203,11 @@ export default function AgentsPage() {
     const aclGroupIds = acl.acl
       .filter((item) => item.principalType === "group")
       .map((item) => item.principalId);
+    const aclUserIds = acl.acl
+      .filter((item) => item.principalType === "user")
+      .map((item) => item.principalId);
     setEditACLGroups(aclGroupIds);
-    setEditACLUsers(
-      acl.acl
-        .filter((item) => item.principalType === "user")
-        .map((item) => item.principalId),
-    );
+    setEditACLUsers(aclUserIds);
     if (aclGroupIds.length > 0) {
       const matched = await Promise.all(
         aclGroupIds.map(async (groupId) => {
@@ -219,6 +218,18 @@ export default function AgentsPage() {
       setSelectedGroupsById((prev) => ({
         ...prev,
         ...Object.fromEntries(matched.filter((group): group is GroupOption => !!group).map((group) => [group.id, group])),
+      }));
+    }
+    if (aclUserIds.length > 0) {
+      const matched = await Promise.all(
+        aclUserIds.map(async (userId) => {
+          const rows = await searchUsers(userId).catch(() => [] as UserSummary[]);
+          return rows.find((user) => user.id === userId) || null;
+        }),
+      );
+      setKnownUsersById((prev) => ({
+        ...prev,
+        ...Object.fromEntries(matched.filter((user): user is UserSummary => !!user).map((user) => [user.id, user])),
       }));
     }
   };
