@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,11 +45,137 @@ type Manifest struct {
 	Version      string                       `json:"version"`
 	Description  string                       `json:"description"`
 	Type         string                       `json:"type"` // channel, tool, provider, hook
-	Command      string                       `json:"command"`
+	Command      CommandSpec                  `json:"command"`
 	Capabilities []string                     `json:"capabilities,omitempty"`
 	ConfigSchema map[string]ManifestConfigDef `json:"config,omitempty"`
 
+	// ProtocolVersion is optional. When set, must equal the host's
+	// ProtocolVersion or the plugin refuses to load. Leave empty on
+	// plugins that speak the current protocol implicitly.
+	ProtocolVersion string `json:"protocolVersion,omitempty"`
+	// MinHostVersion is optional. When set and the host version is
+	// available and parseable, the manifest is rejected if the host
+	// version is older. String form (semver-ish); loose comparison.
+	MinHostVersion string `json:"minHostVersion,omitempty"`
+
 	Dir string `json:"-"` // directory containing the plugin
+}
+
+// CommandSpec is the parsed launch command from plugin.json. It
+// accepts two JSON forms:
+//
+//  1. string: "python3 plugin.py"
+//     Parsed with a POSIX-style shell tokenizer that respects double
+//     quotes, single quotes, and backslash escapes. Handles spaces in
+//     paths ("/opt/my app/bin/py" plugin.py) without shell-out.
+//
+//  2. array:  ["python3", "plugin.py"]
+//     Used verbatim. Preferred when any argument contains characters
+//     that would need escaping.
+type CommandSpec []string
+
+// UnmarshalJSON accepts either the string or array form.
+func (c *CommandSpec) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return fmt.Errorf("command: empty")
+	}
+	if trimmed[0] == '[' {
+		var parts []string
+		if err := json.Unmarshal(data, &parts); err != nil {
+			return fmt.Errorf("command: %w", err)
+		}
+		*c = parts
+		return nil
+	}
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return fmt.Errorf("command: %w", err)
+	}
+	parts, err := shellSplit(raw)
+	if err != nil {
+		return fmt.Errorf("command: %w", err)
+	}
+	*c = parts
+	return nil
+}
+
+// shellSplit is a minimal POSIX-style tokenizer. Enough for plugin
+// commands: double quotes, single quotes, backslash escapes. Does not
+// try to expand variables or globs — those aren't meaningful when we
+// launch the plugin with exec.Command directly.
+func shellSplit(s string) ([]string, error) {
+	var (
+		parts   []string
+		buf     []rune
+		inSQ    bool
+		inDQ    bool
+		hasTok  bool
+	)
+	flush := func() {
+		if hasTok {
+			parts = append(parts, string(buf))
+			buf = buf[:0]
+			hasTok = false
+		}
+	}
+	runes := []rune(s)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		switch {
+		case inSQ:
+			if r == '\'' {
+				inSQ = false
+				continue
+			}
+			buf = append(buf, r)
+			hasTok = true
+		case inDQ:
+			if r == '\\' && i+1 < len(runes) {
+				next := runes[i+1]
+				if next == '"' || next == '\\' || next == '$' || next == '`' {
+					buf = append(buf, next)
+					hasTok = true
+					i++
+					continue
+				}
+				buf = append(buf, r)
+				hasTok = true
+				continue
+			}
+			if r == '"' {
+				inDQ = false
+				continue
+			}
+			buf = append(buf, r)
+			hasTok = true
+		default:
+			switch r {
+			case '\'':
+				inSQ = true
+				hasTok = true
+			case '"':
+				inDQ = true
+				hasTok = true
+			case '\\':
+				if i+1 < len(runes) {
+					i++
+					buf = append(buf, runes[i])
+					hasTok = true
+				}
+			case ' ', '\t', '\n':
+				flush()
+			default:
+				buf = append(buf, r)
+				hasTok = true
+			}
+		}
+	}
+	if inSQ || inDQ {
+		return nil, fmt.Errorf("unterminated quote")
+	}
+	flush()
+	return parts, nil
 }
 
 // ManifestConfigDef describes a config field in plugin.json.
@@ -122,15 +250,32 @@ type PluginInstance struct {
 type Manager struct {
 	plugins map[string]*PluginInstance
 	bus     *bus.MessageBus
+	host    HostInfo
 	mu      sync.RWMutex
 }
+
+// DefaultHostInfo is applied to every Manager created via NewManager
+// unless overridden by SetHostInfo. The cmd layer writes this once at
+// process start so plugin manifests discovered during gateway.New()
+// see the correct host version for minHostVersion checks.
+var DefaultHostInfo HostInfo
 
 // NewManager creates a plugin manager.
 func NewManager(mb *bus.MessageBus) *Manager {
 	return &Manager{
 		plugins: make(map[string]*PluginInstance),
 		bus:     mb,
+		host:    DefaultHostInfo,
 	}
+}
+
+// SetHostInfo records the host process's identity (fastclaw name +
+// build version). Optional — when set, it is forwarded to plugins in
+// the initialize call and used by manifest.minHostVersion checks.
+func (m *Manager) SetHostInfo(info HostInfo) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.host = info
 }
 
 // Discover scans directories for plugin.json files and loads manifests.
@@ -157,6 +302,10 @@ func (m *Manager) Discover(paths []string) error {
 				// manifest here means the plugin is invisible in the UI
 				// and cannot be enabled or debugged.
 				slog.Error("plugin: manifest rejected", "path", pluginDir, "error", err)
+				continue
+			}
+			if err := m.checkCompatibility(manifest); err != nil {
+				slog.Error("plugin: incompatible manifest", "path", pluginDir, "error", err)
 				continue
 			}
 
@@ -223,12 +372,14 @@ func (m *Manager) StartAll(ctx context.Context) error {
 		if cfg == nil {
 			cfg = make(map[string]interface{})
 		}
-		initParams := InitializeParams{Config: cfg}
-		if _, err := proc.Call(ctx, MethodInitialize, initParams); err != nil {
+		initParams := m.buildInitializeParams(cfg)
+		raw, err := proc.Call(ctx, MethodInitialize, initParams)
+		if err != nil {
 			slog.Error("plugin: initialize failed", "id", id, "error", err)
 			proc.Stop(shutdownTimeout)
 			continue
 		}
+		m.logInitializeResult(id, raw)
 
 		slog.Info("plugin: started", "id", id)
 	}
@@ -299,11 +450,46 @@ func (m *Manager) UpdatePluginConfig(ctx context.Context, id string, enabled boo
 	if initCfg == nil {
 		initCfg = map[string]interface{}{}
 	}
-	if _, err := proc.Call(ctx, MethodInitialize, InitializeParams{Config: initCfg}); err != nil {
+	raw, err := proc.Call(ctx, MethodInitialize, m.buildInitializeParams(initCfg))
+	if err != nil {
 		proc.Stop(shutdownTimeout)
 		return fmt.Errorf("plugin %s: initialize: %w", id, err)
 	}
+	m.logInitializeResult(id, raw)
 	return nil
+}
+
+// buildInitializeParams assembles the InitializeParams with the
+// current host meta and protocol version snapshot.
+func (m *Manager) buildInitializeParams(cfg map[string]interface{}) InitializeParams {
+	m.mu.RLock()
+	host := m.host
+	m.mu.RUnlock()
+	return InitializeParams{
+		ProtocolVersion: ProtocolVersion,
+		Host:            host,
+		Config:          cfg,
+	}
+}
+
+// logInitializeResult parses an initialize response (best-effort) and
+// warns if the plugin echoes a different protocol version. A plugin
+// that doesn't return the new shape is fine — its result will have an
+// empty ProtocolVersion which is treated as "no opinion".
+func (m *Manager) logInitializeResult(id string, raw json.RawMessage) {
+	if len(raw) == 0 {
+		return
+	}
+	var res InitializeResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return
+	}
+	if res.ProtocolVersion != "" && res.ProtocolVersion != ProtocolVersion {
+		slog.Warn("plugin: protocol version mismatch",
+			"plugin", id,
+			"pluginVersion", res.ProtocolVersion,
+			"hostVersion", ProtocolVersion)
+	}
 }
 
 // Plugin returns a specific plugin by ID.
@@ -413,7 +599,10 @@ func (m *Manager) ExecuteTool(ctx context.Context, pluginID, toolName string, ar
 }
 
 // ListProviders queries a plugin for the tool-provider slots it fills.
-// Plugins that don't implement provider.list simply return an empty slice.
+// Plugins that don't implement provider.list return the JSON-RPC
+// "method not found" error (-32601) — that is treated as "zero
+// providers". Any other error (transport failure, malformed reply,
+// context timeout) is propagated so callers can see real problems.
 func (m *Manager) ListProviders(ctx context.Context, pluginID string) ([]ProviderDef, error) {
 	inst := m.Plugin(pluginID)
 	if inst == nil || inst.Process == nil || !inst.Process.IsRunning() {
@@ -421,15 +610,26 @@ func (m *Manager) ListProviders(ctx context.Context, pluginID string) ([]Provide
 	}
 	result, err := inst.Process.Call(ctx, MethodProviderList, nil)
 	if err != nil {
-		// Treat "unknown method" and friends as "plugin declares zero
-		// providers" so older plugins coexist with the new protocol.
-		return nil, nil
+		if isMethodNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("plugin %s: provider.list: %w", pluginID, err)
 	}
 	var listResult ProviderListResult
 	if err := json.Unmarshal(result, &listResult); err != nil {
 		return nil, fmt.Errorf("parse provider.list response: %w", err)
 	}
 	return listResult.Providers, nil
+}
+
+// isMethodNotFound reports whether err is the JSON-RPC method-not-found
+// error (-32601), the only case ListProviders should silently tolerate.
+func isMethodNotFound(err error) bool {
+	var rpcErr *RPCError
+	if errors.As(err, &rpcErr) {
+		return rpcErr.Code == -32601
+	}
+	return false
 }
 
 // ExecuteProvider invokes one of a plugin's registered providers.
@@ -564,6 +764,95 @@ type PluginEntryCfg struct {
 	Config  map[string]interface{} `json:"config,omitempty"`
 }
 
+// checkCompatibility applies manifest-declared version constraints.
+//
+//   - protocolVersion: hard requirement. If declared and it does not
+//     match the host's ProtocolVersion the manifest is rejected — a
+//     mismatch here means the plugin was written for a different wire
+//     shape and would silently misbehave.
+//   - minHostVersion: soft check. Only enforced when the host's
+//     version is set and parseable; unset/unparseable host version
+//     skips the check with a debug log rather than failing closed, so
+//     dev builds without an injected version keep working.
+func (m *Manager) checkCompatibility(mf *Manifest) error {
+	if mf.ProtocolVersion != "" && mf.ProtocolVersion != ProtocolVersion {
+		return fmt.Errorf("plugin protocolVersion %q does not match host %q",
+			mf.ProtocolVersion, ProtocolVersion)
+	}
+	if mf.MinHostVersion == "" {
+		return nil
+	}
+	m.mu.RLock()
+	hostVer := m.host.Version
+	m.mu.RUnlock()
+	if hostVer == "" {
+		slog.Debug("plugin: minHostVersion declared but host version unset — skipping check",
+			"plugin", mf.ID, "minHostVersion", mf.MinHostVersion)
+		return nil
+	}
+	if cmpSemver(hostVer, mf.MinHostVersion) < 0 {
+		return fmt.Errorf("plugin requires host version >= %s, running %s",
+			mf.MinHostVersion, hostVer)
+	}
+	return nil
+}
+
+// cmpSemver is a loose semver-ish comparison. Splits on "." and
+// compares numeric components; trailing "-suffix" tags on the last
+// segment are stripped. Returns -1, 0, +1. Missing components on
+// either side are treated as 0. Anything unparseable falls back to
+// lexicographic comparison of the original strings.
+func cmpSemver(a, b string) int {
+	aa, aok := parseSemver(a)
+	bb, bok := parseSemver(b)
+	if !aok || !bok {
+		switch {
+		case a < b:
+			return -1
+		case a > b:
+			return 1
+		default:
+			return 0
+		}
+	}
+	for i := 0; i < len(aa) || i < len(bb); i++ {
+		var av, bv int
+		if i < len(aa) {
+			av = aa[i]
+		}
+		if i < len(bb) {
+			bv = bb[i]
+		}
+		if av < bv {
+			return -1
+		}
+		if av > bv {
+			return 1
+		}
+	}
+	return 0
+}
+
+func parseSemver(v string) ([]int, bool) {
+	v = strings.TrimPrefix(v, "v")
+	if idx := strings.IndexAny(v, "-+"); idx >= 0 {
+		v = v[:idx]
+	}
+	if v == "" {
+		return nil, false
+	}
+	parts := strings.Split(v, ".")
+	out := make([]int, 0, len(parts))
+	for _, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			return nil, false
+		}
+		out = append(out, n)
+	}
+	return out, true
+}
+
 // loadManifest reads plugin.json from a directory.
 func loadManifest(dir string) (*Manifest, error) {
 	path := filepath.Join(dir, "plugin.json")
@@ -580,7 +869,7 @@ func loadManifest(dir string) (*Manifest, error) {
 	if m.ID == "" {
 		return nil, fmt.Errorf("%s: missing id field", path)
 	}
-	if m.Command == "" {
+	if len(m.Command) == 0 {
 		return nil, fmt.Errorf("%s: missing command field", path)
 	}
 	// Directory name must match manifest.ID so the HTTP layer (which

@@ -15,6 +15,37 @@
 
 ---
 
+## 0.1 本次修复进度（2026-07-07 追加）
+
+按 §5 的优先级表逐条推进，当前状态：
+
+| 项 | 优先级 | 状态 | 交付 |
+|---|---|---|---|
+| 3.7 Ctrl-C 挂死（独立进程组 + drain pending + 二次 SIGINT 强退） | P0 | ✅ 已修 | `internal/plugin/process_unix.go`（新增）、`process_windows.go`（新增）、`process.go` 加 `setProcessGroup`、`readLoop` 退出时 drain pending、`Stop` 用 `sync.Once` + 非阻塞 send；`cmd/fastclaw/main.go` 换掉 `signal.NotifyContext`，第二次 Ctrl-C `os.Exit(130)` |
+| 3.1 mem0 schema 不兼容 → 静默加载失败 | P0 | ✅ 已修 | `ManifestConfigDef` 新增 `UnmarshalJSON` 支持 bare-value / struct 两种形式；`Default` 从 `string` 改 `json.RawMessage`（顺带解 3.2）；`plugins/mem0/plugin.json` 重写为 struct 形式 |
+| 3.4 Process 的锁 / 生命周期（writeMu、Stop 幂等、drain 非阻塞） | P0 | ✅ 已修 | `process.go`：`writeMu` 独立、`Stop` 用 `sync.Once`、pending drain 用非阻塞 select |
+| 2.1 目录名 vs `manifest.ID` 一致性 | P0 | ✅ 已修 | `loadManifest` 强校验 `manifest.ID == filepath.Base(dir)`；`Discover` 里失败从 `slog.Warn` 提到 `slog.Error`；重复 id 加告警 |
+| 2.3 崩溃时在途 `Call` 挂死 | P0（合并 3.7） | ✅ 已修 | `readLoop` 退出时统一 drain pending，给每个 pending ch 发 `plugin exited` |
+| 2.2 配置改动不热生效 | P1 | ✅ 已修 | 新增 `Manager.UpdatePluginConfig`；`setup.PluginController` interface + `handleUpdatePlugin` 在保存 config 后调用 |
+| 3.5 `handleListPlugins` 与 manager 视角脱节 | P1 | ✅ 已修 | `handleListPlugins` / `handleListHookPlugins` 优先走 `PluginController.PluginsInfo()`，`status` 从 `Process.IsRunning()` 推导；manager 未注入时保留原文件扫描 fallback |
+| 3.2 `Default` 只能是 string | P1 | ✅ 已修 | 与 3.1 一并 —— `Default` 已改 `json.RawMessage`，数字 / 布尔默认值保留原始 JSON 类型 |
+| 3.3 `plugins/` 目录规范化 | P1 | ✅ 部分修 | 新增 `plugins/README.md` 讲规范；补齐 `fastclaw-plugin-demo` / `openclaw-plugin-demo` / `post-turn-echo-demo` / `mem0` 的 `README.md`；新增 `internal/plugin/manager_test.go` 覆盖两种 config 形式 + 目录名校验 + 遍历 `plugins/` 所有 `plugin.json` 的 lint 测试。**未做**：`plugins/_template/` 脚手架、`command` 可执行性 CI 校验 |
+| 2.5 `initialize` 版本协商 | P2 | ✅ 已修 | 新增 `ProtocolVersion = "2026-07-07"` 常量；`InitializeParams` 加 `protocolVersion` + `host{name,version}`；`InitializeResult` 新增用于解析插件回声；`Manifest` 新增可选 `protocolVersion` + `minHostVersion`；`Manager` 加 `HostInfo` + `SetHostInfo` + `DefaultHostInfo` 包级 var；cmd 层在 `runGateway` 顶部注入 `plugin.DefaultHostInfo`；不匹配的 manifest 在 `Discover` 阶段直接 reject，插件在 initialize 回声不同版本时 `slog.Warn` |
+| 2.4 stdout 行上限 | P2 | ✅ 已修 | 缓冲上限从 1 MB 抬到 16 MB（`pluginStdoutMaxLine`），超限时 `bufio.ErrTooLong` 用 `slog.Error` 明确报出 |
+| 3.6 `command` 支持数组 / shell-aware 切分 | P2 | ✅ 已修 | `Manifest.Command` 改为 `CommandSpec`（`[]string`）；`UnmarshalJSON` 接受 string 或数组；string 形式用自实现的 POSIX-style shell 切分器（单双引号、反斜杠转义）；含空格路径的插件安装不再炸；附单测覆盖 |
+| ListProviders 只吞 `-32601` | P2 | ✅ 已修 | 新增 `isMethodNotFound` 用 `errors.As(*RPCError)` 精确识别 code=`-32601`；其它错误正常传播；附单测 |
+| 2.6 信任模型 / 沙箱、2.7 与 MCP 定位边界、2.8 剩余 | P3 | ⏸ 保留 | 需要产品 / 协议层决策，不在本次代码修复范围 |
+
+**测试**：`go build ./...`、`go test ./internal/plugin/... ./internal/setup/...` 全绿。
+
+**分 PR 建议**（按改动粒度）：
+1. Ctrl-C 挂死修复（3.7 + 3.4 + 2.3 合并）：`internal/plugin/process*.go`、`cmd/fastclaw/main.go`
+2. Manifest / manager 收紧（3.1 + 2.1 + 3.2 + 3.5 + 2.2）：`internal/plugin/manager.go`、`internal/setup/{server.go,handlers_plugins.go}`、`cmd/fastclaw/main.go`、`plugins/mem0/plugin.json`、`internal/plugin/manager_test.go`
+3. P2 协议 & 命令健壮性（2.4 + 3.6 + 2.5 + ListProviders）：`internal/plugin/{process.go,manager.go,protocol.go}`
+4. 文档（3.3）：`plugins/README.md`、四份插件 README、本 review 更新
+
+---
+
 ## 附录 A：Plugin 与主进程的整体调用图
 
 本节把 plugin 子进程如何和 fastclaw 主进程连起来、以及四个扩展点（tool / channel / provider / hook）各自的调用路径讲清楚。所有代码位置以 `internal/plugin/` 与 `internal/gateway/gateway.go` 当前版本为准。

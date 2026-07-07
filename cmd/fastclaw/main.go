@@ -185,6 +185,10 @@ func gatewayCmd() *cobra.Command {
 }
 
 func runGateway(port int) error {
+	// Seed the plugin package's default host info before any manager
+	// is constructed so manifest.minHostVersion checks run during
+	// gateway.New()'s Discover() see the right host version.
+	plugin.DefaultHostInfo = plugin.HostInfo{Name: "talentview", Version: version}
 	env := config.LoadEnv()
 	level, ok := parseLogLevel(env.Log.Level)
 	baseLogHandler := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{

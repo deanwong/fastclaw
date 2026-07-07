@@ -4,15 +4,22 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os/exec"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
+
+// pluginStdoutMaxLine caps how large a single JSON-RPC frame from a
+// plugin can be. Overrunning it is a hard error (the scanner returns
+// bufio.ErrTooLong and the whole readLoop unwinds), so pick a size
+// that comfortably fits realistic payloads: base64 media, big search
+// result sets, long-tool arg dumps.
+const pluginStdoutMaxLine = 16 * 1024 * 1024
 
 // Process manages a plugin subprocess and its JSON-RPC communication.
 type Process struct {
@@ -66,7 +73,7 @@ func (p *Process) Start(ctx context.Context) error {
 	childCtx, cancel := context.WithCancel(ctx)
 	p.cancelFn = cancel
 
-	parts := strings.Fields(p.manifest.Command)
+	parts := []string(p.manifest.Command)
 	if len(parts) == 0 {
 		cancel()
 		return fmt.Errorf("plugin %s: empty command", p.manifest.ID)
@@ -105,7 +112,11 @@ func (p *Process) Start(ctx context.Context) error {
 	p.cmd = cmd
 	p.stdin = stdin
 	p.stdout = bufio.NewScanner(stdoutPipe)
-	p.stdout.Buffer(make([]byte, 0, 1024*1024), 1024*1024) // 1MB buffer
+	// 16 MB per line: large enough that a plugin returning a full page
+	// of search results or a base64-encoded audio chunk stays inside
+	// the frame. The previous 1 MB ceiling silently truncated big
+	// responses — see docs/plugin/plugin-review.md §2.4.
+	p.stdout.Buffer(make([]byte, 0, 64*1024), pluginStdoutMaxLine)
 	p.stderr = stderrPipe
 	p.running = true
 
@@ -343,7 +354,18 @@ func (p *Process) readLoop() {
 	}
 
 	if err := p.stdout.Err(); err != nil {
-		slog.Debug("plugin stdout closed", "plugin", p.manifest.ID, "error", err)
+		if errors.Is(err, bufio.ErrTooLong) {
+			// Silent truncation is worse than a loud failure here —
+			// the plugin's response is discarded and any in-flight
+			// Call will hang until ctx expires. Log at error level so
+			// operators can raise pluginStdoutMaxLine or investigate
+			// why the plugin is emitting >16 MB frames.
+			slog.Error("plugin: stdout frame exceeded max line size, subprocess reader halted",
+				"plugin", p.manifest.ID,
+				"maxBytes", pluginStdoutMaxLine)
+		} else {
+			slog.Debug("plugin stdout closed", "plugin", p.manifest.ID, "error", err)
+		}
 	}
 }
 

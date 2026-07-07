@@ -35,6 +35,13 @@ type RPCError struct {
 
 func (e *RPCError) Error() string { return e.Message }
 
+// ProtocolVersion identifies the plugin JSON-RPC contract shape.
+// Bumped only when a change to the wire protocol is not
+// forward-compatible (e.g. a required field is added to InitializeParams
+// or an existing method's semantics change). The date-string style
+// mirrors MCP's convention.
+const ProtocolVersion = "2026-07-07"
+
 // Standard JSON-RPC methods.
 const (
 	MethodInitialize  = "initialize"
@@ -64,8 +71,33 @@ const (
 )
 
 // InitializeParams is sent with the initialize method.
+//
+// ProtocolVersion and Host are additive: older plugins that ignore
+// them keep working. Plugins that speak the version handshake should
+// echo the version they understand in InitializeResult so the host
+// can log a warning on mismatch.
 type InitializeParams struct {
-	Config map[string]interface{} `json:"config"`
+	ProtocolVersion string                 `json:"protocolVersion,omitempty"`
+	Host            HostInfo               `json:"host,omitempty"`
+	Config          map[string]interface{} `json:"config"`
+}
+
+// HostInfo carries the host process's identity into initialize so
+// plugins can log which fastclaw they connected to (and, later,
+// selectively enable features gated on host version).
+type HostInfo struct {
+	Name    string `json:"name,omitempty"`
+	Version string `json:"version,omitempty"`
+}
+
+// InitializeResult is optionally returned by plugins in the response
+// to initialize. All fields are optional — a plugin that returns
+// {"status":"ok"} keeps working. ProtocolVersion, when set, is used
+// by the host to warn on mismatch.
+type InitializeResult struct {
+	ProtocolVersion string `json:"protocolVersion,omitempty"`
+	Name            string `json:"name,omitempty"`
+	Version         string `json:"version,omitempty"`
 }
 
 // ChannelSendParams is sent with channel.send.
