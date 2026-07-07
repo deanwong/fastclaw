@@ -185,6 +185,50 @@ func TestTurnRunnerEmitsToolEventsThroughTurnSink(t *testing.T) {
 	}
 }
 
+func TestAfterToolCallHookReceivesToolArgs(t *testing.T) {
+	ctx := context.Background()
+	call := provider.ToolCall{
+		ID:   "call-1",
+		Type: "function",
+		Function: provider.FunctionCall{
+			Name:      "echo_tool",
+			Arguments: `{"input":"hello"}`,
+		},
+	}
+
+	var gotArgs string
+	hooks := NewHookRegistry()
+	hooks.Register(AfterToolCall, func(_ context.Context, hc *HookContext) {
+		gotArgs = hc.ToolArgs
+	})
+
+	ag := &Agent{
+		name:                 "agent-a",
+		provider:             unusedProvider{},
+		hooks:                hooks,
+		registry:             tools.NewRegistry("", ""),
+		maxParallelToolCalls: 1,
+	}
+	sess := session.NewManager(t.TempDir()).Get("web", "", "chat-1", "")
+	runner := turnRunner{
+		agent: ag,
+		toolExecutor: fakeToolExecutor{results: []toolCallResult{{
+			toolCallID: "call-1",
+			toolName:   "echo_tool",
+			result:     "ok",
+		}}},
+	}
+	state := &turnRunState{}
+	turnState := &tools.TurnState{WorkingDir: t.TempDir()}
+	msgs := []provider.Message{}
+
+	runner.executeTools(ctx, bus.InboundMessage{Channel: "web", ChatID: "chat-1"}, sess, turnState, state, []provider.ToolCall{call}, &msgs)
+
+	if gotArgs != `{"input":"hello"}` {
+		t.Fatalf("after_tool_call ToolArgs = %q", gotArgs)
+	}
+}
+
 func TestTurnRunnerCoreDisablesToolsAfterFailedRounds(t *testing.T) {
 	toolCall := provider.ToolCall{
 		ID:       "tc-1",

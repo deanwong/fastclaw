@@ -37,11 +37,11 @@ func (e *RPCError) Error() string { return e.Message }
 
 // Standard JSON-RPC methods.
 const (
-	MethodInitialize     = "initialize"
-	MethodShutdown       = "shutdown"
-	MethodChannelSend    = "channel.send"
-	MethodToolList       = "tool.list"
-	MethodToolExecute    = "tool.execute"
+	MethodInitialize  = "initialize"
+	MethodShutdown    = "shutdown"
+	MethodChannelSend = "channel.send"
+	MethodToolList    = "tool.list"
+	MethodToolExecute = "tool.execute"
 	// MethodProviderList asks a plugin which tool-provider slots it fills
 	// (e.g. `{"category":"web_search","name":"kagi"}`). Plugins that don't
 	// implement it return an empty list or "method not found".
@@ -51,9 +51,9 @@ const (
 	// providers, so plugins compete with in-process providers on an equal
 	// footing (priority, fallback).
 	MethodProviderExecute = "provider.execute"
-	MethodHookRegister   = "hook.register"
-	MethodHookFire       = "hook.fire"
-	MethodMessageInbound = "message.inbound"
+	MethodHookRegister    = "hook.register"
+	MethodHookFire        = "hook.fire"
+	MethodMessageInbound  = "message.inbound"
 	// MethodChatSend: plugin → fastclaw notification that delivers a
 	// new outbound message to a specific chat. Used by hook plugins
 	// (post-turn TTS, translation, etc.) to add follow-up content to
@@ -164,17 +164,17 @@ type HookRegisterResult struct {
 // only read AgentName / ChatID / UserID keep working since the new
 // fields are additive.
 type HookFireParams struct {
-	Point      string             `json:"point"`
-	AgentName  string             `json:"agentName"`
-	Channel    string             `json:"channel,omitempty"`
-	AccountID  string             `json:"accountId,omitempty"`
-	ChatID     string             `json:"chatId"`
-	UserID     string             `json:"userId,omitempty"`
-	Messages   []HookMessage      `json:"messages,omitempty"`
-	Response   *HookResponseData  `json:"response,omitempty"`
-	ToolName   string             `json:"toolName,omitempty"`
-	ToolArgs   string             `json:"toolArgs,omitempty"`
-	ToolResult string             `json:"toolResult,omitempty"`
+	Point      string            `json:"point"`
+	AgentName  string            `json:"agentName"`
+	Channel    string            `json:"channel,omitempty"`
+	AccountID  string            `json:"accountId,omitempty"`
+	ChatID     string            `json:"chatId"`
+	UserID     string            `json:"userId,omitempty"`
+	Messages   []HookMessage     `json:"messages,omitempty"`
+	Response   *HookResponseData `json:"response,omitempty"`
+	ToolName   string            `json:"toolName,omitempty"`
+	ToolArgs   string            `json:"toolArgs,omitempty"`
+	ToolResult string            `json:"toolResult,omitempty"`
 }
 
 // ChatSendParams: plugin → fastclaw push of an outbound message to a
@@ -212,6 +212,7 @@ type ChatSendMedia struct {
 type HookMessage struct {
 	Role       string          `json:"role"`
 	Content    string          `json:"content,omitempty"`
+	Thinking   string          `json:"thinking,omitempty"`
 	ToolCalls  json.RawMessage `json:"tool_calls,omitempty"`
 	ToolCallID string          `json:"tool_call_id,omitempty"`
 	Name       string          `json:"name,omitempty"`
@@ -219,8 +220,10 @@ type HookMessage struct {
 
 // HookResponseData is a simplified response for hook communication.
 type HookResponseData struct {
-	Content   string `json:"content"`
-	HasTools  bool   `json:"hasTools"`
+	Content   string          `json:"content"`
+	Thinking  string          `json:"thinking,omitempty"`
+	HasTools  bool            `json:"hasTools"`
+	ToolCalls json.RawMessage `json:"tool_calls,omitempty"`
 }
 
 // HookFireResult is returned from hook.fire (for synchronous hooks).

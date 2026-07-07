@@ -131,6 +131,7 @@ func buildHookFireParams(pointName string, hc *agent.HookContext) HookFireParams
 			hm := HookMessage{
 				Role:       m.Role,
 				Content:    m.Content,
+				Thinking:   m.Thinking,
 				ToolCallID: m.ToolCallID,
 				Name:       m.Name,
 			}
@@ -146,10 +147,17 @@ func buildHookFireParams(pointName string, hc *agent.HookContext) HookFireParams
 
 	// Serialize response
 	if hc.Response != nil {
-		params.Response = &HookResponseData{
+		resp := &HookResponseData{
 			Content:  hc.Response.Content,
+			Thinking: hc.Response.Thinking,
 			HasTools: hc.Response.HasToolCalls(),
 		}
+		if len(hc.Response.ToolCalls) > 0 {
+			if tc, err := json.Marshal(hc.Response.ToolCalls); err == nil {
+				resp.ToolCalls = tc
+			}
+		}
+		params.Response = resp
 	}
 
 	return params
@@ -162,6 +170,7 @@ func hookMessagesToProvider(msgs []HookMessage) []provider.Message {
 		pm := provider.Message{
 			Role:       hm.Role,
 			Content:    hm.Content,
+			Thinking:   hm.Thinking,
 			ToolCallID: hm.ToolCallID,
 			Name:       hm.Name,
 		}

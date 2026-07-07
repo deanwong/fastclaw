@@ -7,8 +7,11 @@ Cognee service.
 
 - `before_model_call`: searches Cognee and injects relevant memory as a system
   message before the latest user message.
-- `after_model_call`: stores the final user/assistant turn in Cognee via
-  `/api/v1/remember`.
+- `after_model_call` without tool calls: stores the final user/assistant turn
+  in Cognee via `/api/v1/remember/entry`.
+- `after_model_call` with tool calls: stores the assistant's tool-call plan,
+  including model `thinking`/`reasoning_content` when available, as a Cognee
+  session TraceEntry. This is session/trace memory, not permanent graph memory.
 - Tools:
   - `cognee_health`
   - `cognee_search`
@@ -89,6 +92,10 @@ The result includes `msg_count`, `tool_calls`, recent `qas`, and recent
 `traces`. Use `cognee_search`/`recall` to test retrieval behavior, and Cognee UI
 Search for graph/vector memories created by `/api/v1/remember` or promoted
 long-term memory.
+
+Tool-call planning traces use `origin_function="assistant_tool_plan"`. These
+entries capture why the model selected tools, while normal `after_tool_call`
+traces capture what each tool returned.
 
 ## Notes
 

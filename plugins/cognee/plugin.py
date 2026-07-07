@@ -559,40 +559,112 @@ def build_turn_document(params: dict[str, Any]) -> str:
     )
 
 
-def store_turn_async(params: dict[str, Any]) -> None:
+def response_tool_calls(response: dict[str, Any]) -> list[dict[str, Any]]:
+    raw = response.get("tool_calls")
+    if isinstance(raw, list):
+        return [item for item in raw if isinstance(item, dict)]
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return []
+        if isinstance(parsed, list):
+            return [item for item in parsed if isinstance(item, dict)]
+    return []
+
+
+def summarize_tool_calls(tool_calls: list[dict[str, Any]]) -> list[dict[str, str]]:
+    summary: list[dict[str, str]] = []
+    for call in tool_calls:
+        function = call.get("function") if isinstance(call.get("function"), dict) else {}
+        summary.append(
+            {
+                "id": str(call.get("id") or ""),
+                "name": str(function.get("name") or ""),
+                "arguments": str(function.get("arguments") or ""),
+            }
+        )
+    return summary
+
+
+def store_tool_plan_trace(params: dict[str, Any]) -> None:
+    response = params.get("response") if isinstance(params.get("response"), dict) else {}
+    tool_calls = response_tool_calls(response)
+    thinking = str(response.get("thinking") or "")
+    content = str(response.get("content") or "")
+    if not tool_calls and not thinking.strip():
+        return
+
+    messages = params.get("messages") if isinstance(params.get("messages"), list) else []
+    tool_summary = summarize_tool_calls(tool_calls)
+    dataset_name = hook_dataset_name(params)
+    session_id = hook_session_id(params)
+    remember_entry(
+        {
+            "type": "trace",
+            "origin_function": "assistant_tool_plan",
+            "status": "success",
+            "method_params": {"phase": "planned", "tool_calls": tool_summary},
+            "method_return_value": json.dumps(
+                {
+                    "assistant_content": content,
+                    "tool_calls": tool_summary,
+                },
+                ensure_ascii=False,
+            ),
+            "memory_query": last_user_message(messages),
+            "memory_context": thinking,
+            "error_message": "",
+            "generate_feedback_with_llm": False,
+        },
+        dataset_name,
+        session_id,
+    )
+    log(
+        f"stored tool plan trace dataset={dataset_name} session={session_id} "
+        f"for {memory_namespace(params)}"
+    )
+
+
+def store_turn(params: dict[str, Any]) -> None:
     response = params.get("response") if isinstance(params.get("response"), dict) else {}
     if response.get("hasTools"):
+        store_tool_plan_trace(params)
         return
     if not str(response.get("content") or "").strip():
         return
     if not last_user_message(params.get("messages") if isinstance(params.get("messages"), list) else []).strip():
         return
 
+    namespace = memory_namespace(params).replace("/", "_").replace(":", "_")
+    dataset_name = hook_dataset_name(params)
+    session_id = hook_session_id(params)
+    if config.memory_write_mode == "session_entry":
+        messages = params.get("messages") if isinstance(params.get("messages"), list) else []
+        remember_entry(
+            {
+                "type": "qa",
+                "question": last_user_message(messages),
+                "answer": str(response.get("content") or ""),
+                "context": recalled_context_from_messages(messages),
+            },
+            dataset_name,
+            session_id,
+        )
+        log(
+            f"stored QA entry dataset={dataset_name} session={session_id} "
+            f"for {memory_namespace(params)}"
+        )
+        return
+
+    remember(build_turn_document(params), dataset_name, filename=f"{namespace}-{int(time.time())}.md")
+    log(f"stored turn memory dataset={dataset_name} for {memory_namespace(params)}")
+
+
+def store_turn_async(params: dict[str, Any]) -> None:
     def worker() -> None:
         try:
-            namespace = memory_namespace(params).replace("/", "_").replace(":", "_")
-            dataset_name = hook_dataset_name(params)
-            session_id = hook_session_id(params)
-            if config.memory_write_mode == "session_entry":
-                messages = params.get("messages") if isinstance(params.get("messages"), list) else []
-                remember_entry(
-                    {
-                        "type": "qa",
-                        "question": last_user_message(messages),
-                        "answer": str(response.get("content") or ""),
-                        "context": recalled_context_from_messages(messages),
-                    },
-                    dataset_name,
-                    session_id,
-                )
-                log(
-                    f"stored QA entry dataset={dataset_name} session={session_id} "
-                    f"for {memory_namespace(params)}"
-                )
-                return
-
-            remember(build_turn_document(params), dataset_name, filename=f"{namespace}-{int(time.time())}.md")
-            log(f"stored turn memory dataset={dataset_name} for {memory_namespace(params)}")
+            store_turn(params)
         except Exception as exc:
             log(f"remember entry failed: {exc}")
             if config.fallback_to_permanent_remember:

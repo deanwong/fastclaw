@@ -1132,6 +1132,7 @@ func (r turnRunner) executeTools(ctx context.Context, msg bus.InboundMessage, se
 			AgentName:      a.name,
 			Point:          AfterToolCall,
 			ToolName:       result.toolName,
+			ToolArgs:       tc.Function.Arguments,
 			ToolResult:     resultContent,
 			Error:          result.err,
 			StartTime:      toolStartByID[tc.ID],
