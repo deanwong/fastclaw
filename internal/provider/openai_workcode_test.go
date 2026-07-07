@@ -58,6 +58,23 @@ func TestNewProviderForConfigEnablesMaaSWorkcodeHeader(t *testing.T) {
 	}
 }
 
+func TestNewProviderUsesOpenAIChatRootAPIType(t *testing.T) {
+	t.Parallel()
+
+	p := NewProvider("test-key", "http://litellm.example.com", "openai-chat-root")
+	openai, ok := p.(*OpenAIProvider)
+	if !ok {
+		t.Fatalf("provider type = %T, want *OpenAIProvider", p)
+	}
+	req, err := openai.buildRequest(context.Background(), []Message{{Role: "user", Content: "hello"}}, nil, "model-a", 0, 0, false)
+	if err != nil {
+		t.Fatalf("buildRequest error = %v", err)
+	}
+	if got, want := req.URL.String(), "http://litellm.example.com/chat/completions"; got != want {
+		t.Fatalf("url = %q, want %q", got, want)
+	}
+}
+
 func TestOpenAIProviderBuildRequestSkipsWorkcodeHeaderWhenUnset(t *testing.T) {
 	t.Parallel()
 

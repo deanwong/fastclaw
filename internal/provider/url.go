@@ -34,6 +34,8 @@ func NormalizeAPIBase(apiBase, apiType string) string {
 	switch apiType {
 	case "anthropic-messages":
 		return strings.TrimSuffix(base, "/v1")
+	case "openai-chat-root":
+		return base
 	default:
 		u, err := url.Parse(base)
 		if err != nil || u.Path != "" {

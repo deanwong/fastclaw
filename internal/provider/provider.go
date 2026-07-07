@@ -398,7 +398,7 @@ func NewProvider(apiKey, apiBase, apiType string) Provider {
 	if apiType == "anthropic-messages" {
 		return NewAnthropic(apiKey, apiBase)
 	}
-	return NewOpenAI(apiKey, apiBase)
+	return NewOpenAIWithAPIType(apiKey, apiBase, apiType)
 }
 
 func NewProviderForConfig(name string, pc config.ProviderConfig) Provider {
@@ -407,7 +407,7 @@ func NewProviderForConfig(name string, pc config.ProviderConfig) Provider {
 		return NewAnthropic(pc.APIKey, pc.APIBase)
 	}
 	opts := openAIOptionsForConfig(pc)
-	return NewOpenAI(pc.APIKey, pc.APIBase, opts...)
+	return NewOpenAIWithAPIType(pc.APIKey, pc.APIBase, pc.APIType, opts...)
 }
 
 func openAIOptionsForConfig(pc config.ProviderConfig) []OpenAIOption {

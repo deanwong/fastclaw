@@ -19,6 +19,8 @@ func TestNormalizeAPIBase(t *testing.T) {
 		// can't safely guess where /v1 belongs in the gateway's routing.
 		{"openai gateway custom path", "https://gw.example.com/openai", "openai-chat", "https://gw.example.com/openai"},
 		{"openai gateway with v1 path", "https://gw.example.com/openai/v1", "openai-chat", "https://gw.example.com/openai/v1"},
+		{"openai root bare host", "https://gw.example.com", "openai-chat-root", "https://gw.example.com"},
+		{"openai root bare host trailing slash", "https://gw.example.com/", "openai-chat-root", "https://gw.example.com"},
 
 		// Anthropic: bare host left alone — runtime appends /v1/messages.
 		{"anthropic bare host", "https://api.anthropic.com", "anthropic-messages", "https://api.anthropic.com"},

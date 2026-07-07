@@ -62,25 +62,14 @@ func WithErrorEnvelope(cfg *config.ErrorEnvelopeConfig) OpenAIOption {
 	}
 }
 
-// NewOpenAI creates a new OpenAI-compatible provider. apiBase is taken
-// verbatim — the operator's configured URL is the only source of truth.
-// We intentionally do NOT default to "https://api.openai.com/v1" when
-// apiBase is empty: that silent default produced "why is it calling
-// OpenAI" mysteries when users had only a deepseek provider configured
-// but the resolution path picked up an empty cfg. An empty apiBase now
-// causes calls to fail loudly, which is what we want.
+// NewOpenAI creates a new OpenAI-compatible provider using the standard
+// openai-chat base normalization. We intentionally do NOT default to
+// "https://api.openai.com/v1" when apiBase is empty: that silent default
+// produced "why is it calling OpenAI" mysteries when users had only a
+// deepseek provider configured but the resolution path picked up an empty cfg.
+// An empty apiBase now causes calls to fail loudly, which is what we want.
 func NewOpenAI(apiKey, apiBase string, opts ...OpenAIOption) *OpenAIProvider {
-	p := &OpenAIProvider{
-		apiKey:  apiKey,
-		apiBase: NormalizeAPIBase(apiBase, "openai-chat"),
-		client:  newLLMHTTPClient(),
-	}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(p)
-		}
-	}
-	return p
+	return NewOpenAIWithAPIType(apiKey, apiBase, "openai-chat", opts...)
 }
 
 // apiMessage is the wire format for a message sent to the OpenAI API.

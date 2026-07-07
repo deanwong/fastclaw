@@ -52,12 +52,16 @@ func MaaSVendorLabel() string {
 func ProviderVendors() map[string]ProviderVendor {
 	env := LoadEnv()
 	maasVendorID := MaaSVendorID()
+	maasAPIType := strings.TrimSpace(env.LLM.MaaSAPIType)
+	if maasAPIType == "" {
+		maasAPIType = "openai-chat"
+	}
 	return map[string]ProviderVendor{
 		maasVendorID: {
 			ID:              maasVendorID,
 			DisplayName:     MaaSVendorLabel(),
 			DefaultAPIBase:  env.LLM.MaaSAPIBase,
-			DefaultAPIType:  "openai-chat",
+			DefaultAPIType:  maasAPIType,
 			DefaultAuthType: "bearer-token",
 			BuiltInAPIBase:  true,
 			LockedTransport: true,
@@ -205,16 +209,26 @@ func ProviderDefaults(pc ProviderConfig) ProviderConfig {
 	}
 }
 
-// ApplyProviderDefaults fills unset transport fields from the provider's
-// vendor defaults. It intentionally does not touch APIKey or Models, which
-// are user-owned. Built-in API bases are deployment-owned and always win.
+// ApplyProviderDefaults fills transport fields from the provider's vendor
+// defaults. It intentionally does not touch APIKey or Models, which are
+// user-owned. Built-in API bases and locked transports are deployment-owned.
 func ApplyProviderDefaults(_ string, pc ProviderConfig) ProviderConfig {
 	defaults := ProviderDefaults(pc)
 	if defaults.VendorID != "" {
 		pc.VendorID = defaults.VendorID
 	}
-	if v, ok := ProviderVendorByID(pc.VendorID); ok && v.BuiltInAPIBase && defaults.APIBase != "" {
-		pc.APIBase = defaults.APIBase
+	if v, ok := ProviderVendorByID(pc.VendorID); ok {
+		if v.BuiltInAPIBase && defaults.APIBase != "" {
+			pc.APIBase = defaults.APIBase
+		}
+		if v.LockedTransport {
+			if defaults.APIType != "" {
+				pc.APIType = defaults.APIType
+			}
+			if defaults.AuthType != "" {
+				pc.AuthType = defaults.AuthType
+			}
+		}
 	}
 	if pc.APIBase == "" {
 		pc.APIBase = defaults.APIBase
