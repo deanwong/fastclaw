@@ -95,6 +95,8 @@ export interface AdminListChatsPage {
 
 export interface ToolResultMetadata {
   sandbox?: boolean;
+  admissionCode?: string;
+  admissionReason?: string;
   turnTerminated?: boolean;
   terminationReason?: string;
   terminationMessage?: string;

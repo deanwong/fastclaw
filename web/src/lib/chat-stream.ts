@@ -21,6 +21,9 @@ export interface ChatStreamEvent {
     | "steer"
     | "error"
     | "done"
+    | "queued"
+    | "queue_update"
+    | "queue_admitted"
     | "subagent_progress"
     | "context_status";
   // Per-session monotonic sequence assigned by chat_events. Lets the
@@ -43,7 +46,11 @@ export interface ChatStreamEvent {
     arguments?: string;
     result?: string;
     message?: string;
+    code?: string;
     reason?: string;
+    position?: number;
+    estimatedWaitSeconds?: number;
+    waitMs?: number;
     maxIterations?: number;
     metadata?: ToolResultMetadata;
     // ephemeral: true when the content was emitted by a slash command and is

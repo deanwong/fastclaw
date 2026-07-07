@@ -37,6 +37,11 @@ import { ChatHeaderTitle } from "@/components/chat/ChatHeaderTitle";
 import { ContextBar } from "@/components/chat/ContextBar";
 import { ChatMessageList } from "@/components/chat/ChatMessageList";
 import {
+  formatChatAdmissionStatus,
+  removeChatAdmissionMessage,
+  upsertChatAdmissionMessage,
+} from "@/components/chat/admission";
+import {
   SkillComposerMenu,
   SelectedSkillChips,
   buildSelectedSkillParams,
@@ -1166,6 +1171,16 @@ export function ChatScreen() {
             }
             break;
           }
+          case "queued":
+          case "queue_update": {
+            const content = formatChatAdmissionStatus(evt.data, t);
+            chatSessionStore.updateMessages(sid, (prev) => upsertChatAdmissionMessage(prev, content));
+            break;
+          }
+          case "queue_admitted": {
+            chatSessionStore.updateMessages(sid, (prev) => removeChatAdmissionMessage(prev));
+            break;
+          }
           case "steer": {
             // A message the user injected mid-turn was folded into the
             // running turn server-side. Render it as a user bubble
@@ -1179,9 +1194,19 @@ export function ChatScreen() {
             // serialization mismatch, etc.) and the only signal was a
             // gateway log line the user can't see.
             const msg = evt.data?.message || "Unknown error";
+            const admissionCode = typeof evt.data?.code === "string" ? evt.data.code : undefined;
+            const admissionReason = typeof evt.data?.reason === "string" ? evt.data.reason : undefined;
             chatSessionStore.updateMessages(sid, (prev) => [
-              ...prev,
-              { id: `e-${Date.now()}`, role: "agent", content: `Error: ${msg}`, timestamp: Date.now() },
+              ...removeChatAdmissionMessage(prev),
+              {
+                id: `e-${Date.now()}`,
+                role: "agent",
+                content: msg,
+                timestamp: Date.now(),
+                metadata: admissionCode
+                  ? { admissionCode, admissionReason }
+                  : undefined,
+              },
             ]);
             break;
           }
@@ -1322,6 +1347,7 @@ export function ChatScreen() {
     } finally {
       chatSessionStore.getInternal(sid).abort = null;
       setStoppingSessionId((cur) => cur === sid ? null : cur);
+      chatSessionStore.updateMessages(sid, (prev) => removeChatAdmissionMessage(prev));
       chatSessionStore.patchSession(sid, {
         sending: false,
         todoVisible: false,
@@ -1348,7 +1374,7 @@ export function ChatScreen() {
         textareaRef.current?.focus();
       }
     }
-  }, [input, attachments, selectedAgent, sessionId, sending, pathname, urlProjectId, applySteerEvent, selectedSkills, isReadOnlyView, isHydratingExistingSession, historyError, closeFileMention, closeSkillMenu]);
+  }, [input, attachments, selectedAgent, sessionId, sending, pathname, urlProjectId, applySteerEvent, selectedSkills, isReadOnlyView, isHydratingExistingSession, historyError, closeFileMention, closeSkillMenu, t]);
 
   // Keep the ref current so the header's Compact-now action always calls
   // the latest handleSend closure.

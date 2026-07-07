@@ -25,6 +25,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/turnlifecycle"
 	"github.com/fastclaw-ai/fastclaw/internal/usage"
 	"github.com/fastclaw-ai/fastclaw/internal/users"
+	"github.com/fastclaw-ai/fastclaw/internal/webchatadmission"
 	"github.com/fastclaw-ai/fastclaw/internal/workspace"
 )
 
@@ -93,6 +94,7 @@ type Server struct {
 	// callers that didn't wire it explicitly still work.
 	chatEvents    *agent.EventHub
 	turnLifecycle *turnlifecycle.Coordinator
+	chatAdmission *webchatadmission.Local
 	usage         usage.Meter
 	startedAt     time.Time
 	workspace     *workspace.WorkspaceRuntime
@@ -128,7 +130,12 @@ type PluginInfo struct {
 
 // NewServer creates a setup wizard server on the given port.
 func NewServer(port int) *Server {
-	return &Server{port: port, bind: "loopback", startedAt: time.Now()}
+	return &Server{
+		port:          port,
+		bind:          "loopback",
+		startedAt:     time.Now(),
+		chatAdmission: webchatadmission.NewLocal(config.WebChatAdmissionCfg{}),
+	}
 }
 
 func NormalizeBasePath(raw string) string {
@@ -190,7 +197,12 @@ func (s *Server) SetStore(st store.Store) {
 		if usageStore, ok := st.(store.WorkspaceFSUsageStore); ok {
 			s.workspaceUsage = usageStore
 		}
+		s.chatAdmission = webchatadmission.NewLocal(readSystemWebChatAdmissionCfg(st))
 	}
+}
+
+func (s *Server) SetWebChatAdmission(admission *webchatadmission.Local) {
+	s.chatAdmission = admission
 }
 
 // SetWorkspaceStore installs the catalog-backed workspace store used by
@@ -366,6 +378,9 @@ func (s *Server) Run(ctx context.Context) error {
 	mux.HandleFunc("PUT /api/admin/workspace-usage/users/{userId}/quota", admin(s.handlePutWorkspaceUsageUserQuota))
 	mux.HandleFunc("POST /api/admin/workspace-usage/users/{userId}/sessions/archive", admin(s.handleArchiveWorkspaceUsageUserSession))
 	mux.HandleFunc("GET /api/admin/workspace-usage/agents/{agentId}/sessions", admin(s.handleListWorkspaceUsageAgentSessions))
+	mux.HandleFunc("GET /api/admin/web-chat/admission", admin(s.handleGetWebChatAdmission))
+	mux.HandleFunc("PUT /api/admin/web-chat/admission", admin(s.handlePutWebChatAdmission))
+	mux.HandleFunc("PATCH /api/admin/web-chat/admission", admin(s.handlePatchWebChatAdmission))
 	mux.HandleFunc("GET /api/admin/agents/platform-assistant", admin(s.handleGetPlatformAssistant))
 	mux.HandleFunc("POST /api/admin/agents/platform-assistant/ensure", admin(s.handleEnsurePlatformAssistant))
 	mux.HandleFunc("PATCH /api/admin/agents/platform-assistant", admin(s.handlePatchPlatformAssistant))

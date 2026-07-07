@@ -78,6 +78,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   const { t } = useLocale();
   const isPlan = msg.id === pendingPlanId;
   const isStreaming = !!streamingMsgId && (msg.id === streamingMsgId || msg.id.startsWith(`${streamingMsgId}-split-`));
+  const isAdmissionNotice = isAdmissionErrorCode(msg.metadata?.admissionCode);
 
   return (
     <div className="flex w-full justify-center px-4 py-2.5 min-w-0">
@@ -176,7 +177,20 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
               remarkDataImage AST plugin + custom img component.  The
               surfacedSrcs / suppressAllInlineImages props drive suppression
               of images already shown as attachedImages at the bubble top. */}
-          {msg.content && (
+          {msg.content && isAdmissionNotice && (
+            <div className="inline-flex max-w-full items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-[13px] font-normal leading-5 text-muted-foreground shadow-sm">
+              <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+              <div className="min-w-0">
+                <div className="font-medium text-foreground">
+                  {admissionNoticeTitle(msg.metadata?.admissionCode, t)}
+                </div>
+                <div className="mt-0.5 break-words">
+                  {msg.content}
+                </div>
+              </div>
+            </div>
+          )}
+          {msg.content && !isAdmissionNotice && (
             <ChatMarkdown
               text={msg.content}
               agentId={agentId}
@@ -350,3 +364,16 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
     </div>
   );
 });
+
+function isAdmissionErrorCode(code?: string): boolean {
+  return code === "web_chat_queue_full" ||
+    code === "web_chat_queue_timeout" ||
+    code === "web_chat_admission_busy";
+}
+
+function admissionNoticeTitle(code: string | undefined, t: (key: string) => string): string {
+  if (code === "web_chat_queue_timeout") {
+    return t("chat.admissionTimeoutTitle");
+  }
+  return t("chat.admissionBusyTitle");
+}

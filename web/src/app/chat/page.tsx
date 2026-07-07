@@ -10,6 +10,11 @@ import { shouldShowTerminationNotice, terminationDescription, terminationMetadat
 import { useLocale } from "@/i18n";
 import { Bot, Send, Copy, Check, SquarePen, MessageSquare, Wrench, ChevronDown, ChevronRight, Square } from "lucide-react";
 import { ChatMarkdown } from "@/components/chat-markdown";
+import {
+  formatChatAdmissionStatus,
+  removeChatAdmissionMessage,
+  upsertChatAdmissionMessage,
+} from "@/components/chat/admission";
 
 interface ChatMessage {
   id: string;
@@ -306,11 +311,31 @@ export default function ChatPage() {
             });
             break;
           }
+          case "queued":
+          case "queue_update": {
+            const content = formatChatAdmissionStatus(evt.data, t);
+            setMessages((prev) => upsertChatAdmissionMessage(prev, content));
+            break;
+          }
+          case "queue_admitted": {
+            setMessages((prev) => removeChatAdmissionMessage(prev));
+            break;
+          }
           case "error": {
             const message = evt.data?.message || "Unknown error";
+            const admissionCode = typeof evt.data?.code === "string" ? evt.data.code : undefined;
+            const admissionReason = typeof evt.data?.reason === "string" ? evt.data.reason : undefined;
             setMessages((prev) => [
-              ...prev,
-              { id: `e-${Date.now()}`, role: "agent", content: `⚠️ ${message}`, timestamp: Date.now() },
+              ...removeChatAdmissionMessage(prev),
+              {
+                id: `e-${Date.now()}`,
+                role: "agent",
+                content: message,
+                timestamp: Date.now(),
+                metadata: admissionCode
+                  ? { admissionCode, admissionReason }
+                  : undefined,
+              },
             ]);
             break;
           }
@@ -339,11 +364,12 @@ export default function ChatPage() {
       ]);
     } finally {
       abortRef.current = null;
+      setMessages((prev) => removeChatAdmissionMessage(prev));
       setSending(false);
       setStopping(false);
       textareaRef.current?.focus();
     }
-  }, [input, selectedAgent, sessionId, sending, loadSessions]);
+  }, [input, selectedAgent, sessionId, sending, loadSessions, t]);
 
   const handleStop = useCallback(() => {
     if (!selectedAgent || !sessionId || stopInFlightRef.current) return;

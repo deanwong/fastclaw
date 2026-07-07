@@ -179,6 +179,18 @@ type TaskQueueCfg struct {
 	TaskTimeoutSec int `json:"taskTimeoutSec,omitempty"`
 }
 
+type WebChatAdmissionCfg struct {
+	Enabled                *bool `json:"enabled,omitempty"`
+	VMRunningMax           int   `json:"vmRunningMax,omitempty"`
+	VMQueuedMax            int   `json:"vmQueuedMax,omitempty"`
+	UserRunningMaxPerVM    int   `json:"userRunningMaxPerVM,omitempty"`
+	UserQueuedMaxPerVM     int   `json:"userQueuedMaxPerVM,omitempty"`
+	AgentRunningMaxPerVM   int   `json:"agentRunningMaxPerVM,omitempty"`
+	AgentQueuedMaxPerVM    int   `json:"agentQueuedMaxPerVM,omitempty"`
+	QueueWaitTimeoutSec    int   `json:"queueWaitTimeoutSec,omitempty"`
+	QueueStatusIntervalSec int   `json:"queueStatusIntervalSec,omitempty"`
+}
+
 // UnitTokenCfg controls optional per-chatter token injection into fresh
 // sandbox environments. Workcode is resolved from the active chatter and sent
 // as X-External-User-Id by the caller.

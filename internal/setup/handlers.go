@@ -1069,12 +1069,13 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusNotFound, map[string]any{"error": "agent not found"})
 		return
 	}
+	agentID := ag.Name()
 	uid := s.effectiveUserID(r)
 	if uid == "" {
 		jsonResponse(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 		return
 	}
-	if state, blocked, err := s.blockArchivedChatSession(r.Context(), uid, ag.Name(), req.SessionID); err != nil {
+	if state, blocked, err := s.blockArchivedChatSession(r.Context(), uid, agentID, req.SessionID); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	} else if blocked {
@@ -1085,6 +1086,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	admissionLease, ok := s.acquireImmediateWebChatAdmission(w, r, uid, agentID, req.SessionID)
+	if !ok {
+		return
+	}
+	defer admissionLease.Release()
 	atts := req.allAttachments()
 	msgText := req.Message
 	if !req.preMaterialized() {
@@ -1092,7 +1098,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		// projects/<pid>/ when the session belongs to one. Best-effort:
 		// failure → empty pid → loose-chat scope (the historical
 		// behavior).
-		projectID := s.resolveSessionProject(r.Context(), r, ag.Name(), req.SessionID)
+		projectID := s.resolveSessionProject(r.Context(), r, agentID, req.SessionID)
 		paths, err := ag.WriteSessionAttachments(r.Context(), req.SessionID, projectID, atts)
 		if err != nil {
 			jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -1264,6 +1270,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusNotFound, map[string]any{"error": "agent not found"})
 		return
 	}
+	agentID := ag.Name()
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": "streaming unsupported"})
@@ -1274,7 +1281,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 		return
 	}
-	if state, blocked, err := s.blockArchivedChatSession(r.Context(), uid, ag.Name(), req.SessionID); err != nil {
+	if state, blocked, err := s.blockArchivedChatSession(r.Context(), uid, agentID, req.SessionID); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	} else if blocked {
@@ -1293,6 +1300,17 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	// the wire immediately, not held until the response closes.
 	w.Header().Set("X-Accel-Buffering", "no")
 	flusher.Flush()
+
+	admissionLease, ok := s.acquireWebChatAdmission(w, r, flusher, uid, agentID, req.SessionID)
+	if !ok {
+		return
+	}
+	admissionLeaseTransferred := false
+	defer func() {
+		if !admissionLeaseTransferred {
+			admissionLease.Release()
+		}
+	}()
 	atts := req.allAttachments()
 	imageURLs := req.inlineImageURLs()
 	msgText := req.Message
@@ -1312,7 +1330,6 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	// the first emitted event. The hub buffers in-flight events so
 	// dispatch from emitEvent never blocks even if we're slow to drain.
 	hub := s.chatEventHub()
-	agentID := ag.Name()
 	sub, unsubscribe := hub.Subscribe(uid, agentID, req.SessionID)
 	defer unsubscribe()
 
@@ -1334,11 +1351,13 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	go watchDetachedTurnTimeout(agentCtx, cancel, agentDone, s.dataStore, hub, uid, agentID, req.SessionID, agentTurnTimeout)
 	go func() {
 		defer close(agentDone)
+		defer admissionLease.Release()
 		// events param stays nil — emitEvent now fans out via the
 		// streamCtx attached above (persist + hub). The legacy channel
 		// path is no longer needed for this handler.
 		_ = ag.HandleWebChatStream(agentCtx, req.SessionID, req.ProjectID, uid, msgText, imageURLs, req.Params, nil)
 	}()
+	admissionLeaseTransferred = true
 
 	// Heartbeat keeps proxies (nginx 60s default, Cloudflare 100s, ELB
 	// 60s) from killing an idle SSE connection while the agent is
