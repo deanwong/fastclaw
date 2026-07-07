@@ -171,15 +171,13 @@ export default function ModelsPage() {
   const [modelTests, setModelTests] = useState<Record<number, ModelTestResult>>({});
   const [batchTesting, setBatchTesting] = useState(false);
 
-  // Add/Update is gated on every non-empty model having a green test
-  // result. Empty model rows are ignored (they get filtered out at
-  // save), an explicit "no models configured" provider is allowed
-  // through (rare but legal — e.g. seeding before the catalog is known).
+  // Add/Update requires at least one configured model, and every configured
+  // model must have passed its connection test.
   const cleanModelRows = formModels
     .map((m, idx) => ({ idx, id: m.id.trim() }))
     .filter((t) => t.id);
   const allModelsPassed =
-    cleanModelRows.length === 0 ||
+    cleanModelRows.length > 0 &&
     cleanModelRows.every((t) => modelTests[t.idx]?.status === "success");
   const formUsesBuiltInApiBase = usesBuiltInApiBase(formVendorId);
   const formUsesLockedTransport = usesLockedTransport(formVendorId);
@@ -510,6 +508,7 @@ export default function ModelsPage() {
   };
 
   const handleSaveProvider = async () => {
+    if (!allModelsPassed) return;
     const cleanedModels = formModels.filter((m) => m.id.trim());
     const editingRow = editingId
       ? providers.find((p) => p.id === editingId)
