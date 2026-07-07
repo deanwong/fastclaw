@@ -22,12 +22,19 @@ type Process struct {
 	stdout   *bufio.Scanner
 	stderr   io.ReadCloser
 
-	mu        sync.Mutex
-	nextID    atomic.Int64
-	pending   map[int]chan *Response
-	onNotify  func(Notification)
-	running   bool
-	cancelFn  context.CancelFunc
+	// mu guards pending, onNotify, running, cancelFn. Kept separate from
+	// writeMu so a slow stdin.Write can't stall response dispatch in the
+	// readLoop (a plugin whose stdin buffer filled up could otherwise
+	// deadlock the whole process).
+	mu       sync.Mutex
+	writeMu  sync.Mutex
+	nextID   atomic.Int64
+	pending  map[int]chan *Response
+	onNotify func(Notification)
+	running  bool
+	cancelFn context.CancelFunc
+
+	stopOnce sync.Once
 }
 
 // NewProcess creates a new plugin process from a manifest.
@@ -67,6 +74,10 @@ func (p *Process) Start(ctx context.Context) error {
 
 	cmd := exec.CommandContext(childCtx, parts[0], parts[1:]...)
 	cmd.Dir = p.manifest.Dir
+	// Put the plugin in its own process group so terminal Ctrl-C sent
+	// to fastclaw does not directly signal the plugin — shutdown must
+	// go through the JSON-RPC handshake in Stop().
+	setProcessGroup(cmd)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -122,6 +133,7 @@ func (p *Process) Call(ctx context.Context, method string, params interface{}) (
 		return nil, fmt.Errorf("plugin %s: not running", p.manifest.ID)
 	}
 	p.pending[id] = ch
+	stdin := p.stdin
 	p.mu.Unlock()
 
 	defer func() {
@@ -136,9 +148,9 @@ func (p *Process) Call(ctx context.Context, method string, params interface{}) (
 	}
 	data = append(data, '\n')
 
-	p.mu.Lock()
-	_, err = p.stdin.Write(data)
-	p.mu.Unlock()
+	p.writeMu.Lock()
+	_, err = stdin.Write(data)
+	p.writeMu.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("plugin %s: write: %w", p.manifest.ID, err)
 	}
@@ -178,16 +190,28 @@ func (p *Process) Notify(method string, params interface{}) error {
 	data = append(data, '\n')
 
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if !p.running {
+		p.mu.Unlock()
 		return fmt.Errorf("plugin %s: not running", p.manifest.ID)
 	}
-	_, err = p.stdin.Write(data)
+	stdin := p.stdin
+	p.mu.Unlock()
+
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	_, err = stdin.Write(data)
 	return err
 }
 
-// Stop gracefully shuts down the plugin process.
+// Stop gracefully shuts down the plugin process. Safe to call multiple
+// times; subsequent calls are no-ops.
 func (p *Process) Stop(timeout time.Duration) {
+	p.stopOnce.Do(func() {
+		p.stopInternal(timeout)
+	})
+}
+
+func (p *Process) stopInternal(timeout time.Duration) {
 	p.mu.Lock()
 	if !p.running {
 		p.mu.Unlock()
@@ -229,10 +253,15 @@ func (p *Process) Stop(timeout time.Duration) {
 		}
 	}
 
-	// Cancel any pending calls
+	// Cancel any pending calls. Non-blocking send: the response channel
+	// has capacity 1 and may already hold a late response, so a naked
+	// send would deadlock Stop.
 	p.mu.Lock()
 	for id, ch := range p.pending {
-		ch <- &Response{Error: &RPCError{Code: -1, Message: "plugin stopped"}}
+		select {
+		case ch <- &Response{Error: &RPCError{Code: -1, Message: "plugin stopped"}}:
+		default:
+		}
 		delete(p.pending, id)
 	}
 	p.mu.Unlock()
@@ -247,8 +276,18 @@ func (p *Process) IsRunning() bool {
 
 func (p *Process) readLoop() {
 	defer func() {
+		// Fail any in-flight Calls when the plugin exits (crash, kill,
+		// or clean EOF). Without this, callers block forever on their
+		// response channel unless they set their own timeout.
 		p.mu.Lock()
 		p.running = false
+		for id, ch := range p.pending {
+			select {
+			case ch <- &Response{Error: &RPCError{Code: -1, Message: "plugin exited"}}:
+			default:
+			}
+			delete(p.pending, id)
+		}
 		p.mu.Unlock()
 	}()
 
@@ -277,11 +316,15 @@ func (p *Process) readLoop() {
 			ch, ok := p.pending[*msg.ID]
 			p.mu.Unlock()
 			if ok {
-				ch <- &Response{
+				select {
+				case ch <- &Response{
 					JSONRPC: "2.0",
 					Result:  msg.Result,
 					Error:   msg.Error,
 					ID:      *msg.ID,
+				}:
+				default:
+					// Caller already unblocked (ctx cancelled) — drop.
 				}
 			}
 		} else if msg.Method != "" {

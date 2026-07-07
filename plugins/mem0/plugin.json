@@ -7,8 +7,21 @@
   "command": "python3 plugin.py",
   "capabilities": ["hook"],
   "config": {
-    "url": "http://127.0.0.1:8100",
-    "apiKey": "",
-    "topK": 5
+    "url": {
+      "type": "string",
+      "default": "http://127.0.0.1:8100",
+      "required": false
+    },
+    "apiKey": {
+      "type": "string",
+      "default": "",
+      "sensitive": true,
+      "required": false
+    },
+    "topK": {
+      "type": "number",
+      "default": 5,
+      "required": false
+    }
   }
 }

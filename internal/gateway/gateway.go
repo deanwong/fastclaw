@@ -229,6 +229,11 @@ func (g *Gateway) Store() store.Store { return g.store }
 // TaskQueue returns the gateway's task queue.
 func (g *Gateway) TaskQueue() *taskqueue.Queue { return g.taskQueue }
 
+// PluginManager returns the shared plugin.Manager (or nil if plugins
+// are disabled). Exposed so the admin HTTP handlers can query real
+// runtime state instead of re-scanning plugins/ from disk.
+func (g *Gateway) PluginManager() *plugin.Manager { return g.pluginMgr }
+
 // EnvConfig returns the bootstrap config (FASTCLAW_* env vars).
 func (g *Gateway) EnvConfig() *config.EnvConfig { return g.envCfg }
 

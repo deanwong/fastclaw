@@ -98,6 +98,32 @@ type Server struct {
 	workspace     *workspace.WorkspaceRuntime
 	shutdown      *shutdown.State
 	middleware    []func(http.Handler) http.Handler
+	plugins       PluginController
+}
+
+// PluginController is the surface the admin plugin handlers need from
+// the gateway's plugin manager. Kept as an interface so this package
+// does not import internal/plugin directly.
+type PluginController interface {
+	// PluginsInfo returns a snapshot of every discovered plugin.
+	PluginsInfo() []PluginInfo
+	// UpdatePluginConfig restarts a single plugin under the new
+	// enabled/config values. Called from handleUpdatePlugin so config
+	// edits take effect without a full gateway restart.
+	UpdatePluginConfig(ctx context.Context, id string, enabled bool, config map[string]interface{}) error
+}
+
+// PluginInfo is the plain-data view of one plugin, populated from the
+// manager's manifest + live process state.
+type PluginInfo struct {
+	ID           string   `json:"id"`
+	Name         string   `json:"name,omitempty"`
+	Type         string   `json:"type,omitempty"`
+	Version      string   `json:"version,omitempty"`
+	Description  string   `json:"description,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
+	Enabled      bool     `json:"enabled"`
+	Running      bool     `json:"running"`
 }
 
 // NewServer creates a setup wizard server on the given port.
@@ -230,6 +256,13 @@ func (s *Server) SetShutdownState(st *shutdown.State) {
 
 func (s *Server) SetTurnLifecycleCoordinator(svc *turnlifecycle.Coordinator) {
 	s.turnLifecycle = svc
+}
+
+// SetPluginController wires the plugin manager adapter. Optional — when
+// nil, /api/plugins endpoints fall back to filesystem-only scanning so
+// static admin UIs still render without a running plugin manager.
+func (s *Server) SetPluginController(pc PluginController) {
+	s.plugins = pc
 }
 
 func (s *Server) UseHTTPMiddleware(middleware func(http.Handler) http.Handler) {

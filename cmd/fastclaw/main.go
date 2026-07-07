@@ -24,6 +24,7 @@ import (
 	"github.com/fastclaw-ai/fastclaw/internal/enterpriseauth"
 	"github.com/fastclaw-ai/fastclaw/internal/gateway"
 	"github.com/fastclaw-ai/fastclaw/internal/observability"
+	"github.com/fastclaw-ai/fastclaw/internal/plugin"
 	"github.com/fastclaw-ai/fastclaw/internal/pubsub"
 	"github.com/fastclaw-ai/fastclaw/internal/redisx"
 	"github.com/fastclaw-ai/fastclaw/internal/setup"
@@ -95,6 +96,46 @@ func (a *apiResolver) DispatchFeishuWebhook(ctx context.Context, accountID strin
 
 func (a *apiResolver) DispatchLINEWebhook(ctx context.Context, accountID string, body []byte, signature string) ([]byte, int, error) {
 	return a.gw.DispatchLINEWebhook(ctx, accountID, body, signature)
+}
+
+// pluginController adapts the gateway's plugin.Manager to the
+// interface setup.Server expects, so the admin plugin endpoints can
+// query real runtime state and hot-apply config changes without
+// setup importing internal/plugin directly.
+type pluginController struct {
+	mgr *plugin.Manager
+}
+
+func (p *pluginController) PluginsInfo() []setup.PluginInfo {
+	if p == nil || p.mgr == nil {
+		return nil
+	}
+	instances := p.mgr.Plugins()
+	out := make([]setup.PluginInfo, 0, len(instances))
+	for _, inst := range instances {
+		if inst == nil || inst.Manifest == nil {
+			continue
+		}
+		running := inst.Process != nil && inst.Process.IsRunning()
+		out = append(out, setup.PluginInfo{
+			ID:           inst.Manifest.ID,
+			Name:         inst.Manifest.Name,
+			Type:         inst.Manifest.Type,
+			Version:      inst.Manifest.Version,
+			Description:  inst.Manifest.Description,
+			Capabilities: inst.Manifest.Capabilities,
+			Enabled:      inst.Enabled,
+			Running:      running,
+		})
+	}
+	return out
+}
+
+func (p *pluginController) UpdatePluginConfig(ctx context.Context, id string, enabled bool, cfg map[string]interface{}) error {
+	if p == nil || p.mgr == nil {
+		return fmt.Errorf("plugin manager not available")
+	}
+	return p.mgr.UpdatePluginConfig(ctx, id, enabled, cfg)
 }
 
 func main() {
@@ -226,6 +267,9 @@ func runGateway(port int) error {
 	webSrv.SetWebChannel(gw.WebChannel())
 	webSrv.SetShutdownState(shutdownState)
 	webSrv.SetTurnLifecycleCoordinator(turnLifecycle)
+	if pm := gw.PluginManager(); pm != nil {
+		webSrv.SetPluginController(&pluginController{mgr: pm})
+	}
 	if !env.APM.HTTPTraceEnabled {
 		if apmLogger != nil {
 			slog.Info("ht-apm http tracing disabled by env",
@@ -268,12 +312,24 @@ func runGateway(port int) error {
 	basePath := setup.NormalizeBasePath(env.Gateway.BasePath)
 	slog.Info("gateway starting", "port", port, "bind", bindMode, "basePath", basePath)
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	// Wire signal handling manually (rather than signal.NotifyContext)
+	// so a second Ctrl-C after graceful shutdown starts can force-exit
+	// the process. Without this escape hatch, a plugin subprocess that
+	// hangs during shutdown would leave the user stuck in an
+	// unresponsive terminal — see docs/plugin/plugin-review.md §3.7.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
 	go func() {
-		<-ctx.Done()
+		<-sigCh
 		shutdownState.StartDrain()
-		slog.Info("shutdown signal received, entering drain mode")
+		slog.Info("shutdown signal received, entering drain mode (press Ctrl-C again to force exit)")
+		cancel()
+		<-sigCh
+		slog.Warn("second shutdown signal received, forcing exit")
+		os.Exit(130)
 	}()
 	if err := turnLifecycle.Start(ctx); err != nil {
 		return fmt.Errorf("start turn lifecycle coordinator: %w", err)

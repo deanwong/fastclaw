@@ -10,7 +10,7 @@
 
 - 本次全面复核了 `internal/plugin/**` 全部 7 个文件、gateway 接线、setup handlers、前端页面，以及 `plugins/` 目录下的 5 个具体插件（`cognee`、`fastclaw-plugin-demo`、`mem0`、`openclaw-plugin-demo`、`post-turn-echo-demo`）。
 - 上一版的 8 类问题 **全部仍存在**。
-- 本次新增 6 项来自代码/插件仓的具体问题（第 3 节 3.1–3.6），其中 1 项（3.1 manifest schema 不兼容 → mem0 加载失败）已代码复现为 P0 bug。
+- 本次新增 7 项来自代码/插件仓的具体问题（第 3 节 3.1–3.7），其中 2 项（3.1 manifest schema 不兼容 → mem0 加载失败；3.7 Ctrl-C 无法退出）已在实机复现为 P0 bug。
 - `docs/plugin/plugin-config-schema.md`、`plugin-trust-and-boundaries.md`、`plugins/config-schema-demo/` 等文件目前**未被 review 覆盖**——它们是未提交的探索性草稿，落地时应回到本 review 的清单上再对齐一次。
 
 ---
@@ -355,6 +355,66 @@ Go `json.Unmarshal` 直接报 `cannot unmarshal string into Go struct field Mani
 
 **建议**：manifest 允许 `command` 是 `string | []string`；string 形式改用 shell-aware 切分（如 `github.com/google/shlex`）。
 
+### 3.7 Ctrl-C 无法退出进程，需要 `kill -9` —— 🔴 P0（实机复现）
+
+**现象**：终端里跑 `fastclaw`，按 Ctrl-C 后日志打出 `shutdown signal received, entering drain mode`，紧接着所有 Python plugin 抛 `KeyboardInterrupt`，然后**主进程挂死不返回**。用户再按 `^C^C^C` 全部被吞掉，只能用 `kill -9` 或关终端。
+
+真实日志片段：
+
+```
+^Ctime=... level=INFO msg="shutdown signal received, entering drain mode"
+time=... level=INFO msg="plugin stderr" plugin=cognee line="Traceback (most recent call last):"
+time=... level=INFO msg="plugin stderr" plugin=cognee line="  File \".../cognee/plugin.py\", line 802, in main"
+time=... level=INFO msg="plugin stderr" plugin=cognee line="    for line in sys.stdin:"
+time=... level=INFO msg="plugin stderr" plugin=cognee line=KeyboardInterrupt
+time=... level=INFO msg="plugin stderr" plugin=fastclaw-plugin-demo line=KeyboardInterrupt
+^C^C^C   ← 无响应
+```
+
+**根因链（三个缺陷叠加，缺一不至于挂到 kill -9）**：
+
+**(a) SIGINT 被广播到整个进程组**——`process.go:68` 用 `exec.CommandContext` 启动子进程，**没有设 `SysProcAttr{Setpgid: true}`**（`grep -rn SysProcAttr internal/plugin/` 为空）。Linux 下 `fork+exec` 出的子进程默认继承父进程的进程组 ID，终端 Ctrl-C 内核会把 SIGINT 发给**整个前台进程组**，主进程和所有 plugin **同时**收到。plugin 在 `for line in sys.stdin:` 上被打断抛 `KeyboardInterrupt` **瞬间死掉**，这时主进程根本还没来得及发 `MethodShutdown` RPC——`plugin.py` 里的 `elif method == "shutdown":` 清理分支永远走不到。
+
+**(b) plugin 死掉后主进程在途 `Call` 永远返回不了**（真正挂死的地方）——子进程死 → `readLoop.Scan()` 收 EOF 退出 → `process.go:249-253` 的 defer 只把 `running=false`，**从来不 drain `pending`**。任何这时在 `process.go:149` `select { case resp := <-ch: }` 上等着的 `Call()` 就永远卡住。这里雪上加霜的是：`hook.fire` 有 10s timeout（`hook_adapter.go:38`）能自己解开，但 `tool.execute` / `provider.execute` / `channel.send` 全部用调用方 ctx（`manager.go:295,333,352`），**没有独立超时**——只要调用方 ctx 没超时，这些 Call 就永远挂。挂着的 Call 拖住 agent turn；agent turn 拖住 `taskQueue.Drain(drainCtx)`（`gateway.go:668`）；某些收尾还可能拖住 `wg.Wait()`（`gateway.go:674`）永远不返回。
+
+**(c) 二次 Ctrl-C 打不掉进程**（用户被彻底困住）——`cmd/fastclaw/main.go:271` 用 `signal.NotifyContext(ctx, SIGINT, SIGTERM)`。Go 的 `NotifyContext` 在 `stop()` 被调用前会**一直**拦截这两个信号；`defer stop()` 又要等 `runAgentGateway` 返回才跑。用户卡在 `gw.Run(ctx)` 出不来 → 后续 `^C^C^C` 全部被 Go signal 层**默默吞掉**，用户失去 escape hatch。
+
+**验证方式**：
+- 独立进程组缺失：`grep -rn 'SysProcAttr\|Setpgid' internal/plugin/ cmd/fastclaw/` → 无输出。
+- pending 未 drain：`process.go:248-253` defer 里没有遍历 `p.pending`。
+- 二次 SIGINT 无兜底：`cmd/fastclaw/main.go:273-277` 的 goroutine 只做了 `StartDrain()` + 打一行日志，没有第二次触发的强退分支。
+
+**建议（三条必须一起打，缺一挂死概率显著下降但仍存在）**：
+
+1. **让 plugin 子进程独立进程组**——`process.go:68` 之后加：
+   ```go
+   cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+   ```
+   这样终端 SIGINT 不再直接送到 plugin。plugin 只在主进程发 `MethodShutdown` RPC 或 stdin 关闭后才退，恢复正规 `Call("shutdown") → Wait/Kill` 链路，plugin 内的 shutdown 清理逻辑（cognee 的向量库 flush 等）能真正跑到。
+   
+   Windows/darwin 需要各自的等价处理（darwin 上 `Setpgid: true` 同样可用；Windows 需要 `CreationFlags: CREATE_NEW_PROCESS_GROUP`）——建议 build tag 分平台。
+
+2. **`readLoop` 退出时 drain `pending`**——把 `process.go:249-253` 的 defer 改成：
+   ```go
+   defer func() {
+       p.mu.Lock()
+       p.running = false
+       for id, ch := range p.pending {
+           select {
+           case ch <- &Response{Error: &RPCError{Code: -1, Message: "plugin exited"}}:
+           default:
+           }
+           delete(p.pending, id)
+       }
+       p.mu.Unlock()
+   }()
+   ```
+   注意用非阻塞 select（`pending` 的 chan 是 buffer=1，可能已被 `Stop()` 里的 drain 抢先塞满，正常路径也可能有响应已到）。这条与 3.4 第 4 点是同一处代码，落地时**要合并**成一次修改。
+
+3. **二次 SIGINT 强退兜底**——把 `cmd/fastclaw/main.go:271-277` 改造：不用 `signal.NotifyContext`，改自己开 `signal.Notify(sigCh, SIGINT, SIGTERM)`。第一次触发调 `cancel()` 走 graceful drain；**第二次直接 `os.Exit(130)`**（130 是 128+SIGINT 的约定 exit code）。这是 kubectl / docker / containerd 通行的兜底做法，给用户一个必然生效的 escape hatch，任何未来的挂死也能砸掉。
+
+**优先级**：三条都是 P0，但从"最小改动 → 最大止血"排序应当是 (1) → (2) → (3)。单独打 (1) 能修 95% 的正常 Ctrl-C 场景；(2) 修子进程崩溃/OOM 场景；(3) 是最后一道防线。
+
 ---
 
 ## 4. 与同类框架的差异对比
@@ -387,8 +447,9 @@ Go `json.Unmarshal` 直接报 `cannot unmarshal string into Go struct field Mani
 
 | 优先级 | 项 | 出处 | 一句话行动 |
 |---|---|---|---|
+| **P0** | Ctrl-C 挂死进程，需要 kill -9 | 3.7 | plugin 子进程用 `Setpgid: true` 独立进程组；`readLoop` 退出时 drain pending；`main.go` 二次 SIGINT 直接 `os.Exit(130)` |
 | **P0** | 修 `mem0` schema 与 loader 不兼容 → 静默加载失败 | 3.1 | 让 `ConfigSchema` 兼容 bare-value 形式，或修 `plugins/mem0/plugin.json`；同时 `loadManifest` 失败应 error 而非静默 |
-| **P0** | 修 `Process` 的三处锁/生命周期缺陷 | 3.4 + 2.3 | 拆 `writeMu`；`Stop` drain 用非阻塞 send；`Stop` 用 `sync.Once`；`readLoop` 退出时也 drain pending |
+| **P0** | 修 `Process` 的三处锁/生命周期缺陷 | 3.4 + 2.3 | 拆 `writeMu`；`Stop` drain 用非阻塞 send；`Stop` 用 `sync.Once`；`readLoop` 退出时也 drain pending（与 3.7 第 2 条合并） |
 | **P0** | 修目录名 vs `manifest.ID` 一致性 | 2.1 | `loadManifest` 强校验 `manifest.ID == filepath.Base(dir)`，不一致直接拒绝加载 |
 | **P1** | 配置改动热生效 + `status` 读真实进程状态 | 2.2 + 3.5 | `handleUpdatePlugin` 之后走 manager stop→apply→start；`handleListPlugins` 改问 manager |
 | **P1** | `Default` 支持非 string 类型 | 3.2 | `Default` 改 `json.RawMessage`；initialize 时按 `type` 校验 |
@@ -401,4 +462,4 @@ Go `json.Unmarshal` 直接报 `cannot unmarshal string into Go struct field Mani
 | **P3** | 界定 plugin-tool 与 MCP-server 的定位边界 | 2.7 | 长期评估让 plugin.tool 直接复用 MCP |
 | **P3** | 重复 ID 告警、写入作用域核实、安装流程 | 2.8 | Discover 遇重复 ID 报 warn；前端 “Install Plugin” 接线或删除 |
 
-**首个 PR 建议范围**：3 个 P0 一起打包（schema 兼容 / Process 三处修 / 目录名一致性），三个都不改协议、不动 UI，改动集中在 `internal/plugin/`，测试面小。P1 的 3 条各自成一个 PR 更合适。
+**首个 PR 建议范围**：3.7（Ctrl-C 挂死）单独打一个 PR，最紧急、影响所有开发者日常，且 3 条子改动都集中在 `internal/plugin/process.go` + `cmd/fastclaw/main.go`，改动很小。3.7 的第 2 条（`readLoop` drain pending）顺手把 3.4 的第 4 点吞掉。剩余 P0（3.1 schema 兼容 / 3.4 Process 锁 / 2.1 目录名一致性）可以打包成第二个 PR，都不改协议、不动 UI，改动集中在 `internal/plugin/`。P1 的 3 条各自成一个 PR 更合适。

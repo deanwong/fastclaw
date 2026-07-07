@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -50,11 +51,63 @@ type Manifest struct {
 }
 
 // ManifestConfigDef describes a config field in plugin.json.
+//
+// It supports two forms in the JSON manifest:
+//
+//  1. Struct form (preferred):
+//     "topK": {"type": "number", "default": 5, "required": false, "sensitive": false}
+//
+//  2. Bare-value form (legacy):
+//     "topK": 5
+//     "url":  "http://127.0.0.1:8100"
+//
+// The bare-value form is normalized so Default carries the raw JSON
+// value (5, "http://...") and Type is inferred from the JSON kind
+// ("number", "string", "boolean", "object", "array"). This keeps
+// numeric/boolean defaults typed rather than string-coerced.
 type ManifestConfigDef struct {
-	Type      string `json:"type"`
-	Required  bool   `json:"required,omitempty"`
-	Sensitive bool   `json:"sensitive,omitempty"`
-	Default   string `json:"default,omitempty"`
+	Type      string          `json:"type"`
+	Required  bool            `json:"required,omitempty"`
+	Sensitive bool            `json:"sensitive,omitempty"`
+	Default   json.RawMessage `json:"default,omitempty"`
+}
+
+// UnmarshalJSON accepts either the struct form or a bare default value.
+func (d *ManifestConfigDef) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		type raw ManifestConfigDef
+		var r raw
+		if err := json.Unmarshal(data, &r); err != nil {
+			return err
+		}
+		*d = ManifestConfigDef(r)
+		return nil
+	}
+	// Bare value: keep it as Default, infer Type.
+	d.Default = append(d.Default[:0], trimmed...)
+	d.Type = inferJSONType(trimmed)
+	return nil
+}
+
+func inferJSONType(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	switch raw[0] {
+	case '"':
+		return "string"
+	case 't', 'f':
+		return "boolean"
+	case 'n':
+		return ""
+	case '[':
+		return "array"
+	case '{':
+		return "object"
+	default:
+		return "number"
+	}
 }
 
 // PluginInstance holds a loaded plugin's manifest, process, and runtime state.
@@ -100,11 +153,20 @@ func (m *Manager) Discover(paths []string) error {
 			pluginDir := filepath.Join(dir, entry.Name())
 			manifest, err := loadManifest(pluginDir)
 			if err != nil {
-				slog.Warn("plugin: skip directory", "path", pluginDir, "error", err)
+				// Fail loud rather than silently skipping — a broken
+				// manifest here means the plugin is invisible in the UI
+				// and cannot be enabled or debugged.
+				slog.Error("plugin: manifest rejected", "path", pluginDir, "error", err)
 				continue
 			}
 
 			m.mu.Lock()
+			if existing, dup := m.plugins[manifest.ID]; dup {
+				slog.Warn("plugin: duplicate id, overriding earlier entry",
+					"id", manifest.ID,
+					"previous", existing.Manifest.Dir,
+					"new", manifest.Dir)
+			}
 			m.plugins[manifest.ID] = &PluginInstance{
 				Manifest: manifest,
 				Enabled:  true,
@@ -196,6 +258,52 @@ func (m *Manager) Plugins() []*PluginInstance {
 		result = append(result, inst)
 	}
 	return result
+}
+
+// UpdatePluginConfig hot-applies a config/enabled change to a single
+// plugin. If enabled goes false the running process is stopped; if
+// enabled is true the process is restarted with the new config, so
+// initialize sees the fresh values. Safe to call on plugins that are
+// currently stopped.
+func (m *Manager) UpdatePluginConfig(ctx context.Context, id string, enabled bool, cfg map[string]interface{}) error {
+	m.mu.Lock()
+	inst, ok := m.plugins[id]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("plugin %s: not discovered", id)
+	}
+	inst.Enabled = enabled
+	inst.Config = cfg
+	prev := inst.Process
+	m.mu.Unlock()
+
+	if prev != nil && prev.IsRunning() {
+		prev.Stop(shutdownTimeout)
+	}
+	if !enabled {
+		return nil
+	}
+
+	proc := NewProcess(inst.Manifest)
+	proc.SetNotifyHandler(func(n Notification) {
+		m.handleNotification(id, n)
+	})
+	m.mu.Lock()
+	inst.Process = proc
+	m.mu.Unlock()
+
+	if err := proc.Start(ctx); err != nil {
+		return fmt.Errorf("plugin %s: start: %w", id, err)
+	}
+	initCfg := cfg
+	if initCfg == nil {
+		initCfg = map[string]interface{}{}
+	}
+	if _, err := proc.Call(ctx, MethodInitialize, InitializeParams{Config: initCfg}); err != nil {
+		proc.Stop(shutdownTimeout)
+		return fmt.Errorf("plugin %s: initialize: %w", id, err)
+	}
+	return nil
 }
 
 // Plugin returns a specific plugin by ID.
@@ -474,6 +582,13 @@ func loadManifest(dir string) (*Manifest, error) {
 	}
 	if m.Command == "" {
 		return nil, fmt.Errorf("%s: missing command field", path)
+	}
+	// Directory name must match manifest.ID so the HTTP layer (which
+	// keys by directory name) and manager (which keys by manifest.ID)
+	// see the same identifier. Otherwise enable/disable becomes a
+	// silent no-op — see docs/plugin/plugin-review.md §2.1.
+	if base := filepath.Base(dir); base != m.ID {
+		return nil, fmt.Errorf("%s: manifest.id %q does not match directory name %q", path, m.ID, base)
 	}
 
 	m.Dir = dir

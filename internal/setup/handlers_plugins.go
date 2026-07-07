@@ -12,27 +12,62 @@ import (
 // --- Plugins ---
 
 func (s *Server) handleListPlugins(w http.ResponseWriter, r *http.Request) {
+	cfg, _ := s.loadUserConfig(r)
+
+	// Preferred path: ask the plugin manager for the live view. This
+	// correctly reflects manifest-rejection (e.g. mem0 with a broken
+	// schema won't appear as a phantom "running" entry) and reports
+	// the actual process state rather than deriving it from config.
+	if s.plugins != nil {
+		infos := s.plugins.PluginsInfo()
+		out := make([]map[string]any, 0, len(infos))
+		for _, info := range infos {
+			enabled := info.Enabled
+			if cfg != nil && cfg.Plugins.Entries != nil {
+				if pe, ok := cfg.Plugins.Entries[info.ID]; ok {
+					enabled = pe.Enabled
+				}
+			}
+			status := "stopped"
+			if info.Running {
+				status = "running"
+			}
+			out = append(out, map[string]any{
+				"id":           info.ID,
+				"name":         info.Name,
+				"type":         info.Type,
+				"version":      info.Version,
+				"description":  info.Description,
+				"capabilities": info.Capabilities,
+				"status":       status,
+				"enabled":      enabled,
+				"running":      info.Running,
+			})
+		}
+		jsonResponse(w, http.StatusOK, out)
+		return
+	}
+
+	// Fallback: manager not wired — scan the plugins directory
+	// directly. Status here is derived from config only.
 	pluginsDir, err := config.PluginsDir()
 	if err != nil {
 		jsonResponse(w, http.StatusOK, []any{})
 		return
 	}
-
-	cfg, _ := s.loadUserConfig(r)
 	entries, err := os.ReadDir(pluginsDir)
 	if err != nil {
 		jsonResponse(w, http.StatusOK, []any{})
 		return
 	}
 
-	var plugins []map[string]any
+	plugins := make([]map[string]any, 0, len(entries))
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
 		id := entry.Name()
 
-		// Read plugin.json for metadata
 		pluginType := "unknown"
 		version := ""
 		manifestPath := filepath.Join(pluginsDir, id, "plugin.json")
@@ -68,10 +103,6 @@ func (s *Server) handleListPlugins(w http.ResponseWriter, r *http.Request) {
 			"enabled": enabled,
 		})
 	}
-	if plugins == nil {
-		jsonResponse(w, http.StatusOK, []any{})
-		return
-	}
 	jsonResponse(w, http.StatusOK, plugins)
 }
 
@@ -82,6 +113,33 @@ func (s *Server) handleListPlugins(w http.ResponseWriter, r *http.Request) {
 // the per-plugin runtime state (running/stopped) the admin /api/plugins
 // endpoint exposes.
 func (s *Server) handleListHookPlugins(w http.ResponseWriter, r *http.Request) {
+	// Prefer the manager view so a plugin whose manifest failed to
+	// load doesn't linger in the per-agent hook picker.
+	if s.plugins != nil {
+		infos := s.plugins.PluginsInfo()
+		out := make([]map[string]any, 0, len(infos))
+		for _, info := range infos {
+			isHook := info.Type == "hook"
+			for _, c := range info.Capabilities {
+				if c == "hook" {
+					isHook = true
+					break
+				}
+			}
+			if !isHook {
+				continue
+			}
+			out = append(out, map[string]any{
+				"id":          info.ID,
+				"name":        info.Name,
+				"description": info.Description,
+				"version":     info.Version,
+			})
+		}
+		jsonResponse(w, http.StatusOK, out)
+		return
+	}
+
 	pluginsDir, err := config.PluginsDir()
 	if err != nil {
 		jsonResponse(w, http.StatusOK, []any{})
@@ -92,7 +150,7 @@ func (s *Server) handleListHookPlugins(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusOK, []any{})
 		return
 	}
-	var out []map[string]any
+	out := make([]map[string]any, 0, len(entries))
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -132,10 +190,6 @@ func (s *Server) handleListHookPlugins(w http.ResponseWriter, r *http.Request) {
 			"version":     manifest["version"],
 		})
 	}
-	if out == nil {
-		jsonResponse(w, http.StatusOK, []any{})
-		return
-	}
 	jsonResponse(w, http.StatusOK, out)
 }
 
@@ -171,6 +225,20 @@ func (s *Server) handleUpdatePlugin(w http.ResponseWriter, r *http.Request) {
 	if err := s.saveUserConfig(r, cfg); err != nil {
 		jsonResponse(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
+	}
+
+	// Apply the change to the live plugin manager. Without this the UI
+	// would report success and the config would be persisted, but the
+	// running process wouldn't reflect the new enabled/config values
+	// until the next fastclaw restart. See review §2.2.
+	if s.plugins != nil {
+		if err := s.plugins.UpdatePluginConfig(r.Context(), id, entry.Enabled, entry.Config); err != nil {
+			jsonResponse(w, http.StatusOK, map[string]any{
+				"ok":      true,
+				"warning": "config saved but hot-reload failed: " + err.Error(),
+			})
+			return
+		}
 	}
 
 	jsonResponse(w, http.StatusOK, map[string]any{"ok": true})
