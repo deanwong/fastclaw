@@ -1,122 +1,404 @@
 # Plugin 实现 Review 与同类框架差异对比
 
-> 评审对象：`internal/plugin/`（协议、进程、manager、各 adapter）、gateway 接线（`internal/gateway/gateway.go`、`userspace.go`）、HTTP 层（`internal/setup/handlers_plugins.go`）、前端（`web/src/app/plugins/`）。
+> 评审对象：`internal/plugin/`（协议、进程、manager、各 adapter）、gateway 接线（`internal/gateway/gateway.go`）、HTTP 层（`internal/setup/handlers_plugins.go`）、前端（`web/src/app/plugins/`）、`plugins/` 目录下的 5 个实体插件。
 > 对比对象：OpenClaw、Claude Code plugins、Model Context Protocol (MCP)。
-> 日期：2026-07-06
+> 日期：2026-07-07（首版 2026-07-06 已归档为下文历史备注）。
+
+---
+
+## 0. 距离上一版的变化
+
+- 本次全面复核了 `internal/plugin/**` 全部 7 个文件、gateway 接线、setup handlers、前端页面，以及 `plugins/` 目录下的 5 个具体插件（`cognee`、`fastclaw-plugin-demo`、`mem0`、`openclaw-plugin-demo`、`post-turn-echo-demo`）。
+- 上一版的 8 类问题 **全部仍存在**。
+- 本次新增 6 项来自代码/插件仓的具体问题（第 3 节 3.1–3.6），其中 1 项（3.1 manifest schema 不兼容 → mem0 加载失败）已代码复现为 P0 bug。
+- `docs/plugin/plugin-config-schema.md`、`plugin-trust-and-boundaries.md`、`plugins/config-schema-demo/` 等文件目前**未被 review 覆盖**——它们是未提交的探索性草稿，落地时应回到本 review 的清单上再对齐一次。
+
+---
+
+## 附录 A：Plugin 与主进程的整体调用图
+
+本节把 plugin 子进程如何和 fastclaw 主进程连起来、以及四个扩展点（tool / channel / provider / hook）各自的调用路径讲清楚。所有代码位置以 `internal/plugin/` 与 `internal/gateway/gateway.go` 当前版本为准。
+
+### A.1 顶层视图：一个插件的生命周期
+
+```
+                fastclaw 主进程                              plugin 子进程
+                                                            (独立 OS 进程)
+   ┌──────────────────────────────────┐
+   │ gateway.Run()                    │
+   │  └─ pluginMgr = NewManager(bus)  │
+   │     Discover(paths)  ──扫描目录── plugin.json                              
+   │     ApplyConfig(cfg) ──合并用户配置──                                       
+   │     StartAll(ctx)                │  fork/exec ─────► ┌──────────────────┐
+   │      ├─ NewProcess               │                  │  stdin  (读)     │
+   │      ├─ Start → exec.Cmd         │                  │  stdout (写)     │
+   │      │   stdin/stdout/stderr Pipe│◄──── stderr ─────┤  stderr (日志)   │
+   │      ├─ readLoop  goroutine ─────┤                  │                  │
+   │      ├─ logStderr goroutine ─────┤                  │  event loop:     │
+   │      └─ Call("initialize",cfg)   │──JSON-RPC req──► │   read stdin     │
+   │                                  │◄──JSON-RPC res── │   dispatch       │
+   │                                  │                  │   write stdout   │
+   │  RegisterPluginTools/Providers/  │  更多 JSON-RPC   │                  │
+   │  Hooks/ChannelAdapter …          │  按需 round-trip │                  │
+   │                                  │                  │                  │
+   │  ctx.Done()                      │                  │                  │
+   │  StopAll()                       │                  │                  │
+   │   ├─ Call("shutdown")            │─────────────────►│  cleanup, exit   │
+   │   ├─ stdin.Close()               │                  │                  │
+   │   └─ Wait / Kill on timeout      │                  └──────────────────┘
+   └──────────────────────────────────┘
+```
+
+**关键 primitive**（在 `internal/plugin/process.go` 里）：
+
+- `Call(method, params)`：同步请求，塞进 pending map，等 `readLoop` 派发响应。
+- `Notify(method, params)`：单向通知，没有 id、不等回应。
+- `readLoop`：唯一的 stdout 消费者。分派 `id != nil` 的 response 到 pending，其余走 `onNotify` 回到 `manager.handleNotification`。
+- `SetNotifyHandler`：`Manager.StartAll` 里注册；所有插件→主进程的**主动通知**都汇到这里再分发。
+
+### A.2 消息方向与谁发起
+
+| 方向 | 类型 | 例子 | 触发方 |
+|---|---|---|---|
+| 主 → 插件 | Request（等回应）| `initialize`、`shutdown`、`tool.list`、`tool.execute`、`provider.list`、`provider.execute`、`channel.send`、`hook.register`、`hook.fire`（同步 hook 点）| 主进程主动发 |
+| 主 → 插件 | Notification（不等）| `hook.fire`（异步 hook 点）| 主进程主动发 |
+| 插件 → 主 | Notification（不等）| `message.inbound`（channel 插件收到用户消息）、`chat.send`（hook 插件推送后续消息）| 插件主动发 |
+| 插件 → 主 | Response | 上一列所有 Request 的回应 | 由主进程 Request 触发 |
+
+**没有** 插件 → 主的 Request——协议里插件不能向主进程发起需要主进程返值的调用。所有 “插件想让主进程做事” 都通过 notification（`message.inbound` / `chat.send`）触发，主进程随后可能会用另一次 Request 走回来。
+
+### A.3 四个扩展点各自的调用路径
+
+#### A.3.1 Tool 插件——被 agent 主动调用的 “函数”
+
+用户消息进 agent、LLM 决定 “我要调用 `mem0_get_memory`”，然后走：
+
+```
+LLM chose a tool call
+      │
+      ▼
+agent tool registry ──► registered fn (在 tool_adapter.go)
+      │
+      │  fn(ctx, args json.RawMessage) string
+      │
+      ▼
+Manager.ExecuteTool(pluginID, name, args)
+      │  JSON-RPC Call "tool.execute"
+      ▼
+plugin.process ──stdin──►  plugin 子进程执行工具
+plugin.process ◄──stdout── {"result":"..."}
+      │
+      ▼
+tool result 回到 agent loop 作为 tool_result message
+```
+
+`RegisterPluginTools` 在 gateway 启动时对每个 tool 插件调一次 `tool.list`，把返回的每个工具用 `qualifiedName = pluginID + "_" + name` 注册进 tool registry。如果 tool 名跟 built-in 撞名，plugin 版本会**覆盖** built-in（`tool_adapter.go:42`）——这是有意的 override。
+
+#### A.3.2 Channel 插件——双向的 IM/聊天入口
+
+Channel 插件同时承担 “收” 和 “发” 两个方向。它不像 tool 被 agent 拉起来，而是**长期驻留、按事件驱动**。
+
+```
+用户在插件负责的渠道发消息 (feishu / discord / wecom / …)
+      │
+      ▼
+plugin 子进程通过自己的 SDK 拿到消息
+      │
+      │  发 notification "message.inbound"
+      ▼
+Manager.handleNotification("message.inbound")
+      │  组装 bus.InboundMessage
+      ▼
+bus.Inbound ──► userspace → agent loop → LLM → tool calls … → 最终回复
+      │
+      ▼
+channel manager 找 “这个 channel 对应的 Channel 实现” = ChannelAdapter
+      │
+      ▼
+ChannelAdapter.SendMessage(msg)
+      │
+      ▼
+Manager.SendToChannel(pluginID, chatID, text)
+      │  JSON-RPC Call "channel.send"
+      ▼
+plugin 子进程 ──通过 SDK 调 IM 平台 API─► 用户看到回复
+```
+
+关键点：
+- 插件在 `channels.Channel` 接口层被抽象成 `ChannelAdapter`（`channel_adapter.go`），channel manager 完全不知道背后是插件还是内置 channel。
+- Adapter 的 `Start` 只是阻塞等 ctx 完事——真正的接收动作在插件子进程里做，通过 `message.inbound` notification 主动推。
+- 对比 tool：**tool 是同步 request/response、单次；channel 是双向长连接**。
+
+#### A.3.3 Provider 插件——填充 “tool 类别下的一个后端” 的槽位
+
+**先解释 provider 是干嘛的**：fastclaw 里有一批 “抽象工具类别”——`web_search`、`image_gen`、`web_fetch`、`tts`。每个类别只对 LLM 暴露一个工具（例如就叫 `web_search`），但背后可以配 **多家实现**：exa、brave、tavily、searxng…… 每家实现就是一个 provider。运行时用 `Chain` 把 “按顺序尝试 provider A → 失败 fallback 到 B” 编排起来（`internal/toolproviders/registry.go`）。
+
+Provider 插件让 **第三方用一个子进程实现一个新 provider**（比如接一个私有的 kagi 客户端），插进已有的 chain 里去，跟内置的 exa/brave 走同一条 fallback 逻辑。
+
+```
+LLM 选中类别工具 (例如 web_search)
+      │
+      ▼
+tool fn = chain.Execute(ctx, args)
+      │
+      │  按 Chain.Order 顺序试各 provider
+      ▼
+Provider(kagi).Execute(req)     ← 这里 Provider 可能是插件适配器
+      │
+      ▼    (是插件时)
+pluginProvider.Execute → Manager.ExecuteProvider(pluginID, params)
+      │  params.Config 是本次 tenant 的凭证（每次都发，插件不许缓存）
+      │  JSON-RPC Call "provider.execute"
+      ▼
+plugin 子进程 ── HTTP → kagi API ──► 拿结果
+      │
+      ▼
+{text, error, retriable} 回到 pluginProvider.Execute
+      │
+      ├─ err ≠ nil / retriable=true → 抛 toolproviders.Retry(err)
+      │                                → chain 继续下一个 provider
+      └─ text ≠ "" → 直接返回给 tool fn
+```
+
+**关键差异 vs tool 插件**：
+- tool 插件的工具**直接**变成 LLM 可见工具（`mem0_get_memory`）；
+- provider 插件的能力**间接**通过一个类别工具（`web_search`）被 LLM 使用，而且和 built-in provider **可互换 + 可 fallback**。
+- provider 的 config（API key / endpoint / options / model）不是 initialize 时一次性下发，而是**每次 `provider.execute` 都随参重发**——这是显式的多租户设计，插件不能在自己进程里缓存凭证。
+
+`RegisterPluginProviders`（`provider_adapter.go:66`）在 gateway 启动时对所有 tool-capable 插件（是的，capability 复用 `tool` 名字）调一次 `provider.list`，把每个 `{category, name}` 组合注册进全局 `toolProviderRegistry`。冲突（同 category+name 已注册）时**替换** built-in——允许插件有意覆盖。
+
+#### A.3.4 Hook 插件——插到 agent loop 的 5 个生命周期点
+
+Hook 让插件**观察或修改** agent 在跑一轮对话时的关键时刻。5 个点定义在 `hook_adapter.go:15-21`：
+
+| 点 | 时机 | 同步/异步 | 用例 |
+|---|---|---|---|
+| `before_model_call` | 调 LLM 前 | **同步**（等回应，可改 messages）| 注入长期记忆（mem0/cognee）、注入系统提示 |
+| `after_model_call` | LLM 回应后 | 异步 | 观测、日志、指标 |
+| `before_tool_call` | 调 tool 前 | **同步**（可改 messages）| 参数改写、权限拦截 |
+| `after_tool_call` | tool 返回后 | 异步 | 记录 tool 使用、审计 |
+| `post_turn` | 一整轮 agent turn 结束 | 异步 | 追加内容（TTS 音频、翻译、总结）→ 通过 `chat.send` 推送 |
+
+```
+agent loop 到某个 hook point
+      │
+      ▼
+HookRegistry.Fire(point, hookContext)
+      │
+      ▼
+每个已注册的 HookFunc（含 plugin hook adapter 注册的那个）
+      │
+      ├─ 同步点：Manager.Process.Call("hook.fire", params)  ── 10s timeout
+      │            │
+      │            ▼
+      │         plugin 子进程处理，返回 {messages: [...]}
+      │            │
+      │            ▼
+      │         如果 messages 非空，覆盖 hc.Messages
+      │
+      └─ 异步点：Manager.Process.Notify("hook.fire", params)  ── fire-and-forget
+                   │
+                   ▼
+                plugin 处理（可选发 chat.send 通知回来）
+```
+
+Hook 插件是**唯一带 per-agent opt-in 的扩展点**：`RegisterPluginHooks(ctx, mgr, pluginID, agentRegistry, agentName)` 是 per-agent 调用的，agent 主动列出想开哪些 hook 插件才装（`userspace` 层）。tool / channel / provider 都是系统级全局注册，粒度差异是特意的。
+
+**`chat.send` 是 hook 的伴生机制**：`post_turn` 异步 hook 里插件可以主动发 `chat.send` notification，`Manager.handleNotification` 把它转成 `bus.OutboundMessage` 塞进 `bus.Outbound`，走跟 agent 主回复同一条出站路径。为了让 chat.send 的消息**排在** agent 主回复之后（不是之前抢镜），加了 50ms 默认延迟（`manager.go:26,431`），可通过 `FASTCLAW_PLUGIN_CHAT_SEND_DELAY_MS` 调。
+
+### A.4 四个扩展点的关系总览
+
+```
+                              plugin 子进程
+                                    │
+        ┌───────────────┬───────────┼──────────────┬──────────────┐
+        │               │           │              │              │
+       tool           channel    provider         hook       (可组合，同一
+        │               │           │              │        插件多 capability)
+        ▼               ▼           ▼              ▼
+  agent 可见工具  IM 双向接入   tool 类别的      agent loop
+  （直接 LLM 可调用）          一个后端          切面 (5 点)
+                              (间接被 LLM 用)
+        │               │           │              │
+        └── 系统级全局 ──┘           └── 系统级全局 ─┴── per-agent opt-in
+```
+
+**一个插件可以同时有多个 capability**——例如 `cognee` 同时是 `hook` 和 `tool`（`plugins/cognee/plugin.json`），一个 `plugins/xxx` 目录起一个子进程，通过 `capabilities: ["hook", "tool"]` 承担多重角色。
+
+### A.5 两条常见 “看起来相似但截然不同” 的路径
+
+**tool 插件 vs provider 插件**：都能被 LLM 用到工具——区别在于 tool 插件**新增一个工具**，provider 插件**替换/扩充一个已有类别工具的后端**。要新加一个 `send_email` 能力就用 tool；要给已有的 `web_search` 换个搜索引擎就用 provider。
+
+**message.inbound vs chat.send**（两者都是插件→主的 notification）：
+- `message.inbound` = “有个新用户消息”，会**触发一次 agent turn**（走 agent loop、调 LLM、调工具、生成回复）。
+- `chat.send` = “有一条已经准备好的消息要发出去”，**跳过 agent**，直接进 `bus.Outbound`。适合 post-turn hook 追加内容，不该用它来 “把用户输入喂给 agent”。
+
+搞混这两者会有很难调的 bug：用 `chat.send` 想触发 agent 时永远没反应；用 `message.inbound` 想追加内容会造成 agent 重跑一轮。
 
 ---
 
 ## 1. 当前实现概述
 
-FastClaw 的 plugin 是**独立子进程 + JSON-RPC 2.0 over stdin/stdout** 的扩展机制，与 skill / skill-pack（Markdown 内容包）是两套完全独立的系统。
+FastClaw 的 plugin 是 **独立子进程 + JSON-RPC 2.0 over stdin/stdout** 的扩展机制，与 skill / skill-pack（Markdown 内容包）是两套完全独立的系统。
 
-- **清单**：每个插件目录一个 `plugin.json`（`manager.go:37`），必填 `id`、`command`；`type` / `capabilities` 决定扩展点。
-- **进程**：`exec.CommandContext` 按空白切分 `command` 启动，newline-delimited JSON-RPC，1MB stdout buffer（`process.go:62-107`）。
-- **扩展点**：`tool`（`tool.list`/`tool.execute`）、`channel`（`channel.send` + `message.inbound`）、`provider`（`provider.list`/`provider.execute`，填充 web_search/image_gen 等 slot）、`hook`（5 个生命周期点，`before_*` 同步、其余异步）。
-- **生命周期**：`Discover → ApplyConfig → StartAll(initialize) → 注册进各子系统 → StopAll`（gateway 启动/退出时各一次，`gateway.go:653-677`）。
-- **权限**：hook 插件**按 agent opt-in**（`userspace.go:846`，默认拒绝，理由充分）；tool/provider/channel 插件系统级全局生效。
+- **清单**：每个插件目录一个 `plugin.json`（`manager.go:39`），必填 `id`、`command`；`type` / `capabilities` 决定扩展点。
+- **进程**：`exec.CommandContext` 按 `strings.Fields` 切分 `command` 启动（`process.go:62`），newline-delimited JSON-RPC，1 MB stdout buffer（`process.go:96–97`）。
+- **扩展点**：`tool`（`tool.list` / `tool.execute`）、`channel`（`channel.send` + `message.inbound`）、`provider`（`provider.list` / `provider.execute`，填充 web_search / image_gen 等 slot）、`hook`（5 个生命周期点，`before_*` 同步、其余异步）。
+- **生命周期**：`Discover → ApplyConfig → StartAll(initialize) → 各子系统注册 → StopAll`（gateway 启动/退出时各一次，`gateway.go:653-677`）。
+- **权限**：hook 插件按 agent opt-in（默认拒绝，理由充分）；tool/provider/channel 插件系统级全局生效。
 - **多租户**：provider 调用每次重发凭证（`ProviderConfigWire`），插件不得缓存——这一点设计正确。
 
-**整体判断**：架构方向与 MCP 高度一致（子进程隔离、stdio JSON-RPC、`initialize` 握手、动态 `tool.list`），是三个对比框架里最贴近“协议化子进程”的一种。相较 OpenClaw 的 in-process 模型，隔离性更好；相较 Claude Code 的“静态文件包 + 委托给 MCP/LSP”，则更自成体系。
+**整体判断**：架构方向与 MCP 高度一致（子进程隔离、stdio JSON-RPC、`initialize` 握手、动态 `tool.list`），是三个对比框架里最贴近 “协议化子进程” 的一种。相较 OpenClaw 的 in-process 模型，隔离性更好；相较 Claude Code 的 “静态文件包 + 委托 MCP/LSP”，则更自成体系。但工程细节离 MCP 的成熟度仍有明显差距（版本协商缺失、崩溃恢复缺失、写读锁未分离等）。
 
 ---
 
-## 2. 发现的问题
+## 2. 上一版遗留问题的现状
 
-### 2.1 目录名与 manifest.ID 不一致会导致启用/禁用静默失效 —— 🔴 Bug
-
-- Manager 以 **`manifest.ID`** 为 map key（`manager.go:107` `m.plugins[manifest.ID]`），`ApplyConfig` 也按此 key 查找（`manager.go:125`）。
-- 但 HTTP 层用**目录名**作 id：`handleListPlugins`/`handleUpdatePlugin` 直接用 `entry.Name()` / `r.PathValue("id")`（`handlers_plugins.go`），前端拿到并回写的 `Plugins.Entries[id]` 也就是目录名。
-- 若 `plugin.json` 里的 `id` 与其所在目录名不同，UI 写入 `Entries[目录名]`，而 `ApplyConfig` 查 `m.plugins[manifest.ID]` → 命不中 → **开关点了没反应，静默 no-op**。
-
-**建议**：二选一——(a) 发现时强制 `manifest.ID == 目录名`，不一致则拒绝加载并告警；或 (b) HTTP 层也解析 `plugin.json` 用真正的 `manifest.ID`。推荐 (a)，与 Claude Code / OpenClaw“id 即 canonical key”的约定一致。
-
-### 2.2 配置改动不热生效，且 `status` 是假的 —— 🟠 中
-
-- `handleUpdatePlugin` 只写配置，**没有**回调 manager 的 `ApplyConfig` + 重启/停起进程（`grep StartAll/ApplyConfig` 在 `internal/setup/` 与 `reload.go` 中均无命中）。改 enabled/config 后必须**重启 gateway** 才生效。
-- `handleListPlugins` 的 `status` 字段是从 config 的 `enabled` 推导（`enabled?"running":"stopped"`），**不是查真实进程状态**。插件崩溃后 UI 仍显示 “running”。
-- 对比：OpenClaw `plugins enable` 会即时装载；Claude Code `enable/disable` 即时生效。
-
-**建议**：update 后触发一次 manager 层的 reconfigure（至少对该 id 做 stop→apply→start）；`status` 改为读 `Process.IsRunning()`。若短期不做热生效，UI 应明确提示“需重启生效”。
-
-### 2.3 进程崩溃无恢复，且崩溃时在途调用可能悬挂 —— 🟠 中
-
-- 无重启/健康检查。子进程意外退出后 `readLoop` 只把 `running=false`（`process.go:249-253`），**没有** drain `pending` map（drain 只在 `Stop` 里做，`process.go:233`）。
-- 结果：进程在一次 `Call` 途中崩溃时，该调用的 pending channel 永远收不到响应，只能靠调用方 `ctx` 超时兜底。同步 hook 有 10s 超时（`hook_adapter.go:38`）尚可；但 `tool.execute`/`provider.execute` 用的是调用方 ctx，最坏可长时间阻塞一个 agent turn。
-- 对比：MCP 明确定义 transport 级生命周期（stdio 关闭 → SIGTERM → SIGKILL）；生产级实现通常带重启退避与心跳。
-
-**建议**：`readLoop` 退出时也 drain `pending`（返回“plugin exited”错误）；加进程退出监听 + 有限次重启退避；可选加心跳/`ping`。
-
-### 2.4 1MB stdout 行上限会让大结果“毒死”插件 —— 🟡 低
-
-`process.go:97` 把 scanner buffer 固定为 1MB。单条 JSON-RPC 消息（例如超大 `tool.execute` 结果）超过 1MB 时 `Scan` 返回错误、`readLoop` 直接退出、插件被判死。
-
-**建议**：调大上限或改用长度前缀 / `json.Decoder` 流式解析；至少在超限时给出明确日志而非静默判死。
-
-### 2.5 缺少版本 / 能力协商 —— 🟡 低（设计缺口）
-
-`initialize` 只发 `{config}`，没有 `protocolVersion`、host 版本、也没有能力协商回执。清单里没有 `minHostVersion` / `apiVersion` / `compat` 字段。
-
-- 对比：MCP 在 `initialize` 做版本协商并可失败降级；OpenClaw 有 `compat.pluginApi` + `minHostVersion` semver floor；Claude Code 有 `version` + 逐特性 `min-version`。
-- 现状靠“方法未知即视为不支持”（`ListProviders` 吞掉 unknown-method，`manager.go:306`）做前向兼容——能用但脆弱，一旦要引入破坏性协议变更就没有抓手。
-
-**建议**：`initialize` 增加 `protocolVersion` 与 host 版本；清单增加 `apiVersion`/`minHostVersion`，加载时校验并告警。
-
-### 2.6 信任与沙箱模型偏弱 —— 🟡 低（需明确取舍）
-
-- 插件即“放进目录就能起的任意可执行命令”，无签名、无 checksum、无沙箱、无按能力的运行时批准。信任边界 = “谁能写 plugins 目录”。
-- tool/provider/channel 插件系统级全局生效，无 per-tenant / per-agent 门控（唯有 hook 做了 per-agent opt-in，值得肯定）。
-- 对比：OpenClaw 有 `requireApproval` 的按调用批准 + install policy + 文件 owner 校验；Claude Code 有 install scope 信任对话框、`sensitive` 配置进 keychain、plugin agent 禁止声明 hooks/MCP/permissionMode；MCP 规范要求 human-in-the-loop。
-
-**建议**：明确并文档化信任模型（是否假设 plugins 目录=可信管理员操作）；清单增加 `expectedIntegrity`/来源信息；考虑把 hook 那套 per-agent opt-in 推广到 tool/channel/provider；敏感 config 字段（已有 `Sensitive` 标记，`manager.go:55`）应确认在存储与日志中确实脱敏。
-
-### 2.7 与 MCP 扩展点重叠 —— 🟡 低（架构层）
-
-FastClaw 另有 per-agent MCP server 配置（`ResolvedAgent.MCPServers`）。于是“给 agent 加一个外部工具”有**两条并行路径**：plugin tool 与 MCP server，二者协议不同、生命周期不同、配置位置不同。
-
-**建议**：文档层面清晰界定二者定位（例如：MCP 用于对接外部标准工具；plugin 用于 channel/provider/hook 这类 MCP 覆盖不到的宿主集成）。长期可评估让 plugin 的 tool 能力直接复用 MCP，减少一套自造协议的维护成本。
-
-### 2.8 其它较小项
-
-- `Discover` 对重复 `manifest.ID` 静默后者覆盖前者（`manager.go:107`），无冲突告警。
-- `plugins/{id}` 写入作用域：`saveUserConfig` 对 super_admin 无 `actAs` 时写系统行（uid=""），与 gateway 读取的系统作用域一致；但若 `admin()` 放行了非 super_admin，写入会落到该用户作用域而 gateway 读不到。建议确认 `admin()` 仅限 super_admin，或显式强制系统作用域。
-- 前端 `plugins/page.tsx` 的 “Install Plugin” 是未接线的占位按钮——无安装流程（对比 ClawHub / Claude Code marketplace）。注意 skill-pack 侧反而已有 SkillHub/ClawHub 等 registry，两套系统成熟度不对称。
+| 项 | 状态 | 说明 / 代码位置 |
+|---|---|---|
+| 2.1 目录名与 `manifest.ID` 不一致导致启用/禁用静默失效 | 🔴 仍存在 | `handlers_plugins.go:33,53,162` 用 `entry.Name()` 作 key；`manager.go:108` 用 `manifest.ID`。二者不一致时 `ApplyConfig` 静默 no-op。 |
+| 2.2 配置改动不热生效，`status` 为假 | 🟠 仍存在 | `handleUpdatePlugin` 只写 config，`ApplyConfig` / `StartAll` 在 setup 层无调用；`status` 从 `enabled` 推导，不查 `Process.IsRunning()`。 |
+| 2.3 进程崩溃无恢复，pending 悬挂 | 🟠 仍存在 | `process.go:249-253` 的 `readLoop` defer 只置 `running=false`，未 drain `pending`。 |
+| 2.4 1 MB stdout 行上限 | 🟡 仍存在 | `process.go:97` 硬编码 1 MB。 |
+| 2.5 无版本 / 能力协商 | 🟡 仍存在 | `InitializeParams` 只有 `Config`；无 `protocolVersion` / `apiVersion` / `minHostVersion`。 |
+| 2.6 信任模型 / 沙箱偏弱 | 🟡 仍存在 | 无签名、无 checksum、无按能力批准；仅 hook 有 per-agent opt-in。 |
+| 2.7 与 MCP 扩展点重叠 | 🟡 仍存在 | plugin.tool 与 `ResolvedAgent.MCPServers` 二条并行路径。 |
+| 2.8 其它（重复 ID 静默覆盖、写入作用域） | 🟡 仍存在 | `manager.go:107-112` 无冲突告警。 |
 
 ---
 
-## 3. 与同类框架的差异对比
+## 3. 本次新增的问题
+
+### 3.1 `plugins/mem0/plugin.json` 与 manifest schema 不兼容 → mem0 静默加载失败 —— 🔴 P0 Bug
+
+`internal/plugin/manager.go:47` 把 `config` 字段声明为 `map[string]ManifestConfigDef`（结构体值）。而 `plugins/mem0/plugin.json` 里写的是 bare value 形式：
+
+```json
+"config": {
+  "url": "http://127.0.0.1:8100",
+  "apiKey": "",
+  "topK": 5
+}
+```
+
+Go `json.Unmarshal` 直接报 `cannot unmarshal string into Go struct field Manifest.config of type main.ManifestConfigDef`，`loadManifest` 返回 error，`Discover` 走 `slog.Warn("plugin: skip directory", ...)` 静默把 mem0 拒掉——**mem0 不会出现在插件列表里，enable/disable 无从谈起，也就没人能发现它没跑**（本次通过独立 Go 程序在 `plugins/mem0/plugin.json` 上复现了这个错误）。
+
+`plugins/cognee/plugin.json`、`plugins/fastclaw-plugin-demo/plugin.json` 等用了 struct 形式（`{"type":"string","default":"..."}`）能正常解析。也就是说仓库同时存在**两种互不兼容的 config schema**，而 loader 只支持一种。
+
+**建议（择一）**：
+- (a) 把 `ConfigSchema` 改成 `map[string]json.RawMessage` 或 `map[string]interface{}`，代码里再按 “struct 形态 / bare-value 形态” 两种做兼容解析——短期不动插件仓，风险最小。
+- (b) 修 `plugins/mem0/plugin.json` 让它符合 struct schema，并同时在 `loadManifest` 加更强的错误暴露（不能再 skip directory 就静默）。
+
+配合 3.2、3.3 更彻底。
+
+### 3.2 `ManifestConfigDef.Default` 只能是 string，导致 number/boolean 默认值全被写成字符串 —— 🟠 P1
+
+`manager.go:52-58` 里 `Default string`。查 `plugins/cognee/plugin.json`：
+
+```json
+"topK":        { "type": "number",  "default": "3"    },
+"autoRecall":  { "type": "boolean", "default": "true" },
+"minScore":    { "type": "number",  "default": "0.3"  }
+```
+
+数字/布尔默认值都被迫写成字符串。这带来两个下游后果：
+- 插件端（`plugins/cognee/plugin.py`）必须自己做 `int(cfg["topK"])` / 字符串→bool 转换，容易漏。
+- 前端 JSON 编辑（`web/src/app/plugins/page.tsx:203` 是纯 `JSON.parse(configJson)`）不知道字段真实类型，用户改完可能是 `"3"` 也可能是 `3`，把类型漂移直接放到运行时。
+
+**建议**：`Default` 改成 `json.RawMessage` 或 `interface{}`，保留原始类型；写入 initialize 时按 `type` 做一次校验/转换。
+
+### 3.3 `plugins/` 目录规范化程度差异大 —— 🟠 P1
+
+同一个 5 个实体插件的仓库，规范度落差极大：
+
+| 插件 | plugin.json 完整性 | README / 文档 | 示例配置 | 语言 | 备注 |
+|---|---|---|---|---|---|
+| `cognee` | 完整（19 个字段、`sensitive` 齐、`AGENTS.md.example`） | ✅ `README.md` 2.9 KB + `AGENTS.md.example` 5.8 KB | ✅ | Python | 但 numeric/bool 默认值全被字符串化（见 3.2）|
+| `fastclaw-plugin-demo` | 极简 `"config": {}` | ❌ | ❌ | Python | tool 类；文档缺失，示例不够 |
+| `mem0` | **schema 不兼容**（见 3.1） | ❌ | ❌ | Python | 加载失败，用户看不到 |
+| `openclaw-plugin-demo` | 命令引用 `../../tools/openclaw-plugin-bridge/proxy.js` | ❌ | ❌ | Node | 相对路径 + 无 README，二次上手障碍大 |
+| `post-turn-echo-demo` | 无 `config` 字段 | ❌ | ❌ | Python | 示例最干净、注释最好，可作为 hook 类骨架 |
+
+**共通问题**：
+- 5 个插件里只有 1 个（cognee）有 README。demo 类应当带最小 “协议解释 + 运行方法 + 期望环境” 段落，否则新插件作者只能反推源码。
+- 没有仓库级的 `plugins/README.md` 说明 “每个插件应含什么、命名规范、demo 与生产插件的差别”。
+- 缺少 “模板插件” 目录（例如 `plugins/_template/`），让作者可以 `cp -r` 起步。
+- 没有 CI 校验：`plugin.json` 是否合法、`id` 是否等于目录名、`command` 是否可执行、`capabilities` 是否与 host 已知集合相符——只要有一步 lint，就能拦掉 3.1 那种事故。
+
+**建议**：
+1. 在 `plugins/` 加一个 `README.md`，说明规范；再加一个 `_template/` 目录（可基于 `post-turn-echo-demo` 精简）作为脚手架。
+2. `mem0` 补齐 README + 修正 schema；`fastclaw-plugin-demo` / `openclaw-plugin-demo` 各补一份 3–5 段的 README。
+3. 增加一个 `go test ./internal/plugin` 或 pre-commit lint，遍历 `plugins/*/plugin.json` 尝试 unmarshal，并断言 `id == filepath.Base(dir)`。这一条对 3.1 是根治性的。
+
+### 3.4 `process.go` 的锁与生命周期缺陷 —— 🔴 P0（属进程层根因）
+
+复盘 `process.go` 得到 3 个具体缺陷：
+
+1. **stdin 写锁与 readLoop 分派锁共用同一个 `p.mu`**（`process.go:139-141` vs `process.go:276-278`）。若插件 stdin 缓冲被填满、`Write` 阻塞在 `p.mu` 内，`readLoop` 收到响应后也拿不到锁去分派——**互相锁死**。应拆一个独立 `writeMu`。
+2. **`Stop` 里的 pending drain 用无缓冲 send**（`process.go:235` `ch <- &Response{Error: ...}`）。`pending` 里的 ch 是 `make(chan *Response, 1)`（`process.go:118`）；如果这时正好有一条响应已经塞进 ch（缓冲满）而调用方 ctx 也刚超时，Stop 就会阻塞在这里。应改为 `select { case ch <- ...: default: }`。
+3. **`Stop` 不幂等**。两个 goroutine 同时进 `Stop` 都会通过 `running` 检查、各发一次 shutdown、各 Kill 一次。`Kill` 幂等但状态机不干净。应用 `sync.Once` 或原子标志包住。
+
+另外补一条 warning：**`readLoop` 退出时未 drain pending**（`process.go:249-253`），子进程崩溃时所有在途 `Call` 只能靠调用方 ctx 兜底。tool.execute / provider.execute 用调用方 ctx，最坏可长时间阻塞一个 agent turn。已在上一版 2.3 提到，这里放在同一条 P0 内合并处理更集中。
+
+### 3.5 `handleListPlugins` 与 manager 视角脱节 —— 🟠 P1
+
+`handlers_plugins.go:14-76` 完全绕开 manager：直接 `os.ReadDir(pluginsDir)` + `os.ReadFile(plugin.json)`。含义：
+
+- manager 因 manifest 无效而 skip 的插件（3.1 的 mem0）UI 仍然会列出来，且显示为 stopped 或按 config 显示为 running；**UI 展示与实际运行状态完全对不上**。
+- 目录名与 manifest.ID 不一致的插件（2.1）UI 用目录名操作，manager 用 manifest.ID，前后不通。
+
+**建议**：`handleListPlugins` 走 `pluginMgr.Plugins()`，附 `Process.IsRunning()` 做 `status`。这一步顺带把 2.1、2.2、3.1 三条的 UI 侧统一解决。
+
+### 3.6 `strings.Fields` 切 `command` 无法处理含空格路径 —— 🟡 P2
+
+`process.go:62`：`parts := strings.Fields(p.manifest.Command)`。`plugins/openclaw-plugin-demo` 的 command 已经引用相对路径 `../../tools/openclaw-plugin-bridge/proxy.js`；一旦用户装到含空格目录（`~/Application Support/...`）就直接炸。
+
+**建议**：manifest 允许 `command` 是 `string | []string`；string 形式改用 shell-aware 切分（如 `github.com/google/shlex`）。
+
+---
+
+## 4. 与同类框架的差异对比
+
+（无变化，与上版一致。保留供参照。）
 
 | 维度 | FastClaw plugin | OpenClaw | Claude Code | MCP |
 |---|---|---|---|---|
 | 清单 | `plugin.json`（必填 `id`,`command`） | `openclaw.plugin.json`（`id`+`configSchema`）+ `package.json` | `.claude-plugin/plugin.json`（仅 `name` 必填，可省） | 无静态清单，`initialize`+`*/list` 动态 |
 | 进程模型 | **子进程**，stdio JSON-RPC 2.0 | **in-process** JS 模块 | 静态文件包；组件走子进程/MCP/LSP | **子进程 stdio** 或独立 HTTP server |
-| 扩展点 | tool / channel / provider / hook(5) | tool/channel/多种 provider/hook/gateway method/CLI/service/slot | skill/agent/hook/MCP/LSP/monitor/theme/bin | tool/resource/prompt(+client roots/sampling) |
+| 扩展点 | tool / channel / provider / hook(5) | tool / channel / 多种 provider / hook / gateway method / CLI / service / slot | skill / agent / hook / MCP / LSP / monitor / theme / bin | tool / resource / prompt (+ client roots / sampling) |
 | 发现/安装 | 手动放目录，无 registry；UI 安装为占位 | ClawHub + npm/git/local；`plugins.allow/deny` | marketplace.json + 缓存拷贝；4 种 scope | host 配置指向命令/URL，运行时发现 |
 | 启用/禁用 | 写 config，**不热生效**（需重启） | `plugins enable` 即时 | `enable/disable` 即时 | 由 host 配置增删 |
-| 版本/兼容 | **无**协商；靠“未知方法即不支持” | `compat.pluginApi`+`minHostVersion` semver + 适配器 | `version` 或 git SHA + 逐特性 min-version | date-string `protocolVersion` 协商+降级 |
+| 版本/兼容 | **无**协商；靠 “未知方法即不支持” | `compat.pluginApi`+`minHostVersion` semver + 适配器 | `version` 或 git SHA + 逐特性 min-version | date-string `protocolVersion` 协商 + 降级 |
 | 权限/安全 | hook per-agent opt-in；其余全局；无沙箱/批准 | 按调用 `requireApproval` + install policy | scope 信任门 + 敏感入 keychain + agent 限制 | human-in-loop SHOULD + Origin 校验 |
 | 凭证/多租户 | provider 每调用重发凭证（正确）；插件 initialize 单份全局 config | 单用户自托管 | 单用户 CLI | 协议不定义，委托 transport |
 | 崩溃恢复 | **无**重启/心跳；崩溃时在途调用靠 ctx 超时 | 需 `gateway restart` | 组件级由各自机制 | transport 级生命周期定义清晰 |
 
 ### 关键结论
 
-1. **方向正确**：子进程 + stdio JSON-RPC + `initialize` 握手 + 动态 `tool.list`，本质就是一个“MCP 的近亲”。隔离性优于 OpenClaw 的 in-process。
-2. **协议成熟度落后于 MCP**：缺版本协商、缺 transport 级生命周期语义（崩溃 drain / 重启 / 心跳）、行大小上限过死。这几点 MCP 都已规范化，可直接借鉴。
+1. **方向正确**：子进程 + stdio JSON-RPC + `initialize` 握手 + 动态 `tool.list`，本质是 “MCP 的近亲”，隔离性优于 OpenClaw。
+2. **协议成熟度落后于 MCP**：缺版本协商、缺 transport 级生命周期语义、行大小上限过死。
 3. **发现/安装/热生效落后于 OpenClaw 与 Claude Code**：无 registry、无热生效、`status` 失真。skill-pack 侧已有 registry，plugin 侧应对齐。
-4. **安全模型偏“信任本地管理员”**：可接受，但需显式文档化；hook 的 per-agent opt-in 是亮点，值得推广到其它扩展点。
-5. **存在一个明确 bug（2.1 目录名 vs manifest.ID）**，建议优先修复。
+4. **`plugins/` 仓库本身规范度弱**：schema 分裂、README 稀缺、无模板、无 lint。这是 3.1 事故的土壤。
+5. **安全模型偏 “信任本地管理员”**：可接受，但需显式文档化。
 
 ---
 
-## 4. 建议优先级
+## 5. 建议优先级（综合代码 + `plugins/` 规范度）
 
-| 优先级 | 项 | 出处 |
-|---|---|---|
-| P0 | 修目录名/manifest.ID 不一致导致开关失效 | 2.1 |
-| P1 | 配置改动热生效 + `status` 读真实进程状态 | 2.2 |
-| P1 | 崩溃时 drain pending + 进程退出监听/重启退避 | 2.3 |
-| P2 | `initialize` 版本协商 + 清单 `apiVersion`/`minHostVersion` | 2.5 |
-| P2 | stdout 行上限调大 / 流式解析 | 2.4 |
-| P2 | 明确并文档化信任模型；敏感字段脱敏核实 | 2.6 |
-| P3 | 界定 plugin-tool 与 MCP-server 的定位边界 | 2.7 |
-| P3 | 重复 ID 告警、写入作用域核实、安装流程 | 2.8 |
+| 优先级 | 项 | 出处 | 一句话行动 |
+|---|---|---|---|
+| **P0** | 修 `mem0` schema 与 loader 不兼容 → 静默加载失败 | 3.1 | 让 `ConfigSchema` 兼容 bare-value 形式，或修 `plugins/mem0/plugin.json`；同时 `loadManifest` 失败应 error 而非静默 |
+| **P0** | 修 `Process` 的三处锁/生命周期缺陷 | 3.4 + 2.3 | 拆 `writeMu`；`Stop` drain 用非阻塞 send；`Stop` 用 `sync.Once`；`readLoop` 退出时也 drain pending |
+| **P0** | 修目录名 vs `manifest.ID` 一致性 | 2.1 | `loadManifest` 强校验 `manifest.ID == filepath.Base(dir)`，不一致直接拒绝加载 |
+| **P1** | 配置改动热生效 + `status` 读真实进程状态 | 2.2 + 3.5 | `handleUpdatePlugin` 之后走 manager stop→apply→start；`handleListPlugins` 改问 manager |
+| **P1** | `Default` 支持非 string 类型 | 3.2 | `Default` 改 `json.RawMessage`；initialize 时按 `type` 校验 |
+| **P1** | `plugins/` 目录规范化 | 3.3 | 加 `plugins/README.md` + `plugins/_template/`；补齐 5 个插件的 README；补一个 lint 单测遍历 `plugin.json` |
+| **P2** | `initialize` 版本协商 + `apiVersion`/`minHostVersion` | 2.5 | 协议加 `protocolVersion` 与 host 版本，加载时校验 |
+| **P2** | stdout 行上限调大 / 流式解析 | 2.4 | 至少 16 MB，或换 `json.Decoder`；超限给明确日志 |
+| **P2** | `command` shell-aware 切分或支持数组形式 | 3.6 | 引 `shlex`，或 `command` 兼容 `[]string` |
+| **P2** | `ListProviders` 只吞 `-32601` | 上版 2.5 尾 | 识别 method-not-found 才 tolerate，网络/超时错误正常上报 |
+| **P3** | 明确并文档化信任模型；把 hook 的 per-agent opt-in 推广到 tool/channel/provider | 2.6 | 决定 “plugins 目录 = 可信管理员” 是否可接受；写清 |
+| **P3** | 界定 plugin-tool 与 MCP-server 的定位边界 | 2.7 | 长期评估让 plugin.tool 直接复用 MCP |
+| **P3** | 重复 ID 告警、写入作用域核实、安装流程 | 2.8 | Discover 遇重复 ID 报 warn；前端 “Install Plugin” 接线或删除 |
+
+**首个 PR 建议范围**：3 个 P0 一起打包（schema 兼容 / Process 三处修 / 目录名一致性），三个都不改协议、不动 UI，改动集中在 `internal/plugin/`，测试面小。P1 的 3 条各自成一个 PR 更合适。
