@@ -160,7 +160,7 @@ export default function AgentModelsPage() {
     .map((m, idx) => ({ idx, id: m.id.trim() }))
     .filter((t) => t.id);
   const allModelsPassed =
-    cleanModelRows.length === 0 ||
+    cleanModelRows.length > 0 &&
     cleanModelRows.every((t) => modelTests[t.idx]?.status === "success");
   const formUsesBuiltInApiBase = usesBuiltInApiBase(formVendorId);
   const formUsesLockedTransport = usesLockedTransport(formVendorId);
@@ -429,6 +429,7 @@ export default function AgentModelsPage() {
 
   const handleSaveProvider = async () => {
     if (!agentId) return;
+    if (!allModelsPassed) return;
     const cleanedModels = formModels.filter((m) => m.id.trim());
     const editingRow = editingId
       ? providers.find((p) => p.id === editingId)
