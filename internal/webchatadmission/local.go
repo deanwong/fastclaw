@@ -126,7 +126,7 @@ func Normalize(cfg config.WebChatAdmissionCfg) Limits {
 		VMQueuedMax:          withDefault(cfg.VMQueuedMax, 200),
 		UserRunningMaxPerVM:  withDefault(cfg.UserRunningMaxPerVM, 3),
 		UserQueuedMaxPerVM:   withDefault(cfg.UserQueuedMaxPerVM, 5),
-		AgentRunningMaxPerVM: withDefault(cfg.AgentRunningMaxPerVM, 30),
+		AgentRunningMaxPerVM: withDefault(cfg.AgentRunningMaxPerVM, 50),
 		AgentQueuedMaxPerVM:  withDefault(cfg.AgentQueuedMaxPerVM, 100),
 		QueueWaitTimeout:     time.Duration(withDefault(cfg.QueueWaitTimeoutSec, 120)) * time.Second,
 		QueueStatusInterval:  time.Duration(withDefault(cfg.QueueStatusIntervalSec, 5)) * time.Second,
