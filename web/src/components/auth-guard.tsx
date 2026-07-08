@@ -14,10 +14,9 @@ interface AuthGuardProps {
 // authoritatively; the client gate just stops non-admins from landing on a
 // page that would render an empty / 403'd shell.
 //
-// /settings, /models, and /apikeys are intentionally NOT here —
-// settings hides Runtime; models merges system+user with badges;
-// apikeys lets non-admins issue type=user/agent (only type=admin
-// requires super_admin and that gate lives inside the create handler).
+// /settings and /models are intentionally NOT here — settings hides
+// Runtime; models merges system+user with badges. API Keys is temporarily
+// UI-gated to super_admin only.
 const ADMIN_PATH_PREFIXES = [
   "/admin/",
   "/providers",
@@ -36,6 +35,10 @@ function isAdminPath(pathname: string): boolean {
 
 function isOverviewPath(pathname: string): boolean {
   return pathname === "/overview" || pathname === "/overview/";
+}
+
+function isAPIKeysPath(pathname: string): boolean {
+  return pathname === "/apikeys" || pathname === "/apikeys/";
 }
 
 export function AuthGuard({ children }: AuthGuardProps) {
@@ -87,7 +90,10 @@ export function AuthGuard({ children }: AuthGuardProps) {
       try {
         const me = await getMe();
         if (me.ok && me.user) {
-          if (me.user.role !== "super_admin" && (isAdminPath(pathname) || isOverviewPath(pathname))) {
+          if (
+            me.user.role !== "super_admin" &&
+            (isAdminPath(pathname) || isOverviewPath(pathname) || isAPIKeysPath(pathname))
+          ) {
             router.replace("/agents/");
             return;
           }
