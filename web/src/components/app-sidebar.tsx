@@ -78,9 +78,9 @@ type SidebarSessionsChangedDetail = {
 //   User        Users · Chats · Token Usage · API Keys — admin platform tools
 //   (no label)  Settings                              — opens the user dialog
 //
-// Skills / Tools and the Users/Chats/Token-Usage admin entries are
+// Skills / Tools and the Users/Chats/Token-Usage/API-Keys admin entries are
 // admin-only. Non-admin sees the Agent group with just Agents + Models,
-// and a slim User group with API Keys. Settings is a click-only item —
+// and a slim User group with workspace usage. Settings is a click-only item —
 // its onClick is attached at render time so it can call into component
 // state.
 
@@ -113,7 +113,6 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
 
   const USER_USER_GROUP: NavItem[] = [
     { title: t("nav.workspaceUsage"), url: "/workspace-usage/", icon: HardDriveIcon },
-    { title: t("nav.apiKeys"), url: "/apikeys/", icon: KeyRoundIcon },
   ];
 
   const AGENT_NAV_ITEMS: NavItem[] = [
