@@ -1,24 +1,38 @@
 name: Sync to Gitee
+
 on:
   push:
     branches:
       - gru
       - gru-fs
+
 jobs:
-  run:
+  sync:
+
     runs-on: ubuntu-latest
+
     steps:
-    - name: Mirror the GitHub repos to Gitee
-      uses: Yikun/hub-mirror-action@master
-      with:
-        src: github/Illumination-ai
-        src_token: ${{ secrets.GH_TOKEN }}
-        dst: gitee/askdean
-        dst_key: ${{ secrets.GITEE_PRIVATE_KEY }}
-        dst_token: ${{ secrets.GITEE_TOKEN }}
-        src_account_type: org
-        dst_account_type: user
-        debug: true
-        force_update: true
-        clone_style: "ssh"
-        static_list: "fastclaw"
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install git-filter-repo
+        run: |
+          python3 -m pip install git-filter-repo
+
+      - name: Rewrite history
+        run: |
+          python3 .github/git-rewrite.py
+
+      - name: Setup SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.GITEE_PRIVATE_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan gitee.com >> ~/.ssh/known_hosts
+
+      - name: Push
+        run: |
+          git remote add gitee git@gitee.com:askdean/fastclaw.git
+          git push gitee --mirror --force
