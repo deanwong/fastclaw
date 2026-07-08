@@ -3,7 +3,8 @@ name: Sync to Gitee
 on:
   push:
     branches:
-      - gru
+      - develop
+      - release
       - gru-fs
 
 jobs:
