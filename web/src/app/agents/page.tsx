@@ -394,6 +394,8 @@ export default function AgentsPage() {
     resetCreateForm();
     fetchAgents();
   };
+  const selectedModelLabel =
+    availableModels.find((m) => m.id === selectedModel)?.name || selectedModel;
 
   const handleEdit = async () => {
     if (!editTarget || !editName.trim()) return;
@@ -794,7 +796,9 @@ export default function AgentsPage() {
                   <p>{t("agents.defaultModelHint")}</p>
                   <Select value={selectedModel} onValueChange={(v: string | null) => { if (v) setSelectedModel(v) }}>
                     <SelectTrigger className="w-full">
-                      <SelectValue placeholder={t("agents.selectModelPlaceholder")} />
+                      <SelectValue placeholder={t("agents.selectModelPlaceholder")}>
+                        {selectedModelLabel}
+                      </SelectValue>
                     </SelectTrigger>
                     <SelectContent>
                       {availableModels.map((m) => (
