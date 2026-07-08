@@ -37,6 +37,7 @@ var builtinCatalog = []categoryCatalog{
 		Label: "Web Search",
 		Providers: []providerCatalog{
 			{Name: "exa", Label: "Exa", NeedsKey: true, Models: []string{"auto", "neural", "keyword"}},
+			{Name: "litellmexa", Label: "LiteLLM Exa", NeedsKey: true, NeedsURL: true, Models: []string{"auto", "instant", "fast", "deep-lite", "deep", "deep-reasoning"}},
 			{Name: "brave", Label: "Brave Search", NeedsKey: true, Models: []string{"web"}},
 			{Name: "tenantsSearch", Label: "Tenants Search", NeedsKey: true, NeedsURL: true, Models: []string{"web"}},
 			{Name: "searxng", Label: "SearxNG (self-hosted)", NeedsURL: true, Models: []string{"default"}},
