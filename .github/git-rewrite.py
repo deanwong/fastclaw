@@ -59,7 +59,7 @@ def commit_callback(commit, metadata):
     prefix = b"#LLMPF-"
 
     if not commit.message.startswith(prefix):
-        commit.message = prefix + "4491# " + commit.message
+        commit.message = prefix + b"4491# " + commit.message
 
 
 filter = RepoFilter(
