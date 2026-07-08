@@ -30,7 +30,7 @@ DEFAULT_NAME = b"020047"
 DEFAULT_EMAIL = b"wangding@htsc.com"
 
 
-def commit_callback(commit):
+def commit_callback(commit, metadata):
     #
     # 修改 Author
     #
