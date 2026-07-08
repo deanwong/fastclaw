@@ -20,6 +20,7 @@ Use these instructions whenever you are developing this repository.
 - Do not hard-code custom development behavior. Prefer environment variables, adding providers, or using the hook system so customization remains configurable, replaceable, and isolated.
 - When adding new configuration, reference the scope hierarchy and override mechanism: agent scope > user scope > system scope.
 - Treat the system as production-grade: always consider data scale. Lists must be paginated, batch processing must be chunked, and avoid loading large data sets into memory at once.
+- For service-to-service HTTP/RPC calls, use `logx.Info` to cover request parameters/body and response body. Large request or response bodies may be truncated, but key routing, identity, business, status, and error fields must remain visible.
 - Keep the codebase and documentation brand-neutral; avoid product-specific names such as "FastClaw" in code, comments, configuration, or user-facing strings unless required by an external constraint.
 - Consider internationalization (i18n) for the presentation layer during both design and coding; user-facing text, layouts, and formatting should be i18n-ready from the start.
 
