@@ -2,17 +2,31 @@ package sandbox
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
 )
 
 func clearHostProvisionEnv(t *testing.T) {
 	t.Helper()
-	for _, key := range hostProvisionEnvKeys {
+	for _, key := range []string{
+		"AGENTOS_ENV",
+		"AGENTOS_SERVICE",
+		"AGENTOS_GATEWAY",
+		"TALENTS_HUB_SERVER",
+		"HTSKILL_WORKDIR",
+	} {
 		t.Setenv(key, "")
+	}
+	for _, item := range os.Environ() {
+		key, _, ok := strings.Cut(item, "=")
+		if ok && strings.HasPrefix(key, hostSandboxEnvPrefix) {
+			t.Setenv(key, "")
+		}
 	}
 }
 
-func TestProvisionEnvFromContextInjectsHostEnv(t *testing.T) {
+func TestProvisionEnvFromContextDoesNotInjectBareHostEnv(t *testing.T) {
 	clearHostProvisionEnv(t)
 	t.Setenv("AGENTOS_ENV", "uat")
 	t.Setenv("AGENTOS_SERVICE", "highcode")
@@ -20,11 +34,45 @@ func TestProvisionEnvFromContextInjectsHostEnv(t *testing.T) {
 	t.Setenv("TALENTS_HUB_SERVER", "http://talentshub.internal")
 	t.Setenv("HTSKILL_WORKDIR", "/tmp/htskill-workdir")
 
+	if got := ProvisionEnvFromContext(context.Background()); got != nil {
+		t.Fatalf("bare host env should not be injected: %#v", got)
+	}
+}
+
+func TestProvisionEnvFromContextInjectsPrefixedSandboxEnv(t *testing.T) {
+	clearHostProvisionEnv(t)
+	t.Setenv("FASTCLAW_SANDBOX_ENV_PIP_INDEX_URL", "http://repo.example/pypi/simple/")
+	t.Setenv("FASTCLAW_SANDBOX_ENV_PIP_TRUSTED_HOST", "repo.example")
+	t.Setenv("FASTCLAW_SANDBOX_ENV_UV_INDEX_URL", "http://repo.example/pypi/simple/")
+	t.Setenv("FASTCLAW_SANDBOX_ENV_NPM_CONFIG_REGISTRY", "http://npm.example/")
+	t.Setenv("FASTCLAW_SANDBOX_ENV_EMPTY_VALUE", "")
+	t.Setenv("FASTCLAW_SANDBOX_ENV_", "ignored")
+
 	got := ProvisionEnvFromContext(context.Background())
-	for _, key := range hostProvisionEnvKeys {
-		if got[key] == "" {
-			t.Fatalf("%s not injected: %#v", key, got)
+	want := map[string]string{
+		"PIP_INDEX_URL":       "http://repo.example/pypi/simple/",
+		"PIP_TRUSTED_HOST":    "repo.example",
+		"UV_INDEX_URL":        "http://repo.example/pypi/simple/",
+		"NPM_CONFIG_REGISTRY": "http://npm.example/",
+	}
+	for key, val := range want {
+		if got[key] != val {
+			t.Fatalf("%s = %q, want %q; env=%#v", key, got[key], val, got)
 		}
+	}
+	if _, ok := got["EMPTY_VALUE"]; ok {
+		t.Fatalf("empty prefixed env should be skipped: %#v", got)
+	}
+}
+
+func TestProvisionEnvFromContextInjectsPrefixedEnvWhenBareEnvAlsoExists(t *testing.T) {
+	clearHostProvisionEnv(t)
+	t.Setenv("AGENTOS_ENV", "uat")
+	t.Setenv("FASTCLAW_SANDBOX_ENV_AGENTOS_ENV", "dev")
+
+	got := ProvisionEnvFromContext(context.Background())
+	if got["AGENTOS_ENV"] != "dev" {
+		t.Fatalf("AGENTOS_ENV = %q, want dev", got["AGENTOS_ENV"])
 	}
 }
 
@@ -38,7 +86,7 @@ func TestProvisionEnvFromContextSkipsEmptyHostEnv(t *testing.T) {
 
 func TestWithProvisionEnvMergesAndOverrides(t *testing.T) {
 	clearHostProvisionEnv(t)
-	t.Setenv("AGENTOS_ENV", "uat")
+	t.Setenv("FASTCLAW_SANDBOX_ENV_AGENTOS_ENV", "uat")
 
 	ctx := WithProvisionEnv(context.Background(), map[string]string{
 		"AGENTOS_ENV":        "dev",

@@ -17,6 +17,7 @@ Use these instructions whenever you are developing this repository.
 - For dependencies the service already relies on, use deployment-safe capabilities and patterns. For example, Redis-related designs and implementations must support Redis Cluster where applicable.
 - Be careful with standalone-only approaches for scheduling, locking, state, caching, or coordination unless the task explicitly proves that single-instance execution is guaranteed.
 - Any design or refactoring must consider extensibility, prefer configuration over hard-coding, follow the open-closed principle, and be communicated to the user before implementation.
+- Do not hard-code custom development behavior. Prefer environment variables, adding providers, or using the hook system so customization remains configurable, replaceable, and isolated.
 - When adding new configuration, reference the scope hierarchy and override mechanism: agent scope > user scope > system scope.
 - Treat the system as production-grade: always consider data scale. Lists must be paginated, batch processing must be chunked, and avoid loading large data sets into memory at once.
 - Keep the codebase and documentation brand-neutral; avoid product-specific names such as "FastClaw" in code, comments, configuration, or user-facing strings unless required by an external constraint.

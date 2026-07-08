@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"os"
+	"strings"
 )
 
 type provisionEnvKey struct{}
@@ -10,13 +11,7 @@ type provisionEnvResolverKey struct{}
 
 type ProvisionEnvResolver func(context.Context) map[string]string
 
-var hostProvisionEnvKeys = []string{
-	"AGENTOS_ENV",
-	"AGENTOS_SERVICE",
-	"AGENTOS_GATEWAY",
-	"TALENTS_HUB_SERVER",
-	"HTSKILL_WORKDIR",
-}
+const hostSandboxEnvPrefix = "FASTCLAW_SANDBOX_ENV_"
 
 // WithProvisionEnv returns ctx tagged with environment variables that should
 // be injected only when provisioning a fresh sandbox.
@@ -73,13 +68,19 @@ func ProvisionEnvFromContext(ctx context.Context) map[string]string {
 
 func hostProvisionEnv() map[string]string {
 	var out map[string]string
-	for _, key := range hostProvisionEnvKeys {
-		if val := os.Getenv(key); val != "" {
-			if out == nil {
-				out = make(map[string]string, len(hostProvisionEnvKeys))
-			}
-			out[key] = val
+	for _, item := range os.Environ() {
+		key, val, ok := strings.Cut(item, "=")
+		if !ok || val == "" || !strings.HasPrefix(key, hostSandboxEnvPrefix) {
+			continue
 		}
+		sandboxKey := strings.TrimPrefix(key, hostSandboxEnvPrefix)
+		if sandboxKey == "" {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]string)
+		}
+		out[sandboxKey] = val
 	}
 	return out
 }
