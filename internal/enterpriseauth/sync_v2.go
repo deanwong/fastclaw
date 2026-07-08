@@ -121,6 +121,7 @@ func scanDirectoryEmployeesV2Rows(rows *sql.Rows, fn syncEmployeeFunc) (int, err
 			Email:          rec.Email,
 			Status:         statusFromRemoveTag(rec.RemoveTag),
 			ProfileJSON:    profileJSON,
+			SkipCreate:     isRemovedFlag(rec.RemoveTag),
 		}); err != nil {
 			return count, err
 		}
@@ -163,4 +164,8 @@ func buildProfileJSONV2(employee directoryEmployeeV2) (string, error) {
 		return "", err
 	}
 	return string(data), nil
+}
+
+func isRemovedFlag(flag sql.NullInt64) bool {
+	return flag.Valid && flag.Int64 == 0
 }

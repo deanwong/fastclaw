@@ -68,6 +68,7 @@ type syncEmployee struct {
 	Email          string
 	Status         string
 	ProfileJSON    string
+	SkipCreate     bool
 }
 
 type syncEmployeeFunc func(syncEmployee) error
@@ -127,7 +128,19 @@ func (s *SyncService) SyncFromSourceWithOptions(ctx context.Context, src SyncSou
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("enterpriseauth.SyncService.SyncFromSource: check existing identity for row %d: %w", row, err)
 		}
-		if _, err := s.UpsertUser(ctx, SyncInput{
+		userID := ""
+		if existing == nil && employee.SkipCreate {
+			userRecord, err := s.findUserForSyncEmployee(ctx, employee)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					summary.Skipped++
+					return nil
+				}
+				return fmt.Errorf("enterpriseauth.SyncService.SyncFromSource: check target user for row %d: %w", row, err)
+			}
+			userID = userRecord.ID
+		}
+		if _, err := s.upsertUser(ctx, SyncInput{
 			Workcode:     employee.Workcode,
 			Username:     employee.Workcode,
 			Email:        employee.Email,
@@ -135,7 +148,7 @@ func (s *SyncService) SyncFromSourceWithOptions(ctx context.Context, src SyncSou
 			Status:       employee.Status,
 			ProfileJSON:  employee.ProfileJSON,
 			LastSyncedAt: syncedAt,
-		}); err != nil {
+		}, userID); err != nil {
 			if opts.ContinueOnRowError {
 				summary.Skipped++
 				summary.Failed++
@@ -148,10 +161,10 @@ func (s *SyncService) SyncFromSourceWithOptions(ctx context.Context, src SyncSou
 			}
 			return fmt.Errorf("enterpriseauth.SyncService.SyncFromSource: sync workcode %q: %w", employee.Workcode, err)
 		}
-		if existing == nil {
-			summary.Created++
-		} else {
+		if existing != nil || userID != "" {
 			summary.Updated++
+		} else {
+			summary.Created++
 		}
 		if employee.Status == users.StatusDisabled {
 			summary.Disabled++
@@ -197,6 +210,10 @@ func normalizeSyncStrategy(strategy string) (string, error) {
 }
 
 func (s *SyncService) UpsertUser(ctx context.Context, in SyncInput) (*users.Account, error) {
+	return s.upsertUser(ctx, in, "")
+}
+
+func (s *SyncService) upsertUser(ctx context.Context, in SyncInput, userID string) (*users.Account, error) {
 	workcode := strings.TrimSpace(in.Workcode)
 	if workcode == "" {
 		return nil, errors.New("enterpriseauth.SyncService.UpsertUser: workcode is required")
@@ -234,6 +251,31 @@ func (s *SyncService) UpsertUser(ctx context.Context, in SyncInput) (*users.Acco
 		}
 		return s.accounts.Get(ctx, userRecord.ID)
 	}
+	if userID != "" {
+		userRecord, err := s.store.GetUser(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		userRecord.Username = username
+		userRecord.Email = email
+		userRecord.DisplayName = strings.TrimSpace(in.DisplayName)
+		userRecord.Status = status
+		userRecord.AuthSource = users.AuthSourceCorpGateway
+		if err := s.store.UpdateUser(ctx, userRecord); err != nil {
+			return nil, err
+		}
+		if err := s.store.UpsertExternalIdentity(ctx, &store.ExternalIdentityRecord{
+			Provider:     ProviderCorpGateway,
+			ExternalID:   workcode,
+			UserID:       userRecord.ID,
+			Status:       status,
+			ProfileJSON:  in.ProfileJSON,
+			LastSyncedAt: in.LastSyncedAt,
+		}); err != nil {
+			return nil, err
+		}
+		return s.accounts.Get(ctx, userRecord.ID)
+	}
 	acct, err := s.accounts.Create(ctx, users.CreateInput{
 		Username:    username,
 		Email:       email,
@@ -264,6 +306,19 @@ func (s *SyncService) UpsertUser(ctx context.Context, in SyncInput) (*users.Acco
 		return nil, err
 	}
 	return acct, nil
+}
+
+func (s *SyncService) findUserForSyncEmployee(ctx context.Context, employee syncEmployee) (*store.UserRecord, error) {
+	username, email := normalizeSyncIdentity(employee.Workcode, employee.Workcode, employee.Email)
+	if userRecord, err := s.store.GetUserByLogin(ctx, username); err == nil {
+		return userRecord, nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	if email == username {
+		return nil, store.ErrNotFound
+	}
+	return s.store.GetUserByLogin(ctx, email)
 }
 
 func normalizeSyncIdentity(workcode, username, email string) (string, string) {
