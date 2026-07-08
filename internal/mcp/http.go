@@ -3,6 +3,7 @@ package mcp
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 const (
 	mcpAcceptHeader    = "application/json, text/event-stream"
 	mcpSessionIDHeader = "Mcp-Session-Id"
+	mcpWorkcodeHeader  = "x-user-id"
 )
 
 // HTTPClient implements the MCP client for HTTP (Streamable HTTP) servers.
@@ -27,15 +29,23 @@ type HTTPClient struct {
 	reconnect sync.Mutex
 	nextID    int
 	sessionID string
+	resolve   WorkcodeResolver
 }
 
 // NewHTTPClient creates a new HTTP MCP client.
 func NewHTTPClient(url string, headers map[string]string) *HTTPClient {
+	return NewHTTPClientWithWorkcodeResolver(url, headers, nil)
+}
+
+// NewHTTPClientWithWorkcodeResolver creates a new HTTP MCP client that injects
+// the current chatter workcode into tool calls when available.
+func NewHTTPClientWithWorkcodeResolver(url string, headers map[string]string, resolve WorkcodeResolver) *HTTPClient {
 	return &HTTPClient{
 		url:     url,
 		headers: expandHeaders(headers),
 		client:  defaultHTTPClientForMCP(),
 		nextID:  1,
+		resolve: resolve,
 	}
 }
 
@@ -51,9 +61,9 @@ func expandHeaders(headers map[string]string) map[string]string {
 	return expanded
 }
 
-func (c *HTTPClient) sendRequest(method string, params interface{}) (*jsonRPCResponse, error) {
+func (c *HTTPClient) sendRequest(ctx context.Context, method string, params interface{}) (*jsonRPCResponse, error) {
 	sessionID := c.currentSessionID()
-	rpcResp, err := c.sendRequestOnce(method, params)
+	rpcResp, err := c.sendRequestOnce(ctx, method, params)
 	if err == nil || method == "initialize" || !isSessionExpired(err) {
 		return rpcResp, err
 	}
@@ -61,10 +71,10 @@ func (c *HTTPClient) sendRequest(method string, params interface{}) (*jsonRPCRes
 	if reconnectErr := c.reconnectSessionIfCurrent(sessionID); reconnectErr != nil {
 		return nil, reconnectErr
 	}
-	return c.sendRequestOnce(method, params)
+	return c.sendRequestOnce(ctx, method, params)
 }
 
-func (c *HTTPClient) sendRequestOnce(method string, params interface{}) (*jsonRPCResponse, error) {
+func (c *HTTPClient) sendRequestOnce(ctx context.Context, method string, params interface{}) (*jsonRPCResponse, error) {
 	id := c.nextRequestID()
 
 	req := jsonRPCRequest{
@@ -78,28 +88,34 @@ func (c *HTTPClient) sendRequestOnce(method string, params interface{}) (*jsonRP
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
+	logMCPRPCRequest(ctx, method, params)
 
-	respBody, contentType, err := c.sendHTTP(body)
+	respBody, contentType, err := c.sendHTTP(ctx, method, body)
 	if err != nil {
+		logMCPRPCTransportError(ctx, method, err)
 		return nil, err
 	}
 
 	rpcResp, err := parseRPCResponse(respBody, contentType)
 	if err != nil {
+		logMCPRPCTransportError(ctx, method, err)
 		return nil, err
 	}
 	if rpcResp == nil {
+		logMCPRPCResponse(ctx, method, nil)
 		return nil, fmt.Errorf("empty response for %s", method)
 	}
 
 	if rpcResp.Error != nil {
+		logMCPRPCError(ctx, method, rpcResp.Error)
 		return nil, fmt.Errorf("RPC error %d: %s", rpcResp.Error.Code, rpcResp.Error.Message)
 	}
 
+	logMCPRPCResponse(ctx, method, rpcResp.Result)
 	return rpcResp, nil
 }
 
-func (c *HTTPClient) sendNotification(method string, params interface{}) error {
+func (c *HTTPClient) sendNotification(ctx context.Context, method string, params interface{}) error {
 	req := jsonRPCNotification{
 		JSONRPC: "2.0",
 		Method:  method,
@@ -110,12 +126,16 @@ func (c *HTTPClient) sendNotification(method string, params interface{}) error {
 	if err != nil {
 		return fmt.Errorf("marshal notification: %w", err)
 	}
+	logMCPRPCRequest(ctx, method, params)
 
-	_, _, err = c.sendHTTP(body)
+	_, _, err = c.sendHTTP(ctx, method, body)
+	if err != nil {
+		logMCPRPCTransportError(ctx, method, err)
+	}
 	return err
 }
 
-func (c *HTTPClient) sendHTTP(body []byte) ([]byte, string, error) {
+func (c *HTTPClient) sendHTTP(ctx context.Context, method string, body []byte) ([]byte, string, error) {
 	httpReq, err := http.NewRequest("POST", c.url, bytes.NewReader(body))
 	if err != nil {
 		return nil, "", fmt.Errorf("create request: %w", err)
@@ -124,10 +144,13 @@ func (c *HTTPClient) sendHTTP(body []byte) ([]byte, string, error) {
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", mcpAcceptHeader)
 	for k, v := range c.headers {
-		if strings.EqualFold(k, mcpSessionIDHeader) {
+		if strings.EqualFold(k, mcpSessionIDHeader) || strings.EqualFold(k, mcpWorkcodeHeader) {
 			continue
 		}
 		httpReq.Header.Set(k, v)
+	}
+	if method == "tools/call" {
+		c.injectWorkcodeHeader(ctx, httpReq.Header)
 	}
 	ensureMCPAccept(httpReq.Header)
 	if sessionID := c.currentSessionID(); sessionID != "" {
@@ -156,6 +179,21 @@ func (c *HTTPClient) sendHTTP(body []byte) ([]byte, string, error) {
 	}
 
 	return respBody, resp.Header.Get("Content-Type"), nil
+}
+
+func (c *HTTPClient) injectWorkcodeHeader(ctx context.Context, header http.Header) {
+	if c.resolve == nil {
+		return
+	}
+	workcode, err := c.resolve(ctx)
+	if err != nil {
+		return
+	}
+	workcode = strings.TrimSpace(workcode)
+	if workcode == "" {
+		return
+	}
+	header.Set(mcpWorkcodeHeader, workcode)
 }
 
 type httpStatusError struct {
@@ -297,18 +335,18 @@ func (c *HTTPClient) reconnectSessionIfCurrent(expiredSessionID string) error {
 
 func (c *HTTPClient) initializeSession() error {
 	c.setSessionID("")
-	if _, err := c.sendRequestOnce("initialize", initializeParams{
+	if _, err := c.sendRequestOnce(context.Background(), "initialize", initializeParams{
 		ProtocolVersion: "2024-11-05",
 		ClientInfo:      clientInfo{Name: "fastclaw", Version: "0.1.0"},
 	}); err != nil {
 		return err
 	}
-	return c.sendNotification("notifications/initialized", struct{}{})
+	return c.sendNotification(context.Background(), "notifications/initialized", struct{}{})
 }
 
 // ListTools returns the list of tools available on the MCP server.
 func (c *HTTPClient) ListTools() ([]ToolDef, error) {
-	resp, err := c.sendRequest("tools/list", struct{}{})
+	resp, err := c.sendRequest(context.Background(), "tools/list", struct{}{})
 	if err != nil {
 		return nil, err
 	}
@@ -322,8 +360,8 @@ func (c *HTTPClient) ListTools() ([]ToolDef, error) {
 }
 
 // CallTool calls a tool on the MCP server.
-func (c *HTTPClient) CallTool(name string, args json.RawMessage) (string, error) {
-	resp, err := c.sendRequest("tools/call", toolCallParams{
+func (c *HTTPClient) CallTool(ctx context.Context, name string, args json.RawMessage) (string, error) {
+	resp, err := c.sendRequest(ctx, "tools/call", toolCallParams{
 		Name:      name,
 		Arguments: args,
 	})

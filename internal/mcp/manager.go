@@ -25,6 +25,12 @@ type toolRoute struct {
 // NewManager creates an MCP manager and connects to all configured servers.
 // Servers that fail to connect are logged as warnings but don't block startup.
 func NewManager(servers map[string]config.MCPServerConfig) *Manager {
+	return NewManagerWithWorkcodeResolver(servers, nil)
+}
+
+// NewManagerWithWorkcodeResolver creates an MCP manager that can inject the
+// current chatter's enterprise workcode into HTTP tool calls.
+func NewManagerWithWorkcodeResolver(servers map[string]config.MCPServerConfig, resolve WorkcodeResolver) *Manager {
 	m := &Manager{
 		servers: make(map[string]Client),
 		toolMap: make(map[string]toolRoute),
@@ -34,7 +40,7 @@ func NewManager(servers map[string]config.MCPServerConfig) *Manager {
 		var client Client
 		switch cfg.Type {
 		case "http":
-			client = NewHTTPClient(cfg.URL, cfg.Headers)
+			client = NewHTTPClientWithWorkcodeResolver(cfg.URL, cfg.Headers, resolve)
 		case "stdio":
 			client = NewStdioClient(cfg.Command, cfg.Args, cfg.Env)
 		default:
@@ -91,7 +97,7 @@ func (m *Manager) ToolDefs() []ToolDef {
 }
 
 // CallTool routes a prefixed tool call to the correct MCP server.
-func (m *Manager) CallTool(_ context.Context, prefixedName string, args json.RawMessage) (string, error) {
+func (m *Manager) CallTool(ctx context.Context, prefixedName string, args json.RawMessage) (string, error) {
 	route, ok := m.toolMap[prefixedName]
 	if !ok {
 		return "", fmt.Errorf("unknown MCP tool: %s", prefixedName)
@@ -102,7 +108,7 @@ func (m *Manager) CallTool(_ context.Context, prefixedName string, args json.Raw
 		return "", fmt.Errorf("MCP server not connected: %s", route.serverName)
 	}
 
-	return client.CallTool(route.originalName, args)
+	return client.CallTool(ctx, route.originalName, args)
 }
 
 // HasTools returns true if any MCP tools are available.

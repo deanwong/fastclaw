@@ -14,14 +14,25 @@ func (a *Agent) contextWithProviderWorkcodeResolver(ctx context.Context) context
 		return ctx
 	}
 	return provider.WithRequestWorkcodeResolver(ctx, func(resolveCtx context.Context) (string, error) {
-		identity, err := tools.EnsureChatterEnterpriseIdentity(resolveCtx, a.enterpriseIdentityResolver)
-		if err != nil {
-			logx.Warn(resolveCtx, "enterprise workcode unavailable for provider request", "agent", a.name, "error", err)
-			return "", nil
-		}
-		if !identity.Found {
-			return "", nil
-		}
-		return strings.TrimSpace(identity.ExternalID), nil
+		return a.enterpriseWorkcodeForContext(resolveCtx, "provider request")
 	})
+}
+
+func (a *Agent) mcpWorkcodeForContext(ctx context.Context) (string, error) {
+	return a.enterpriseWorkcodeForContext(ctx, "MCP request")
+}
+
+func (a *Agent) enterpriseWorkcodeForContext(ctx context.Context, purpose string) (string, error) {
+	if a.enterpriseIdentityResolver == nil {
+		return "", nil
+	}
+	identity, err := tools.EnsureChatterEnterpriseIdentity(ctx, a.enterpriseIdentityResolver)
+	if err != nil {
+		logx.Warn(ctx, "enterprise workcode unavailable for "+purpose, "agent", a.name, "error", err)
+		return "", nil
+	}
+	if !identity.Found {
+		return "", nil
+	}
+	return strings.TrimSpace(identity.ExternalID), nil
 }

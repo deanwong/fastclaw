@@ -1,12 +1,18 @@
 package mcp
 
-import "encoding/json"
+import (
+	"context"
+	"encoding/json"
+)
+
+// WorkcodeResolver resolves the current turn's downstream user identity.
+type WorkcodeResolver func(ctx context.Context) (string, error)
 
 // Client is the interface for communicating with an MCP server.
 type Client interface {
 	Connect() error
 	ListTools() ([]ToolDef, error)
-	CallTool(name string, args json.RawMessage) (string, error)
+	CallTool(ctx context.Context, name string, args json.RawMessage) (string, error)
 	Close() error
 }
 

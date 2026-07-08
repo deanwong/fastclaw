@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -139,7 +140,7 @@ func (c *StdioClient) ListTools() ([]ToolDef, error) {
 }
 
 // CallTool calls a tool on the MCP server.
-func (c *StdioClient) CallTool(name string, args json.RawMessage) (string, error) {
+func (c *StdioClient) CallTool(_ context.Context, name string, args json.RawMessage) (string, error) {
 	resp, err := c.sendRequest("tools/call", toolCallParams{
 		Name:      name,
 		Arguments: args,

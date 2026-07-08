@@ -590,7 +590,7 @@ func NewAgentWithSkillsCfg(rc config.ResolvedAgent, prov provider.Provider, mb *
 
 	// Connect MCP servers and register their tools
 	if len(rc.MCPServers) > 0 {
-		mcpMgr := mcp.NewManager(rc.MCPServers)
+		mcpMgr := mcp.NewManagerWithWorkcodeResolver(rc.MCPServers, ag.mcpWorkcodeForContext)
 		ag.mcpMgr = mcpMgr
 
 		for _, td := range mcpMgr.ToolDefs() {
