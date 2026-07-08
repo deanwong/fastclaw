@@ -739,7 +739,7 @@ func (r *Registry) DefinitionsForMode(builtinAllow []string) []provider.Tool {
 func (r *Registry) Execute(ctx context.Context, name string, args string) (string, error) {
 	tool, ok := r.tools[name]
 	if !ok {
-		return "", TerminalToolError(ToolErrorUnsupported, fmt.Errorf("unknown tool: %s", name))
+		return "", NewToolError(ToolErrorUnsupported, false, fmt.Errorf("unknown tool: %s", name))
 	}
 	if err := r.checkGuardrail(ctx, name, args); err != nil {
 		return "", err

@@ -224,7 +224,7 @@ func assembleConfig(ctx context.Context, st store.Store, userID, agentID string)
 	if err := scope.SettingInto(ctx, st, NSAgentDefaults, userID, agentID, &cfg.Agents.Defaults); err != nil {
 		return nil, err
 	}
-	if err := scope.SettingInto(ctx, st, NSSandbox, userID, agentID, &cfg.Sandbox); err != nil {
+	if err := settingIntoByScopePolicy(ctx, st, NSSandbox, userID, agentID, &cfg.Sandbox, sandboxScopePolicy()); err != nil {
 		return nil, err
 	}
 	if err := scope.SettingInto(ctx, st, NSObjectStore, userID, agentID, &cfg.ObjectStore); err != nil {
@@ -239,10 +239,10 @@ func assembleConfig(ctx context.Context, st store.Store, userID, agentID string)
 	if err := scope.SettingInto(ctx, st, NSTaskQueue, userID, agentID, &cfg.TaskQueue); err != nil {
 		return nil, err
 	}
-	if err := scope.SettingInto(ctx, st, NSToolProviders, userID, agentID, &cfg.ToolProviders); err != nil {
+	if err := settingIntoByScopePolicy(ctx, st, NSToolProviders, userID, agentID, &cfg.ToolProviders, toolsProvidersScopePolicy()); err != nil {
 		return nil, err
 	}
-	if err := scope.SettingInto(ctx, st, NSToolCategories, userID, agentID, &cfg.Tools); err != nil {
+	if err := settingIntoByScopePolicy(ctx, st, NSToolCategories, userID, agentID, &cfg.Tools, toolsCategoriesScopePolicy()); err != nil {
 		return nil, err
 	}
 	if err := scope.SettingInto(ctx, st, NSSkillsInstall, userID, agentID, &cfg.Skills.Install); err != nil {

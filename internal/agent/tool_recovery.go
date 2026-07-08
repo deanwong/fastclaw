@@ -56,6 +56,17 @@ func (a *Agent) maybeRecoverToolCalls(resp *provider.Response) {
 	resp.RawAssistant = nil
 }
 
+func scrubRecoveredToolCallMarkup(resp *provider.Response) {
+	if resp == nil || resp.Content == "" {
+		return
+	}
+	_, residual := recoverToolCallsFromContent(resp.Content)
+	if residual != resp.Content {
+		resp.Content = residual
+		resp.RawAssistant = nil
+	}
+}
+
 // recoverToolCallsFromContent parses tool-call attempts that some open-
 // source models (DeepSeek, Qwen variants) emit as XML in the assistant
 // `content` field instead of using the OpenAI Chat Completions

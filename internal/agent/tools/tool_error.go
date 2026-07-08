@@ -78,8 +78,9 @@ func ClassifyToolErrorText(text string) (ToolErrorKind, bool) {
 		strings.Contains(lower, "policy: "),
 		strings.Contains(lower, "guardrail"):
 		return ToolErrorPolicyDenied, true
-	case strings.Contains(lower, "unknown tool:"),
-		strings.Contains(lower, "unsupported"):
+	case strings.Contains(lower, "unknown tool:"):
+		return ToolErrorUnsupported, false
+	case strings.Contains(lower, "unsupported"):
 		return ToolErrorUnsupported, true
 	default:
 		return ToolErrorRetryable, false

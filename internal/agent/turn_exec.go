@@ -1046,7 +1046,7 @@ func (r turnRunner) streamFinalResponse(ctx context.Context, inboundMsg bus.Inbo
 			Usage:        streamUsage,
 			RawAssistant: rawAssistant,
 		}
-		a.maybeRecoverToolCalls(resp)
+		scrubRecoveredToolCallMarkup(resp)
 		_ = emitTurnEvent(ctx, TurnEvent{Type: "content", Data: map[string]any{"content": resp.Content}})
 		msg := provider.Message{Role: "assistant", Content: resp.Content, Thinking: resp.Thinking}
 		switch {
@@ -1373,7 +1373,7 @@ func (a *Agent) streamFinalDeliveryAfterCap(ctx context.Context, inboundMsg bus.
 			Usage:        streamUsage,
 			RawAssistant: rawAssistant,
 		}
-		a.maybeRecoverToolCalls(resp)
+		scrubRecoveredToolCallMarkup(resp)
 		content := resp.Content
 		if content == "" {
 			content = forcedFinalDeliveryFallback(terminationReason, a.maxToolIterations)
