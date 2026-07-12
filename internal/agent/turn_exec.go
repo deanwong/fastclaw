@@ -1086,15 +1086,16 @@ func (r turnRunner) executeTools(ctx context.Context, msg bus.InboundMessage, se
 		toolStart := time.Now()
 		toolStartByID[tc.ID] = toolStart
 		a.hooks.Run(ctx, &HookContext{
-			AgentName: a.name,
-			Point:     BeforeToolCall,
-			ToolName:  tc.Function.Name,
-			ToolArgs:  tc.Function.Arguments,
-			StartTime: toolStart,
-			Channel:   msg.Channel,
-			AccountID: msg.AccountID,
-			ChatID:    msg.ChatID,
-			UserID:    a.ownerUserID,
+			AgentName:  a.name,
+			Point:      BeforeToolCall,
+			ToolName:   tc.Function.Name,
+			ToolCallID: tc.ID,
+			ToolArgs:   tc.Function.Arguments,
+			StartTime:  toolStart,
+			Channel:    msg.Channel,
+			AccountID:  msg.AccountID,
+			ChatID:     msg.ChatID,
+			UserID:     a.ownerUserID,
 		})
 	}
 
@@ -1132,6 +1133,7 @@ func (r turnRunner) executeTools(ctx context.Context, msg bus.InboundMessage, se
 			AgentName:      a.name,
 			Point:          AfterToolCall,
 			ToolName:       result.toolName,
+			ToolCallID:     tc.ID,
 			ToolArgs:       tc.Function.Arguments,
 			ToolResult:     resultContent,
 			Error:          result.err,

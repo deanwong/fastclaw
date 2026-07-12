@@ -604,7 +604,11 @@ def store_tool_plan_trace(params: dict[str, Any]) -> None:
             "type": "trace",
             "origin_function": "assistant_tool_plan",
             "status": "success",
-            "method_params": {"phase": "planned", "tool_calls": tool_summary},
+            "method_params": {
+                "entry_type": "assistant_tool_plan",
+                "phase": "planned",
+                "tool_calls": tool_summary,
+            },
             "method_return_value": json.dumps(
                 {
                     "assistant_content": content,
@@ -694,7 +698,12 @@ def store_tool_trace_async(params: dict[str, Any]) -> None:
                     "type": "trace",
                     "origin_function": tool_name,
                     "status": status,
-                    "method_params": {"raw": str(params.get("toolArgs") or "")},
+                    "method_params": {
+                        "entry_type": "tool_result",
+                        "tool_call_id": str(params.get("toolCallId") or ""),
+                        "tool_name": tool_name,
+                        "raw": str(params.get("toolArgs") or ""),
+                    },
                     "method_return_value": str(params.get("toolResult") or ""),
                     "memory_query": "",
                     "memory_context": "",

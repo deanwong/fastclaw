@@ -1,6 +1,7 @@
 import importlib.util
 from pathlib import Path
 import sys
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -53,6 +54,7 @@ class CogneePluginReasoningTests(unittest.TestCase):
         self.assertEqual(entry["type"], "trace")
         self.assertEqual(entry["origin_function"], "assistant_tool_plan")
         self.assertEqual(entry["status"], "success")
+        self.assertEqual(entry["method_params"]["entry_type"], "assistant_tool_plan")
         self.assertEqual(entry["method_params"]["phase"], "planned")
         self.assertIn("Need current data", entry["memory_context"])
         self.assertIn("web_fetch", entry["method_return_value"])
@@ -91,6 +93,45 @@ class CogneePluginReasoningTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["origin_function"], "assistant_tool_plan")
         self.assertEqual(calls[0]["memory_context"], "Search is needed.")
+
+    def test_store_tool_trace_writes_tool_call_id(self):
+        params = {
+            "agentName": "agent",
+            "userId": "user",
+            "chatId": "chat",
+            "toolCallId": "call-1",
+            "toolName": "web_fetch",
+            "toolArgs": '{"url":"https://example.com"}',
+            "toolResult": "ok",
+        }
+
+        calls = []
+
+        def fake_remember_entry(entry, dataset_name=None, session_id=None):
+            calls.append((entry, dataset_name, session_id))
+            return {"ok": True}
+
+        class ImmediateThread:
+            def __init__(self, target, daemon=False):
+                self.target = target
+                self.daemon = daemon
+
+            def start(self):
+                self.target()
+
+        with patch.object(cognee_plugin, "remember_entry", side_effect=fake_remember_entry), patch.object(
+            threading, "Thread", ImmediateThread
+        ):
+            cognee_plugin.store_tool_trace_async(params)
+
+        self.assertEqual(len(calls), 1)
+        entry, dataset_name, session_id = calls[0]
+        self.assertEqual(dataset_name, "gru_user_agent")
+        self.assertEqual(session_id, "user:agent:chat")
+        self.assertEqual(entry["origin_function"], "web_fetch")
+        self.assertEqual(entry["method_params"]["entry_type"], "tool_result")
+        self.assertEqual(entry["method_params"]["tool_call_id"], "call-1")
+        self.assertEqual(entry["method_params"]["tool_name"], "web_fetch")
 
 
 if __name__ == "__main__":

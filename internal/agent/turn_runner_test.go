@@ -185,7 +185,7 @@ func TestTurnRunnerEmitsToolEventsThroughTurnSink(t *testing.T) {
 	}
 }
 
-func TestAfterToolCallHookReceivesToolArgs(t *testing.T) {
+func TestAfterToolCallHookReceivesToolArgsAndID(t *testing.T) {
 	ctx := context.Background()
 	call := provider.ToolCall{
 		ID:   "call-1",
@@ -197,9 +197,11 @@ func TestAfterToolCallHookReceivesToolArgs(t *testing.T) {
 	}
 
 	var gotArgs string
+	var gotToolCallID string
 	hooks := NewHookRegistry()
 	hooks.Register(AfterToolCall, func(_ context.Context, hc *HookContext) {
 		gotArgs = hc.ToolArgs
+		gotToolCallID = hc.ToolCallID
 	})
 
 	ag := &Agent{
@@ -226,6 +228,9 @@ func TestAfterToolCallHookReceivesToolArgs(t *testing.T) {
 
 	if gotArgs != `{"input":"hello"}` {
 		t.Fatalf("after_tool_call ToolArgs = %q", gotArgs)
+	}
+	if gotToolCallID != "call-1" {
+		t.Fatalf("after_tool_call ToolCallID = %q", gotToolCallID)
 	}
 }
 

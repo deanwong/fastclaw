@@ -120,6 +120,7 @@ func buildHookFireParams(pointName string, hc *agent.HookContext) HookFireParams
 		ChatID:     hc.ChatID,
 		UserID:     hc.UserID,
 		ToolName:   hc.ToolName,
+		ToolCallID: hc.ToolCallID,
 		ToolArgs:   hc.ToolArgs,
 		ToolResult: hc.ToolResult,
 	}

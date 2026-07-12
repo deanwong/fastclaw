@@ -27,6 +27,7 @@ type HookContext struct {
 	Point         HookPoint
 	Messages      []provider.Message
 	ToolName      string // for tool-related hooks
+	ToolCallID    string // provider tool call ID for tool-related hooks
 	ToolArgs      string // for BeforeToolCall
 	ToolResult    string // for AfterToolCall
 	Response      *provider.Response

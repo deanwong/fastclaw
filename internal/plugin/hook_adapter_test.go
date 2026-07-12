@@ -58,6 +58,21 @@ func TestBuildHookFireParamsIncludesThinkingAndResponseToolCalls(t *testing.T) {
 	}
 }
 
+func TestBuildHookFireParamsIncludesToolCallID(t *testing.T) {
+	params := buildHookFireParams("after_tool_call", &agent.HookContext{
+		AgentName:  "agent-1",
+		Point:      agent.AfterToolCall,
+		ToolName:  "web_fetch",
+		ToolArgs:  `{"url":"https://example.com"}`,
+		ToolResult: "ok",
+		ToolCallID: "call-1",
+	})
+
+	if params.ToolCallID != "call-1" {
+		t.Fatalf("ToolCallID = %q", params.ToolCallID)
+	}
+}
+
 func TestHookMessagesToProviderPreservesThinking(t *testing.T) {
 	msgs := hookMessagesToProvider([]HookMessage{
 		{Role: "assistant", Content: "planning", Thinking: "private planning text"},

@@ -205,6 +205,7 @@ type HookFireParams struct {
 	Messages   []HookMessage     `json:"messages,omitempty"`
 	Response   *HookResponseData `json:"response,omitempty"`
 	ToolName   string            `json:"toolName,omitempty"`
+	ToolCallID string            `json:"toolCallId,omitempty"`
 	ToolArgs   string            `json:"toolArgs,omitempty"`
 	ToolResult string            `json:"toolResult,omitempty"`
 }
